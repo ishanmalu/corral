@@ -423,7 +423,8 @@ impl Core {
     fn changed_cached(&self, id: &str, stamp: u64) -> Vec<ChangedFile> {
         use std::sync::{Mutex, OnceLock};
         use std::time::{Duration, Instant};
-        static CACHE: OnceLock<Mutex<HashMap<String, (Instant, u64, Vec<ChangedFile>)>>> = OnceLock::new();
+        type Changed = HashMap<String, (Instant, u64, Vec<ChangedFile>)>;
+        static CACHE: OnceLock<Mutex<Changed>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         if let Some((at, st, v)) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id) {
             if *st == stamp && at.elapsed() < Duration::from_secs(8) {

@@ -124,8 +124,9 @@ final class API {
 
     struct Live: Decodable { let changed: Bool; let rev: String; let text: String? }
     func live(_ chat: String, rev: String?) async throws -> Live {
-        var path = "api/live/\(chat)?lines=600"
-        if let rev { path += "&rev=\(rev)" }
+        let ok = CharacterSet.alphanumerics.union(.init(charactersIn: "-_."))
+        var path = "api/live/\(chat.addingPercentEncoding(withAllowedCharacters: ok) ?? chat)?lines=600"
+        if let rev, let r = rev.addingPercentEncoding(withAllowedCharacters: ok) { path += "&rev=\(r)" }
         return try await get(path)
     }
 

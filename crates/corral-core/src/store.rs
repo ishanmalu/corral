@@ -37,7 +37,8 @@ impl Store {
         match serde_json::from_str(&text) {
             Ok(db) => db,
             Err(_) => {
-                let _ = fs::rename(&self.path, self.path.with_extension("json.corrupt"));
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let _ = fs::rename(&self.path, self.path.with_extension(format!("json.corrupt-{stamp}")));
                 Db::default()
             }
         }
@@ -50,8 +51,14 @@ impl Store {
     pub fn save(&self, db: &Db) -> Result<(), String> {
         let tmp = self.path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(db).map_err(|e| e.to_string())?;
-        fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        {
+            use std::io::Write;
+            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+            f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            // On disk before the rename, so a power cut can't leave an empty corral.json.
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
         fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
     }
 }

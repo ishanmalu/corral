@@ -51,7 +51,7 @@ pub fn clean_svg(reply: &str) -> Option<String> {
     if bad.iter().any(|b| l.contains(b)) {
         return None;
     }
-    if has_handler(&l) || l.contains("href=\"http") || l.contains("href='http") {
+    if has_handler(&l) || external_href(&l) {
         return None;
     }
     Some(svg.to_string())
@@ -61,7 +61,9 @@ pub fn clean_svg(reply: &str) -> Option<String> {
 fn has_handler(l: &str) -> bool {
     let b = l.as_bytes();
     (0..b.len().saturating_sub(3)).any(|i| {
-        if !(b[i].is_ascii_whitespace() && b[i + 1] == b'o' && b[i + 2] == b'n') {
+        // Any non-name character can separate attributes in HTML parsing: space, / or a quote.
+        let sep = !(b[i].is_ascii_alphanumeric() || matches!(b[i], b'-' | b'_' | b':' | b'.'));
+        if !(sep && b[i + 1] == b'o' && b[i + 2] == b'n') {
             return false;
         }
         let mut j = i + 3;
@@ -72,6 +74,15 @@ fn has_handler(l: &str) -> bool {
             j += 1;
         }
         j > i + 3 && j < b.len() && b[j] == b'='
+    })
+}
+
+/// href or xlink:href pointing anywhere but inside the file (http, //, data:…).
+fn external_href(l: &str) -> bool {
+    let c: String = l.chars().filter(|ch| !ch.is_whitespace()).collect();
+    c.match_indices("href=").any(|(i, _)| {
+        let v = c[i + 5..].trim_start_matches(['"', '\'', '`']);
+        !(v.starts_with('#') || v.is_empty())
     })
 }
 
@@ -110,7 +121,7 @@ pub fn save(folder: &str, name: &str, svg: &str) -> Result<String, String> {
     let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' }).collect();
     let safe = safe.trim_matches('-');
     let safe = if safe.is_empty() { "design" } else { safe };
-    let dir = std::path::Path::new(folder).canonicalize().map_err(|_| "That folder isn't there.".to_string())?.join("design");
+    let dir = design_dir(folder)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut path = dir.join(format!("{safe}.svg"));
     let mut n = 2;
@@ -139,7 +150,12 @@ pub struct Brand {
 }
 
 fn design_dir(folder: &str) -> Result<std::path::PathBuf, String> {
-    Ok(std::path::Path::new(folder).canonicalize().map_err(|_| "That folder isn't there.".to_string())?.join("design"))
+    let dir = std::path::Path::new(folder).canonicalize().map_err(|_| "That folder isn't there.".to_string())?.join("design");
+    // A planted design -> elsewhere symlink would send writes outside the project.
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("The project's design folder is a link to somewhere else, so Corral won't write through it.".into());
+    }
+    Ok(dir)
 }
 
 pub fn brand_get(folder: &str) -> Brand {
@@ -224,5 +240,10 @@ mod tests {
         assert!(clean_svg("<svg><a href=\"https://evil\"><rect/></a></svg>").is_none());
         assert!(clean_svg("<svg xmlns=\"http://www.w3.org/2000/svg\"><text font-family=\"system-ui\">one</text></svg>").is_some());
         assert!(clean_svg("no svg here").is_none());
+        assert!(clean_svg("<svg/onload=alert(1)></svg>").is_none());
+        assert!(clean_svg("<svg xmlns=\"x\"onload=alert(1)></svg>").is_none());
+        assert!(clean_svg("<svg><use xlink:href = '//evil/x.svg#a'/></svg>").is_none());
+        assert!(clean_svg("<svg><image href=data:image/svg+xml;base64,AA/></svg>").is_none());
+        assert!(clean_svg("<svg><defs><path id=\"p\"/></defs><use href=\"#p\"/><polygon points=\"0,0 1,1\"/></svg>").is_some());
     }
 }

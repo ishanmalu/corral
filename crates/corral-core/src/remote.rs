@@ -334,7 +334,8 @@ pub fn stop() {
 type Resp = tiny_http::Response<std::io::Cursor<Vec<u8>>>;
 
 fn header(k: &str, v: &str) -> tiny_http::Header {
-    tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("valid header")
+    tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes())
+        .unwrap_or_else(|_| tiny_http::Header::from_bytes(&b"X-Corral"[..], &b"1"[..]).expect("static header"))
 }
 
 fn with_common(r: Resp) -> Resp {
@@ -365,9 +366,16 @@ fn serve(server: tiny_http::Server, core: Arc<Core>, stop: Arc<AtomicBool>) {
         busy.fetch_add(1, Ordering::Relaxed);
         let (core, limiter, busy) = (core.clone(), limiter.clone(), busy.clone());
         std::thread::spawn(move || {
+            // Frees the slot even if a handler panics, so the server can't fill up with dead slots.
+            struct Slot(Arc<std::sync::atomic::AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+            let _slot = Slot(busy);
             let resp = handle(&core, &limiter, &mut req);
             let _ = req.respond(resp);
-            busy.fetch_sub(1, Ordering::Relaxed);
         });
     }
 }
@@ -514,10 +522,11 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
             let id = b.get("chat").and_then(|v| v.as_str()).unwrap_or("");
             let allow = b.get("allow").and_then(|v| v.as_bool()).unwrap_or(false);
             // Only the request the phone was shown: a newer one must be seen first.
-            if let Some(since) = b.get("since").and_then(|v| v.as_u64()) {
-                if !core.approvals().iter().any(|a| a.chat_id == id && a.since == since) {
-                    return err(409, "That request changed. Have another look.");
-                }
+            let Some(since) = b.get("since").and_then(|v| v.as_u64()) else {
+                return err(400, "Missing which request this answers.");
+            };
+            if !core.approvals().iter().any(|a| a.chat_id == id && a.since == since) {
+                return err(409, "That request changed. Have another look.");
             }
             match core.answer_approval(id, allow) {
                 Ok(()) => json(200, &serde_json::json!({ "ok": true })),
@@ -535,7 +544,7 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
                 return err(400, "Write a prompt.");
             }
             // A phone may talk to agents, never type into a plain shell or SSH terminal.
-            if core.chat_profile(id).map_or(true, |p| matches!(p.agent.as_str(), "shell" | "ssh")) {
+            if core.chat_profile(id).is_none_or(|p| matches!(p.agent.as_str(), "shell" | "ssh")) {
                 return err(403, "Prompts from the phone go to agent chats only.");
             }
             let r = if b.get("queue").and_then(|v| v.as_bool()).unwrap_or(false) { core.queue_prompt(id, text).map(|_| ()) } else { core.send_prompt(id, text) };

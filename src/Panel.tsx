@@ -92,7 +92,8 @@ export function Panel() {
     ];
     const keys = (e: KeyboardEvent) => {
       if (e.key === "Escape") getCurrentWindow().hide().catch(() => {});
-      if (e.key === "r" && !e.metaKey) refresh();
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      if (e.key === "r" && !e.metaKey && !typing) refresh();
       if (e.key === "Enter") api.panelOpen().catch(() => {});
     };
     window.addEventListener("keydown", keys);

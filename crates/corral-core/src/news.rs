@@ -102,7 +102,7 @@ pub fn fetch() -> News {
         }
     }
     items.retain(|i| i.at >= cutoff && !i.title.is_empty());
-    items.sort_by(|a, b| b.at.cmp(&a.at));
+    items.sort_by_key(|x| std::cmp::Reverse(x.at));
     items.dedup_by(|a, b| a.url == b.url);
     items.truncate(150);
     News { at: now(), items, failed }

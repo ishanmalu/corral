@@ -240,7 +240,7 @@ export default function App() {
         if (p) u[pid] = p;
       }
       setUsage(u);
-    });
+    }).catch((e) => say(`Couldn't load Corral's state: ${e}. Try reopening the app.`));
     const subs = [
       onOutput(T.onOutput),
       onExit((id, code) => {
@@ -751,6 +751,7 @@ export default function App() {
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === "Escape" && (palette || settings)) {
         e.preventDefault();
         setPalette(null);

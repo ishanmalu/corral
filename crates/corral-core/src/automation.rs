@@ -225,11 +225,21 @@ fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
 pub fn due(s: &mut Schedule, dir: &Path, now_l: &chrono::DateTime<Local>) -> bool {
     match &s.trigger {
         Trigger::Cron { expr } => {
-            let minute = now_l.format("%Y-%m-%d %H:%M").to_string();
             let Ok(c) = Cron::parse(expr) else { return false };
-            if c.matches(now_l) && s.state.last_minute.as_deref() != Some(minute.as_str()) {
-                s.state.last_minute = Some(minute);
-                return true;
+            let fmt = |t: &chrono::DateTime<Local>| t.format("%Y-%m-%d %H:%M").to_string();
+            // A slow tick can skip past the exact minute, so also look back a few minutes,
+            // but never before the last run (and only the current minute for a new schedule).
+            let back = if s.state.last_minute.is_some() { 5 } else { 0 };
+            for k in 0..=back {
+                let t = *now_l - chrono::Duration::minutes(k);
+                let minute = fmt(&t);
+                if s.state.last_minute.as_deref().is_some_and(|last| minute.as_str() <= last) {
+                    break;
+                }
+                if c.matches(&t) {
+                    s.state.last_minute = Some(fmt(now_l));
+                    return true;
+                }
             }
             false
         }
@@ -859,6 +869,13 @@ mod tests {
         assert!(due(&mut s, &dir, &t));
         assert!(!due(&mut s, &dir, &(t + chrono::Duration::seconds(20))));
         assert!(due(&mut s, &dir, &(t + chrono::Duration::days(1))));
+        // A tick that lands a few minutes late still fires, once.
+        let late = t + chrono::Duration::days(2) + chrono::Duration::minutes(3);
+        assert!(due(&mut s, &dir, &late));
+        assert!(!due(&mut s, &dir, &(late + chrono::Duration::minutes(1))));
+        // A brand-new schedule doesn't fire for a minute that already passed.
+        let mut n = Schedule { id: "n".into(), trigger: Trigger::Cron { expr: "30 9 * * *".into() }, prompt: "p".into(), state: Default::default() };
+        assert!(!due(&mut n, &dir, &late));
     }
 
     #[test]

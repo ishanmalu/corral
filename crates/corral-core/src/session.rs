@@ -16,7 +16,7 @@ struct Buf {
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
     buf: Arc<Mutex<Buf>>,
 }
@@ -63,7 +63,7 @@ impl Sessions {
         let buf = Arc::new(Mutex::new(Buf { data: VecDeque::new(), total: 0 }));
         map_guard.insert(
             id.to_string(),
-            Session { master: pair.master, writer, child, buf: buf.clone() },
+            Session { master: pair.master, writer: Arc::new(Mutex::new(writer)), child, buf: buf.clone() },
         );
         drop(map_guard);
 
@@ -90,7 +90,15 @@ impl Sessions {
                     }
                 }
             }
-            let removed = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+            // Only clear our own session: after Stop and a quick restart the id already belongs to a new process.
+            let removed = {
+                let mut m = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match m.get(&id) {
+                    Some(s) if Arc::ptr_eq(&s.buf, &buf) => m.remove(&id),
+                    Some(_) => return, // restarted: the new process owns this chat now
+                    None => None,      // stopped: stop() already reaped it
+                }
+            };
             let code = removed.and_then(|mut s| s.child.wait().ok()).map(|st| st.exit_code());
             sink(CoreEvent::Exit { id, code });
         });
@@ -106,9 +114,10 @@ impl Sessions {
     }
 
     pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        let mut map = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let s = map.get_mut(id).ok_or("This chat isn't running.")?;
-        s.writer.write_all(data).and_then(|_| s.writer.flush()).map_err(|e| e.to_string())
+        // Write outside the sessions lock, so an agent that stops reading can't freeze every other chat.
+        let w = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).ok_or("This chat isn't running.")?.writer.clone();
+        let mut w = w.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        w.write_all(data).and_then(|_| w.flush()).map_err(|e| e.to_string())
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {

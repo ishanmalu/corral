@@ -319,7 +319,8 @@ pub fn last_todos(text: &str) -> Vec<Todo> {
     vec![]
 }
 
-static TODO_CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (std::time::SystemTime, Vec<Todo>)>>> = std::sync::Mutex::new(None);
+type TodoCache = std::collections::HashMap<PathBuf, (std::time::SystemTime, Vec<Todo>)>;
+static TODO_CACHE: std::sync::Mutex<Option<TodoCache>> = std::sync::Mutex::new(None);
 
 impl Core {
     /// The agent's current plan for a chat, newest TodoWrite wins. Empty when it hasn't made one.

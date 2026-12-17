@@ -306,8 +306,10 @@ fn delete_profile(c: C<'_>, id: String) -> Result<(), String> {
     c.delete_profile(&id)
 }
 #[tauri::command]
-fn create_chat(c: C<'_>, profile_id: String, cwd: String, worktree: bool, model: Option<String>) -> Result<Chat, String> {
-    c.create_chat(&profile_id, &cwd, worktree, model.as_deref())
+async fn create_chat(c: C<'_>, profile_id: String, cwd: String, worktree: bool, model: Option<String>) -> Result<Chat, String> {
+    // Worktree setup runs git, so keep it off the main thread.
+    let core = c.inner().clone();
+    blocking(move || core.create_chat(&profile_id, &cwd, worktree, model.as_deref())).await
 }
 #[tauri::command]
 fn start_chat(app: AppHandle, c: C<'_>, id: String, cols: u16, rows: u16, resume: bool) -> Result<(), String> {
@@ -326,12 +328,14 @@ fn stop_chat(c: C<'_>, id: String) {
     c.stop(&id)
 }
 #[tauri::command]
-fn archive_chat(c: C<'_>, id: String) -> Result<Option<String>, String> {
-    c.archive_chat(&id)
+async fn archive_chat(c: C<'_>, id: String) -> Result<Option<String>, String> {
+    let core = c.inner().clone();
+    blocking(move || core.archive_chat(&id)).await
 }
 #[tauri::command]
-fn delete_chat(c: C<'_>, id: String) -> Result<Option<String>, String> {
-    c.delete_chat(&id)
+async fn delete_chat(c: C<'_>, id: String) -> Result<Option<String>, String> {
+    let core = c.inner().clone();
+    blocking(move || core.delete_chat(&id)).await
 }
 #[tauri::command]
 fn rename_chat(c: C<'_>, id: String, title: String) -> Result<(), String> {

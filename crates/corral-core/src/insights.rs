@@ -184,7 +184,7 @@ pub(crate) fn aggregate(i: Inputs) -> WeeklyReport {
     let mut pm: HashMap<String, HashMap<String, Tokens>> = HashMap::new();
     let (mut models, mut projects, mut accounts) = (HashMap::new(), HashMap::new(), HashMap::new());
     for (a, row) in i.rows.iter().filter(|(_, row)| row.day >= first_day) {
-        pm.entry(row.project.clone()).or_default().entry(row.model.clone()).or_insert_with(Tokens::default).add(&row.t);
+        pm.entry(row.project.clone()).or_default().entry(row.model.clone()).or_default().add(&row.t);
         r.tokens.add(&row.t);
         models.entry(row.model.clone()).or_insert_with(Tokens::default).add(&row.t);
         projects.entry(row.project.clone()).or_insert_with(Tokens::default).add(&row.t);

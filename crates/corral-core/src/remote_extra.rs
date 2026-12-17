@@ -31,7 +31,7 @@ fn known_folders(core: &Core) -> Vec<String> {
     {
         let db = lock(&core.db);
         let mut chats: Vec<_> = db.chats.iter().collect();
-        chats.sort_by(|a, b| b.last_active.cmp(&a.last_active));
+        chats.sort_by_key(|c| std::cmp::Reverse(c.last_active));
         for c in chats {
             let f = c.origin.clone().unwrap_or_else(|| c.cwd.clone());
             if !out.contains(&f) {
