@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.ishanmalu.corral.voice</string>
+  <key>CFBundleName</key><string>Corral Voice</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Corral turns what you say into a prompt, on this Mac. Audio is never sent anywhere by Corral.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Corral listens while you hold the dictation key, so you can speak a prompt.</string>
+</dict>
+</plist>

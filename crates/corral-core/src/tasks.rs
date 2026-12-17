@@ -1,0 +1,512 @@
+//! Task board: tasks move To do → Running → Review → Done. Starting one opens a
+//! chat in its own git worktree on the account of its agent with the most room
+//! and sends the prompt; when that chat's turn ends with no autopilot work left,
+//! the task moves to Review (after its optional done-check command runs).
+use crate::{new_id, now, safe_id, Core};
+use serde::{Deserialize, Serialize};
+use std::os::unix::process::CommandExt;
+use std::time::{Duration, Instant};
+
+pub const TODO: &str = "todo";
+pub const RUNNING: &str = "running";
+pub const REVIEW: &str = "review";
+pub const DONE: &str = "done";
+const STATUSES: [&str; 4] = [TODO, RUNNING, REVIEW, DONE];
+const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    pub folder: String,
+    /// "claude" | "codex": any account of it.
+    pub agent: String,
+    /// Shell command run in the chat's folder when a turn ends (exit 0 = passes).
+    #[serde(default)]
+    pub check: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub check_result: Option<CheckResult>,
+    /// Last thing that went wrong (dispatch failed, merge failed…), or where it runs.
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub order: i64,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckResult {
+    pub ok: bool,
+    /// Last lines of its output.
+    pub output: String,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Board {
+    #[serde(default)]
+    pub tasks: Vec<Task>,
+    /// Start To do tasks on their own, up to `max_running` at once.
+    #[serde(default)]
+    pub auto_dispatch: bool,
+    #[serde(default = "two")]
+    pub max_running: u32,
+}
+
+fn two() -> u32 {
+    2
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self { tasks: vec![], auto_dispatch: false, max_running: 2 }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub title: String,
+    pub prompt: String,
+    pub folder: String,
+    pub agent: String,
+    #[serde(default)]
+    pub check: Option<String>,
+}
+
+/// One line: typed into a terminal, a newline would send the prompt early.
+fn one_line(p: &str) -> String {
+    p.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Runs `cmd` in `dir` through the shell, killed after `limit`. (passed, output tail)
+pub fn run_check(dir: &str, cmd: &str, limit: Duration) -> (bool, String) {
+    let child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("{cmd} 2>&1"))
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return (false, format!("couldn't run: {e}")),
+    };
+    let mut out = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(o) = out.as_mut() {
+            let _ = std::io::Read::read_to_string(o, &mut s);
+        }
+        s
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if start.elapsed() > limit => {
+                timed_out = true;
+                // The whole group, so a grandchild can't keep the pipe open.
+                let _ = std::process::Command::new("kill").args(["-9", &format!("-{}", child.id())]).status();
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => break false,
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(30)..].join("\n");
+    (ok, if timed_out { format!("{tail}\n(timed out)").trim().to_string() } else { tail })
+}
+
+impl Core {
+    pub fn task_board(&self) -> Board {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.clone()
+    }
+
+    pub(crate) fn edit_task<T>(&self, id: &str, f: impl FnOnce(&mut Task) -> T) -> Result<T, String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let t = db.tasks.tasks.iter_mut().find(|t| t.id == id).ok_or("Task not found.")?;
+        let r = f(t);
+        t.updated_at = now();
+        self.store.save(&db)?;
+        Ok(r)
+    }
+
+    pub(crate) fn task(&self, id: &str) -> Result<Task, String> {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.tasks.iter().find(|t| t.id == id).cloned().ok_or_else(|| "Task not found.".into())
+    }
+
+    /// Adds a task (no id) or edits one.
+    pub fn task_save(&self, input: TaskInput) -> Result<Task, String> {
+        let title = input.title.trim().to_string();
+        let prompt = input.prompt.trim().to_string();
+        let folder = input.folder.trim().to_string();
+        if prompt.is_empty() {
+            return Err("Say what the task should do.".into());
+        }
+        if folder.is_empty() {
+            return Err("Pick a folder.".into());
+        }
+        if input.agent != "claude" && input.agent != "codex" {
+            return Err("Tasks run on Claude Code or Codex.".into());
+        }
+        let title = if title.is_empty() { prompt.chars().take(60).collect() } else { title };
+        let check = input.check.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        let saved = {
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let saved = match input.id.as_deref().filter(|i| !i.is_empty()) {
+                Some(id) => {
+                    let t = db.tasks.tasks.iter_mut().find(|t| t.id == id).ok_or("Task not found.")?;
+                    t.title = title;
+                    t.prompt = prompt;
+                    t.folder = folder;
+                    t.agent = input.agent;
+                    t.check = check;
+                    if t.status == TODO {
+                        t.note = None;
+                    }
+                    t.updated_at = now();
+                    t.clone()
+                }
+                None => {
+                    let order = db.tasks.tasks.iter().filter(|t| t.status == TODO).map(|t| t.order).max().unwrap_or(0) + 1;
+                    let t = Task { id: new_id(), title, prompt, folder, agent: input.agent, check, status: TODO.into(), chat_id: None, check_result: None, note: None, order, created_at: now(), updated_at: now() };
+                    db.tasks.tasks.push(t.clone());
+                    t
+                }
+            };
+            self.store.save(&db)?;
+            saved
+        };
+        self.task_auto_dispatch();
+        Ok(saved)
+    }
+
+    pub fn task_delete(&self, id: &str) -> Result<(), String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.tasks.tasks.retain(|t| t.id != id);
+        self.store.save(&db)
+    }
+
+    pub fn task_set_auto(&self, auto_dispatch: bool, max_running: u32) -> Result<Board, String> {
+        {
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            db.tasks.auto_dispatch = auto_dispatch;
+            db.tasks.max_running = max_running.clamp(1, 10);
+            self.store.save(&db)?;
+        }
+        self.task_auto_dispatch();
+        Ok(self.task_board())
+    }
+
+    /// Drag between columns (and within one: `before` = the task to land above).
+    /// Into Running starts it; into Done just marks it done (no merge).
+    pub fn task_move(&self, id: &str, status: &str, before: Option<&str>) -> Result<Task, String> {
+        if !STATUSES.contains(&status) {
+            return Err("Unknown column.".into());
+        }
+        let cur = self.task(id)?;
+        if status == RUNNING && cur.status != RUNNING {
+            return self.task_start(id);
+        }
+        {
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut col: Vec<String> = {
+                let mut v: Vec<&Task> = db.tasks.tasks.iter().filter(|t| t.status == status && t.id != id).collect();
+                v.sort_by_key(|t| t.order);
+                v.into_iter().map(|t| t.id.clone()).collect()
+            };
+            let at = before.and_then(|b| col.iter().position(|x| x == b)).unwrap_or(col.len());
+            col.insert(at, id.to_string());
+            for t in db.tasks.tasks.iter_mut() {
+                if let Some(i) = col.iter().position(|x| *x == t.id) {
+                    t.order = i as i64;
+                }
+                if t.id == id && t.status != status {
+                    t.status = status.into();
+                    t.updated_at = now();
+                    if status == TODO {
+                        // Back to To do: a fresh start next time.
+                        t.note = None;
+                        t.check_result = None;
+                        t.chat_id = None;
+                    }
+                }
+            }
+            self.store.save(&db)?;
+        }
+        if cur.status == RUNNING {
+            self.task_auto_dispatch();
+        }
+        self.task(id)
+    }
+
+    /// Picks the account and folder, opens a worktree chat, sends the prompt.
+    pub fn task_start(&self, id: &str) -> Result<Task, String> {
+        self.task_start_on(id, None)
+    }
+
+    /// `profile`: this account instead of the roomiest (task chains).
+    pub(crate) fn task_start_on(&self, id: &str, profile: Option<&str>) -> Result<Task, String> {
+        let t = self.task(id)?;
+        if t.status == RUNNING {
+            return Ok(t);
+        }
+        let result = (|| {
+            let (pid, name) = match profile {
+                Some(p) => self.chat_profile_by_id(p).ok_or("That account is gone.")?,
+                None => self.roomiest_for(&t.agent, &t.folder).map(|x| (x.0, x.1)).ok_or_else(|| format!("No {} account with room left for this folder.", t.agent))?,
+            };
+            // Its own worktree when the folder is a git repo; otherwise right in the folder.
+            let chat = match self.create_chat(&pid, &t.folder, true, None) {
+                Ok(c) => c,
+                Err(e) if e.contains("isn't a git repo") => self.create_chat(&pid, &t.folder, false, None)?,
+                Err(e) => return Err(e),
+            };
+            let _ = self.rename_chat(&chat.id, &t.title);
+            self.edit_task(id, |x| {
+                x.status = RUNNING.into();
+                x.chat_id = Some(chat.id.clone());
+                x.note = Some(format!("on {name}"));
+                x.check_result = None;
+            })?;
+            self.send_prompt(&chat.id, &one_line(&t.prompt)).map_err(|e| format!("Chat opened but the prompt didn't go out: {e}"))
+        })();
+        if let Err(e) = result {
+            let _ = self.edit_task(id, |x| {
+                if x.status != RUNNING {
+                    x.status = TODO.into();
+                }
+                x.note = Some(e.clone());
+            });
+            return Err(e);
+        }
+        self.task(id)
+    }
+
+    /// Review → Done. `merge`: merge the chat's branch back first.
+    pub fn task_done(&self, id: &str, merge: bool) -> Result<String, String> {
+        let t = self.task(id)?;
+        let msg = match (merge, &t.chat_id) {
+            (true, Some(c)) => match self.chat_merge(c) {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = self.edit_task(id, |x| x.note = Some(e.clone()));
+                    return Err(e);
+                }
+            },
+            _ => "Marked done".into(),
+        };
+        self.task_move(id, DONE, None)?;
+        Ok(msg)
+    }
+
+    /// Account of `agent` with the most room that may open `folder` (id, name, % left).
+    /// An account with no usage reading yet counts as full room.
+    pub fn roomiest_for(&self, agent: &str, folder: &str) -> Option<(String, String, u32)> {
+        if self.smart_routing() {
+            return self.route(agent, Some(folder), None).into_iter().find(|h| h.left.is_none_or(|l| l > 1)).map(|h| (h.id, h.name, h.left.unwrap_or(100)));
+        }
+        let ids: Vec<(String, String)> = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            db.profiles.iter().filter(|p| p.agent == agent && crate::guard::check(&db, p, folder).is_ok()).map(|p| (p.id.clone(), p.name.clone())).collect()
+        };
+        ids.into_iter()
+            .filter_map(|(id, name)| {
+                let left = self.room_left(&id);
+                (left > 1).then_some((id, name, left))
+            })
+            .max_by_key(|x| x.2)
+    }
+
+    /// Called from the autopilot when a chat's turn ends with nothing queued or running.
+    pub(crate) fn task_turn_ended(&self, chat_id: &str) {
+        if safe_id(chat_id).is_err() {
+            return;
+        }
+        let found = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.tasks.iter().find(|t| t.status == RUNNING && t.chat_id.as_deref() == Some(chat_id)).cloned();
+        let Some(t) = found else { return };
+        let result = t.check.as_ref().map(|cmd| {
+            let dir = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == chat_id).map(|c| c.cwd.clone()).unwrap_or(t.folder.clone());
+            let (ok, output) = run_check(&dir, cmd, CHECK_TIMEOUT);
+            CheckResult { ok, output, at: now() }
+        });
+        let _ = self.edit_task(&t.id, |x| {
+            x.status = REVIEW.into();
+            x.check_result = result;
+        });
+        self.task_finished(&t.id);
+        self.task_auto_dispatch();
+    }
+
+    /// With auto-dispatch on: start To do tasks (top first) until `max_running` run.
+    pub(crate) fn task_auto_dispatch(&self) {
+        loop {
+            let next = {
+                let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let b = &db.tasks;
+                let running = b.tasks.iter().filter(|t| t.status == RUNNING).count() as u32;
+                if !b.auto_dispatch || running >= b.max_running {
+                    return;
+                }
+                // Skip ones that failed to start; they wait for you.
+                let mut todo: Vec<&Task> = b.tasks.iter().filter(|t| t.status == TODO && t.note.is_none()).collect();
+                todo.sort_by_key(|t| t.order);
+                match todo.first() {
+                    Some(t) => t.id.clone(),
+                    None => return,
+                }
+            };
+            if self.task_start(&next).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_command_passes_and_fails() {
+        let dir = std::env::temp_dir();
+        let d = dir.to_str().unwrap();
+        let (ok, out) = run_check(d, "echo hi", Duration::from_secs(5));
+        assert!(ok);
+        assert_eq!(out, "hi");
+        assert!(!run_check(d, "exit 3", Duration::from_secs(5)).0);
+        assert!(!run_check(d, "sleep 5", Duration::from_millis(300)).0);
+    }
+
+    #[test]
+    fn old_db_without_tasks_loads() {
+        let b: Board = serde_json::from_str("{}").unwrap();
+        assert_eq!(b.max_running, 2);
+        assert!(!b.auto_dispatch);
+    }
+
+    /// Against a fake `claude`: a task starts in a worktree on the roomiest account,
+    /// moves to Review when the turn ends (check passed), and auto-dispatch keeps
+    /// at most `max_running` going, starting the next one when one finishes.
+    #[test]
+    fn board_flow_with_a_fake_claude() {
+        use crate::NewProfile;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        let _bin = crate::env::TEST_BIN_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("corral-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("claude");
+        std::fs::write(
+            &fake,
+            r#"#!/bin/sh
+if [ "$1" = "-p" ]; then exit 1; fi
+first=""; seen=0
+for a in "$@"; do [ $seen = 1 ] && first="$a"; [ "$a" = "--" ] && seen=1; done
+handle() {
+  printf '%s\n' "$1" >> received.txt
+  printf 'working\t\n' >> "$CORRAL_EVENTS"
+  case "$1" in *slow*) sleep 2 ;; esac
+  echo "ok: $1"
+  printf 'stop\t\n' >> "$CORRAL_EVENTS"
+}
+[ -n "$first" ] && handle "$first"
+while IFS= read -r line; do handle "$line"; done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        *crate::env::TEST_BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bin.clone());
+
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success(), "git {args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README"), "hi").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+
+        let core = Arc::new(Core::open(dir.join("data")).unwrap());
+        let add = |name: &str| {
+            core.add_profile(NewProfile { name: name.into(), group: "Test".into(), agent: "claude".into(), color: String::new(), isolated: true, allowed_folders: vec![], provider: None, url: None, host: None, remote_command: None }).unwrap()
+        };
+        let busy = add("Busy");
+        let roomy = add("Roomy");
+        // Only the two test accounts (not the automatic one on your real login).
+        core.db.lock().unwrap().profiles.retain(|p| p.id == busy.id || p.id == roomy.id);
+        let usage = |p: &str, used: u32| std::fs::write(core.hooks.usage_for(p), format!(r#"{{"rate_limits":{{"five_hour":{{"used_percentage":{used}}}}}}}"#)).unwrap();
+        std::fs::create_dir_all(&core.hooks.usage).unwrap();
+        usage(&busy.id, 80);
+        usage(&roomy.id, 20);
+        // Don't let a background refresh rewrite those readings.
+        for p in [&busy.id, &roomy.id] {
+            core.auto.lock().unwrap().refreshed.insert(p.clone(), now() + 3_600_000);
+        }
+        assert_eq!(core.roomiest_for("claude", repo.to_str().unwrap()).map(|x| x.0), Some(roomy.id.clone()));
+        core.watch(Arc::new(|_| {}));
+
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !ok() {
+                assert!(t.elapsed() < Duration::from_secs(25), "timed out waiting for {what}: {:?}", core.task_board().tasks);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let status = |id: &str| core.task(id).unwrap().status;
+        let input = |title: &str, prompt: &str| TaskInput { id: None, title: title.into(), prompt: prompt.into(), folder: repo.to_str().unwrap().into(), agent: "claude".into(), check: Some("grep -q hello received.txt".into()) };
+
+        // To do → Running: a worktree chat on the roomy account, prompt sent.
+        let t = core.task_save(input("Say hello", "say hello")).unwrap();
+        assert_eq!(t.status, TODO);
+        let t = core.task_start(&t.id).unwrap();
+        assert_eq!(t.status, RUNNING);
+        let chat = core.db.lock().unwrap().chats.iter().find(|c| Some(&c.id) == t.chat_id.as_ref()).cloned().unwrap();
+        assert_eq!(chat.profile_id, roomy.id);
+        assert!(chat.branch.is_some(), "runs in its own worktree");
+        assert_eq!(chat.title, "Say hello");
+
+        // Running → Review once the turn ends; the check ran in the worktree.
+        wait("review", &|| status(&t.id) == REVIEW);
+        assert!(core.task(&t.id).unwrap().check_result.unwrap().ok);
+        assert_eq!(core.task_done(&t.id, false).unwrap(), "Marked done");
+        assert_eq!(status(&t.id), DONE);
+
+        // Auto-dispatch, one at a time: the second starts when the first is in Review.
+        core.task_set_auto(true, 1).unwrap();
+        let a = core.task_save(input("A", "slow hello a")).unwrap();
+        let b = core.task_save(input("B", "hello b")).unwrap();
+        assert_eq!(status(&a.id), RUNNING);
+        assert_eq!(status(&b.id), TODO);
+        wait("B to start after A", &|| status(&a.id) == REVIEW && status(&b.id) != TODO);
+        wait("B in review", &|| status(&b.id) == REVIEW);
+
+        // Review → back to To do clears the link.
+        let back = core.task_move(&a.id, TODO, None).unwrap();
+        assert!(back.chat_id.is_none());
+
+        for c in core.db.lock().unwrap().chats.iter() {
+            core.sessions.stop(&c.id);
+        }
+        *crate::env::TEST_BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

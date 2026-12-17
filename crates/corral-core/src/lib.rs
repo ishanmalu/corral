@@ -1,0 +1,2172 @@
+//! Corral core. No UI code here, so any front end (Tauri now, maybe GPUI later)
+//! can drive the same sessions, accounts, folder rules and store.
+pub mod agents;
+pub mod design;
+pub mod news;
+pub mod api;
+mod autopilot;
+pub mod routing;
+pub mod commands;
+mod crossreview;
+pub mod race;
+pub mod team;
+pub mod lean;
+pub mod automation;
+mod approvals;
+pub mod cli;
+mod env;
+mod guard;
+pub mod github;
+pub mod prflow;
+pub mod crashreport;
+mod insights;
+pub mod replay;
+pub mod extensions;
+mod hooks;
+pub mod model;
+pub mod models;
+pub mod worktree;
+pub mod review;
+pub mod remote;
+mod reach;
+pub mod webhooks;
+mod settings_io;
+pub use settings_io::ImportPreview;
+mod session;
+mod store;
+mod structured;
+pub mod tasks;
+pub mod search;
+pub mod dash;
+pub mod brain;
+pub mod templates;
+pub mod safety;
+pub mod checkpoints;
+pub mod unattended;
+
+pub use model::*;
+pub use autopilot::Sample;
+pub use approvals::{Approval, ContextUse};
+pub use insights::WeeklyReport;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub enum CoreEvent {
+    Output { id: String, offset: u64, data: Vec<u8> },
+    Exit { id: String, code: Option<u32> },
+    /// From agent hooks: kind = working | stop | notification.
+    Agent { id: String, kind: String, message: String },
+    /// Latest status-line JSON for an account.
+    Usage { profile_id: String, json: String },
+    /// Model chat: a chunk of the reply being streamed.
+    Delta { id: String, text: String },
+    /// Structured chat: one stream-json event line from Claude.
+    Stream { id: String, line: String },
+}
+pub type Sink = Arc<dyn Fn(CoreEvent) + Send + Sync>;
+
+pub struct Core {
+    db: Mutex<Db>,
+    store: store::Store,
+    sessions: session::Sessions,
+    data_dir: PathBuf,
+    hooks: hooks::Paths,
+    /// Model chats streaming a reply, with their cancel flags.
+    streams: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    structured: structured::Structured,
+    /// Token history cache: per log file (len, mtime) → its per-day/model counts.
+    token_cache: Mutex<HashMap<PathBuf, TokenCacheEntry>>,
+    /// Last agent event per chat (kind, message, ms) for the API's status/wait.
+    events: Mutex<HashMap<String, (String, String, u64)>>,
+    /// Autopilot bookkeeping (not persisted): limit lines seen, refresh throttle, event sink.
+    auto: Mutex<autopilot::State>,
+}
+
+pub(crate) fn now_ms() -> u64 {
+    now()
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// IDs are generated hex; anything else from the UI is refused before it can
+/// reach a file path (no `../` tricks).
+fn safe_id(id: &str) -> Result<&str, String> {
+    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Ok(id)
+    } else {
+        Err("Invalid id.".into())
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub chat_id: String,
+    pub title: String,
+    pub snippet: String,
+    /// name | messages | terminal
+    pub source: String,
+}
+
+/// Marks `dir` as trusted in that Claude login's config, so Claude skips its
+/// "Do you trust this folder?" prompt. Only adds the flag; nothing else changes.
+fn trust_folder(config_dir: Option<&str>, dir: &std::path::Path) {
+    let Some(path) = (match config_dir {
+        Some(d) => Some(PathBuf::from(d).join(".claude.json")),
+        None => dirs::home_dir().map(|h| h.join(".claude.json")),
+    }) else { return };
+    // Claude rewrites this file itself while it runs. Read, edit, and only write if
+    // the file is still exactly what we read (else try again), so neither side's
+    // change is lost. Written atomically (temp file + rename).
+    for _ in 0..5 {
+        match trust_once(&path, dir) {
+            Some(true) => return,
+            Some(false) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            None => return,
+        }
+    }
+}
+
+/// One attempt: Some(true) done (or nothing to do), Some(false) file changed meanwhile, None give up.
+fn trust_once(path: &std::path::Path, dir: &std::path::Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let key = dir.to_string_lossy().into_owned();
+    let root = v.as_object_mut()?;
+    let projects = root.entry("projects").or_insert_with(|| serde_json::json!({}));
+    let projects = projects.as_object_mut()?;
+    let entry = projects.entry(key).or_insert_with(|| serde_json::json!({}));
+    if entry.get("hasTrustDialogAccepted") == Some(&serde_json::Value::Bool(true)) {
+        return Some(true);
+    }
+    entry.as_object_mut()?.insert("hasTrustDialogAccepted".into(), serde_json::Value::Bool(true));
+    let out = serde_json::to_string_pretty(&v).ok()?;
+    if std::fs::read_to_string(path).ok()? != text {
+        return Some(false);
+    }
+    store::write_private(path, &out).ok()?;
+    Some(true)
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_write: u64,
+    pub cache_read: u64,
+}
+
+impl Tokens {
+    fn add(&mut self, o: &Tokens) {
+        self.input += o.input;
+        self.output += o.output;
+        self.cache_write += o.cache_write;
+        self.cache_read += o.cache_read;
+    }
+}
+
+/// (file length, modified secs, counted rows) for one log file.
+type TokenCacheEntry = (u64, u64, Vec<TokenRow>);
+
+#[derive(Clone, Debug)]
+pub struct TokenRow {
+    day: String,
+    model: String,
+    project: String,
+    t: Tokens,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenStats {
+    pub total: Tokens,
+    pub messages: u64,
+    /// (day "YYYY-MM-DD", tokens) for the last 30 days, oldest first.
+    pub by_day: Vec<(String, u64)>,
+    pub by_model: Vec<(String, Tokens)>,
+    pub by_project: Vec<(String, Tokens)>,
+    pub by_account: Vec<(String, Tokens)>,
+    pub first_day: Option<String>,
+    pub files: usize,
+}
+
+/// Token counts from one Claude Code log. Only lines with a usage block are
+/// parsed; messages are counted once (logs repeat a message as it streams).
+fn token_rows(path: &std::path::Path, project: &str) -> Vec<TokenRow> {
+    use std::io::{BufRead, BufReader};
+    let Ok(f) = std::fs::File::open(path) else { return vec![] };
+    let mut by_id: HashMap<String, TokenRow> = HashMap::new();
+    let mut anon = Vec::new();
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        if !line.contains("\"output_tokens\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let m = &v["message"];
+        let u = &m["usage"];
+        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        let row = TokenRow {
+            day: v["timestamp"].as_str().unwrap_or("").chars().take(10).collect(),
+            model: m["model"].as_str().unwrap_or("unknown").to_string(),
+            project: project.to_string(),
+            t: Tokens { input: n("input_tokens"), output: n("output_tokens"), cache_write: n("cache_creation_input_tokens"), cache_read: n("cache_read_input_tokens") },
+        };
+        if row.model == "<synthetic>" {
+            continue;
+        }
+        match m["id"].as_str() {
+            Some(id) => {
+                by_id.insert(id.to_string(), row);
+            }
+            None => anon.push(row),
+        }
+    }
+    anon.extend(by_id.into_values());
+    anon
+}
+
+/// "-Users-me-code-app" (Claude's folder naming) → "app".
+fn project_name(dir: &std::path::Path) -> String {
+    let raw = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    raw.rsplit('-').find(|s| !s.is_empty()).unwrap_or(&raw).to_string()
+}
+
+/// Who a Claude login is signed in as, from Claude's own `.claude.json`.
+/// Runs a command and returns its stdout, killing it if it runs past `limit`.
+fn run_with_timeout(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut pipe = child.stdout.take()?;
+    // Drain stdout on its own thread so a full pipe can't stall the child.
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            // Output is parsed whatever the exit code, as before.
+            Ok(Some(_)) => return reader.join().ok(),
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn claude_identity(p: &Profile) -> Option<Identity> {
+    let path = match &p.config_dir {
+        Some(d) => PathBuf::from(d).join(".claude.json"),
+        None => dirs::home_dir()?.join(".claude.json"),
+    };
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let a = v.get("oauthAccount")?;
+    let s = |k: &str| a.get(k).and_then(|x| x.as_str()).map(String::from);
+    use std::hash::{Hash, Hasher};
+    let account = s("accountUuid").map(|u| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        u.hash(&mut h);
+        format!("{:x}", h.finish())
+    });
+    Some(Identity {
+        email: s("emailAddress"),
+        organization: s("organizationName"),
+        plan: s("organizationType").or_else(|| s("billingType")),
+        account,
+    })
+}
+
+/// Claude's `/usage` text → usage JSON. Lines look like:
+/// "Current session: 33% used · resets Nov 14 at 11:50am (Europe/Helsinki)"
+/// "Current week (all models): 37% used · resets Nov 19 at 4pm (Europe/Helsinki)"
+fn parse_usage_text(text: &str) -> Option<String> {
+    let mut out = serde_json::Map::new();
+    for line in text.lines() {
+        let l = line.trim();
+        let key = if l.starts_with("Current session") {
+            "five_hour"
+        } else if l.starts_with("Current week (all models)") || l == "Current week" || l.starts_with("Current week:") {
+            "seven_day"
+        } else if l.starts_with("Current week (Opus") {
+            "seven_day_opus"
+        } else if l.starts_with("Current week (Sonnet") {
+            "seven_day_sonnet"
+        } else {
+            continue;
+        };
+        let after = l.split_once(':').map(|x| x.1).unwrap_or("");
+        let pct: f64 = after.trim().split('%').next()?.trim().parse().ok()?;
+        let resets = after
+            .split_once("resets ")
+            .map(|x| x.1.split(" (").next().unwrap_or("").trim().to_string())
+            .unwrap_or_default();
+        let at = autopilot::parse_reset_text(&resets, chrono::Local::now());
+        out.insert(key.into(), serde_json::json!({ "used_percentage": pct, "resets_text": resets, "resets_at": at }));
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "rate_limits": out, "source": "claude-usage", "at": now() }).to_string())
+}
+
+/// The readable text of a structured chat: your messages and Claude's replies.
+fn structured_text(lines: &[String]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
+        match v["type"].as_str() {
+            Some("corral_user") => out.push_str(v["text"].as_str().unwrap_or("")),
+            Some("assistant") => {
+                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                    if let Some(t) = b["text"].as_str() {
+                        out.push_str(t);
+                    }
+                }
+            }
+            _ => continue,
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Removes terminal escape sequences so output can be searched as text.
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            match it.peek() {
+                Some('[') => {
+                    it.next();
+                    for d in it.by_ref() {
+                        if ('@'..='~').contains(&d) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    it.next();
+                    while let Some(d) = it.next() {
+                        if d == '\u{7}' || (d == '\u{1b}' && it.peek() == Some(&'\\')) {
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    it.next();
+                }
+            }
+        } else if c == '\r' || (c.is_control() && c != '\n' && c != '\t') {
+            continue;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The text around the last match of `q` (lower-cased), on one line.
+fn snippet(text: &str, q: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let at = lower.rfind(q)?;
+    // Map the byte offset in `lower` back to a char window in `text`.
+    let char_at = lower[..at].chars().count();
+    let chars: Vec<char> = text.chars().collect();
+    let start = char_at.saturating_sub(40);
+    let end = (char_at + q.chars().count() + 60).min(chars.len());
+    let s: String = chars[start..end].iter().collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!("{}{}{}", if start > 0 { "…" } else { "" }, s, if end < chars.len() { "…" } else { "" }))
+}
+
+/// Newest Codex session log under `sessions` (a few folders deep).
+fn newest_jsonl(dir: &std::path::Path, depth: u8) -> Option<(std::time::SystemTime, PathBuf)> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let cand = if p.is_dir() && depth > 0 {
+            newest_jsonl(&p, depth - 1)
+        } else if p.extension().map(|x| x == "jsonl").unwrap_or(false) {
+            e.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (t, p))
+        } else {
+            None
+        };
+        if let Some(c) = cand {
+            if best.as_ref().map(|b| c.0 > b.0).unwrap_or(true) {
+                best = Some(c);
+            }
+        }
+    }
+    best
+}
+
+/// Codex's latest `rate_limits` (from its own log), as status-line style JSON
+/// the UI already understands. Reads only the tail of the file.
+fn codex_usage(sessions: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let (_, path) = newest_jsonl(sessions, 4)?;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    // The tail may start mid-character; lossy decoding keeps the rest intact.
+    codex_usage_from(&String::from_utf8_lossy(&bytes))
+}
+
+fn codex_usage_from(text: &str) -> Option<String> {
+    let at = text.rfind("\"rate_limits\"")?;
+    let rest = &text[at + "\"rate_limits\"".len()..];
+    let rest = rest.trim_start().strip_prefix(':')?;
+    let rl: serde_json::Value = serde_json::Deserializer::from_str(rest).into_iter().next()?.ok()?;
+    let mut out = serde_json::Map::new();
+    for key in ["primary", "secondary"] {
+        let w = &rl[key];
+        let Some(used) = w["used_percent"].as_f64() else { continue };
+        let mins = w["window_minutes"].as_u64().unwrap_or(if key == "primary" { 300 } else { 10080 });
+        let resets = w["resets_at"].as_u64().or_else(|| w["resets_in_seconds"].as_u64().map(|s| now() / 1000 + s));
+        let name = if mins <= 24 * 60 { "five_hour" } else { "seven_day" };
+        out.insert(name.into(), serde_json::json!({ "used_percentage": used, "resets_at": resets }));
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "rate_limits": out, "source": "codex" }).to_string())
+}
+
+fn today() -> u32 {
+    (now() / 86_400_000) as u32
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+fn clean_folders(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in list.iter().map(|f| f.trim().trim_end_matches('/').to_string()) {
+        if !f.is_empty() && !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+fn clean_group(g: &str) -> String {
+    let g = g.trim();
+    if g.is_empty() { "Personal".into() } else { g.into() }
+}
+
+fn seed(db: &mut Db) {
+    let mk = |name: &str, group: &str, agent: &str, color: &str| Profile {
+        id: new_id(),
+        name: name.into(),
+        group: group.into(),
+        agent: agent.into(),
+        color: color.into(),
+        config_dir: None,
+        allowed_folders: vec![],
+        created_at: now(),
+        provider: None,
+        url: None,
+        host: None,
+        remote_command: None,
+        order: 0,
+    };
+    let mut first = true;
+    for a in agents::AGENTS {
+        if env::which(a.bin).is_some() {
+            let name = if first { "This Mac" } else { a.label };
+            db.profiles.push(mk(name, "Personal", a.id, if first { "#7c9cff" } else { "#5fd4a0" }));
+            first = false;
+        }
+    }
+    db.profiles.push(mk("Terminal", "Tools", agents::SHELL, "#8a8a92"));
+}
+
+/// Profiles for agents found after first launch (e.g. you installed Codex later).
+fn add_new_agents(db: &mut Db) -> bool {
+    let mut changed = false;
+    // Existing installs predate seen_agents: count what's already there as seen.
+    for p in &db.profiles {
+        if !db.seen_agents.contains(&p.agent) {
+            db.seen_agents.push(p.agent.clone());
+            changed = true;
+        }
+    }
+    if !db.seen_agents.iter().any(|a| a == agents::CHAT) {
+        db.seen_agents.push(agents::CHAT.into());
+        db.profiles.push(Profile {
+            id: new_id(),
+            name: if models::ollama_running() { "Ollama".into() } else { "OpenRouter".into() },
+            group: "Models".into(),
+            agent: agents::CHAT.into(),
+            color: "#b28cff".into(),
+            config_dir: None,
+            allowed_folders: vec![],
+            created_at: now(),
+            provider: Some(if models::ollama_running() { "ollama".into() } else { "openrouter".into() }),
+            url: None,
+            host: None,
+            remote_command: None,
+            order: 0,
+        });
+        changed = true;
+    }
+    for a in agents::AGENTS {
+        if !db.seen_agents.iter().any(|s| s == a.id) && env::which(a.bin).is_some() {
+            db.seen_agents.push(a.id.into());
+            db.profiles.push(Profile {
+                id: new_id(),
+                name: a.label.into(),
+                group: "Personal".into(),
+                agent: a.id.into(),
+                color: "#5fd4a0".into(),
+                config_dir: None,
+                allowed_folders: vec![],
+                created_at: now(),
+                provider: None,
+                url: None,
+                host: None,
+                remote_command: None,
+                order: 0,
+            });
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A web chat opens a preset site, or your own https URL.
+fn web_target(site: Option<&str>, url: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
+    if let Some(u) = url.map(str::trim).filter(|u| !u.is_empty()) {
+        if !u.starts_with("https://") || u.len() < 12 || u.contains(char::is_whitespace) {
+            return Err("Use a full https:// address.".into());
+        }
+        return Ok((Some("custom".into()), Some(u.to_string())));
+    }
+    let site = site.ok_or("Pick a site.")?;
+    let url = agents::site_url(site).ok_or_else(|| format!("Unknown site: {site}"))?;
+    Ok((Some(site.into()), Some(url.into())))
+}
+
+fn chat_title(model: &str) -> String {
+    let m = model.rsplit('/').next().unwrap_or(model);
+    m.trim_end_matches(":free").to_string()
+}
+
+impl Core {
+    pub fn open(data_dir: PathBuf) -> Result<Self, String> {
+        env::warm();
+        let store = store::Store::new(&data_dir)?;
+        models::init_spend(&data_dir);
+        let hooks = hooks::install(&data_dir)?;
+        safety::install(&data_dir, &safety::load(&data_dir))?;
+        let mut db = store.load();
+        if db.profiles.is_empty() {
+            seed(&mut db);
+        }
+        if add_new_agents(&mut db) || !store.exists() {
+            store.save(&db)?;
+        }
+        Ok(Self { db: Mutex::new(db), store, sessions: Default::default(), data_dir, hooks, streams: Default::default(), events: Default::default(), structured: Default::default(), token_cache: Default::default(), auto: Default::default() })
+    }
+
+    /// Looks again for agents installed since launch (the setup guide's "Check again").
+    /// Returns true when a new account was added for one.
+    pub fn rescan_agents(&self) -> Result<bool, String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = add_new_agents(&mut db);
+        if changed {
+            self.store.save(&db)?;
+        }
+        Ok(changed)
+    }
+
+    /// Start delivering hook and usage events. Call once, after open.
+    pub fn watch(self: &Arc<Self>, sink: Sink) {
+        self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sink = Some(sink.clone());
+        // Usage samples go into the history; a finished turn may start the next one.
+        let weak = Arc::downgrade(self);
+        let inner = sink.clone();
+        let wrapped: Sink = Arc::new(move |e| {
+            // The core keeps each chat's last agent event and pending approvals itself.
+            if let Some(core) = weak.upgrade() {
+                if let CoreEvent::Agent { id, kind, message } = &e {
+                    core.note_event(id, kind, message);
+                }
+                core.track_approval(&e);
+            }
+            let follow = match &e {
+                CoreEvent::Usage { profile_id, json } => {
+                    if let Some(core) = weak.upgrade() {
+                        core.note_usage(profile_id, json);
+                    }
+                    None
+                }
+                CoreEvent::Agent { id, kind, .. } if kind == "stop" => Some(id.clone()),
+                // Approvals reach your phone too, when that's set up.
+                CoreEvent::Agent { kind, message, .. } if kind == "notification" && (message.contains("permission") || message.contains("approv")) => {
+                    if let Some(core) = weak.upgrade() {
+                        core.push_phone(message);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            inner(e);
+            if let (Some(id), Some(core)) = (follow, weak.upgrade()) {
+                std::thread::spawn(move || core.after_turn(&id));
+            }
+        });
+        hooks::watch(self.hooks.events.clone(), self.hooks.usage.clone(), wrapped);
+        // Codex usage: read its own newest session log every 20s.
+        self.backfill_claude_usage();
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let mut tick = 0u32;
+            loop {
+                let Some(core) = me.upgrade() else { return };
+                core.refresh_codex_usage();
+                core.auto_tick();
+                // Claude: every 15 minutes (and on demand from the panel). The check is
+                // free and isn't saved as a session, but there's no need to run it often.
+                if tick.is_multiple_of(45) {
+                    core.refresh_claude_usage();
+                }
+                drop(core);
+                tick = tick.wrapping_add(1);
+                std::thread::sleep(std::time::Duration::from_secs(20));
+            }
+        });
+    }
+
+    /// Asks each Claude account for its plan usage with `claude -p /usage`:
+    /// a local command, no model call, no cost. Uses that account's own login.
+    /// Accounts are asked in parallel, each with a time limit, so one signed-out
+    /// or stuck account never holds up the rest. Overlapping calls are dropped.
+    pub fn refresh_claude_usage(&self) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                BUSY.store(false, Ordering::Release);
+            }
+        }
+        let _done = Done;
+        self.refresh_claude_usage_for(None);
+    }
+
+    /// `/usage` for one Claude account, or all of them (None).
+    pub(crate) fn refresh_claude_usage_for(&self, only: Option<&str>) {
+        let Some(program) = env::which("claude") else { return };
+        let profiles: Vec<Profile> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).profiles.iter().filter(|p| p.agent == "claude" && only.map(|o| o == p.id).unwrap_or(true)).cloned().collect();
+        let home = dirs::home_dir().unwrap_or_default();
+        let workers: Vec<_> = profiles
+            .into_iter()
+            .map(|p| {
+                let (program, home) = (program.clone(), home.clone());
+                let target = self.hooks.usage_for(&p.id);
+                std::thread::spawn(move || {
+                    let cfg = p.config_dir.as_ref().map(PathBuf::from);
+                    let envs = env::agent_env("claude", cfg.as_deref());
+                    let Some(stdout) = run_with_timeout(
+                        std::process::Command::new(&program)
+                            .args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"])
+                            .current_dir(&home)
+                            .env_clear()
+                            .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+                        std::time::Duration::from_secs(25),
+                    ) else { return };
+                    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&stdout) else { return };
+                    let Some(text) = v["result"].as_str() else { return };
+                    if let Some(json) = parse_usage_text(text) {
+                        let _ = store::write_private(&target, &json);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            let _ = w.join();
+        }
+    }
+
+    /// Usage from the newest rate-limit event already in structured chat logs.
+    fn backfill_claude_usage(&self) {
+        let chats: Vec<Chat> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().filter(|c| c.structured).cloned().collect();
+        let mut newest: HashMap<String, (u64, String)> = HashMap::new();
+        for c in chats {
+            let path = self.structured_path(&c.id);
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            let Some(u) = self.structured_history(&c.id).iter().rev()
+                .filter(|l| l.contains("\"rate_limit_event\""))
+                .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok().and_then(|v| structured::usage_from_event(&v)))
+            else { continue };
+            if newest.get(&c.profile_id).map(|n| modified > n.0).unwrap_or(true) {
+                newest.insert(c.profile_id.clone(), (modified, u));
+            }
+        }
+        for (pid, (_, u)) in newest {
+            let path = self.hooks.usage_for(&pid);
+            let has = std::fs::read_to_string(&path).map(|s| s.contains("rate_limits")).unwrap_or(false);
+            if !has {
+                let _ = store::write_private(&path, &u);
+            }
+        }
+    }
+
+    fn refresh_codex_usage(&self) {
+        let profiles: Vec<Profile> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).profiles.iter().filter(|p| p.agent == "codex").cloned().collect();
+        let home = dirs::home_dir().unwrap_or_default();
+        for p in profiles {
+            let codex_home = p.config_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
+            let Some(json) = codex_usage(&codex_home.join("sessions")) else { continue };
+            let path = self.hooks.usage_for(&p.id);
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(json.as_str()) {
+                let _ = store::write_private(&path, &json);
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let agents = agents::all();
+        let agents_found: HashMap<String, bool> = agents.iter().map(|a| (a.id.clone(), a.installed)).collect();
+        let mut usage = HashMap::new();
+        if let Ok(rd) = std::fs::read_dir(&self.hooks.usage) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().map(|x| x == "json").unwrap_or(false) {
+                    if let (Some(id), Ok(j)) = (p.file_stem(), std::fs::read_to_string(&p)) {
+                        usage.insert(id.to_string_lossy().into_owned(), j);
+                    }
+                }
+            }
+        }
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Snapshot {
+            profiles: db.profiles.clone(),
+            chats: db.chats.iter().filter(|c| !c.archived).cloned().collect(),
+            running: self.sessions.running(),
+            home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
+            agents_found,
+            usage,
+            agents,
+            sites: agents::sites(),
+            streaming: self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect(),
+            turns: db.turns.clone(),
+            mcp: db.mcp.clone(),
+            claude: db.claude.clone(),
+            restorable: if self.sessions.running().is_empty() { db.was_running.clone() } else { vec![] },
+            identities: db.profiles.iter().filter(|p| p.agent == "claude").filter_map(|p| claude_identity(p).map(|i| (p.id.clone(), i))).collect(),
+            today: today(),
+        }
+    }
+
+    /// The page a web-chat account opens.
+    pub fn web_url(&self, profile_id: &str) -> Result<String, String> {
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let p = db.profiles.iter().find(|p| p.id == profile_id).ok_or("Account not found.")?;
+        if p.agent != agents::WEB {
+            return Err("Not a web chat.".into());
+        }
+        p.url.clone().ok_or_else(|| "This web chat has no address.".into())
+    }
+
+    /// Provider -> ready (key saved / server running). Slower: call when needed.
+    pub fn providers(&self) -> HashMap<String, bool> {
+        let mut p = HashMap::new();
+        for k in ["openrouter", "openai", "anthropic", "google", "groq"] {
+            p.insert(k.to_string(), models::key_get(k).is_some());
+        }
+        p.insert("custom".to_string(), models::base_url("custom").is_some());
+        p.insert("ollama".to_string(), models::ollama_running());
+        p
+    }
+
+    pub fn add_profile(&self, p: NewProfile) -> Result<Profile, String> {
+        let name = p.name.trim();
+        if name.is_empty() {
+            return Err("Give the account a name.".into());
+        }
+        let id = new_id();
+        let known = [agents::SHELL, agents::CHAT, agents::WEB, agents::SSH].contains(&p.agent.as_str()) || agents::find(&p.agent).is_some();
+        if !known {
+            return Err(format!("Unknown agent: {}", p.agent));
+        }
+        let (host, remote_command) = if p.agent == agents::SSH {
+            let h = p.host.as_deref().map(str::trim).filter(|h| !h.is_empty()).ok_or("Give the SSH host, e.g. me@server or an alias from ~/.ssh/config.")?;
+            if h.starts_with('-') || h.chars().any(|c| c.is_whitespace() || c == ';' || c == '&' || c == '|' || c == '`' || c == '$') {
+                return Err("That host doesn't look right.".into());
+            }
+            let cmd = p.remote_command.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("claude");
+            (Some(h.to_string()), Some(cmd.to_string()))
+        } else {
+            (None, None)
+        };
+        let (provider, url) = if p.agent == agents::CHAT {
+            match p.provider.as_deref() {
+                Some(x) if models::PROVIDERS.contains(&x) => (Some(x.to_string()), None),
+                _ => return Err("Pick a provider for model chat.".into()),
+            }
+        } else if p.agent == agents::WEB {
+            web_target(p.provider.as_deref(), p.url.as_deref())?
+        } else {
+            (None, None)
+        };
+        let separate = agents::find(&p.agent).map(|a| a.config_env.is_some()).unwrap_or(false);
+        let config_dir = if p.isolated && separate {
+            let d = self.data_dir.join("profiles").join(&id);
+            std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+            store::private(&d);
+            Some(d.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let prof = Profile {
+            id,
+            name: name.into(),
+            group: clean_group(&p.group),
+            agent: p.agent,
+            color: p.color,
+            config_dir,
+            allowed_folders: clean_folders(&p.allowed_folders),
+            created_at: now(),
+            provider,
+            url,
+            host,
+            remote_command,
+            order: 0,
+        };
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.profiles.push(prof.clone());
+        self.store.save(&db)?;
+        Ok(prof)
+    }
+
+    /// Name, group, colour and folders can change; agent and login can't.
+    pub fn update_profile(&self, p: Profile) -> Result<(), String> {
+        if p.name.trim().is_empty() {
+            return Err("Give the account a name.".into());
+        }
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cur = db.profiles.iter_mut().find(|x| x.id == p.id).ok_or("Account not found.")?;
+        cur.name = p.name.trim().into();
+        cur.group = clean_group(&p.group);
+        cur.color = p.color;
+        cur.allowed_folders = clean_folders(&p.allowed_folders);
+        self.store.save(&db)
+    }
+
+    pub fn delete_profile(&self, id: &str) -> Result<(), String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let running = self.sessions.running();
+        let streaming = self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if db.chats.iter().any(|c| c.profile_id == id && (running.contains(&c.id) || streaming.contains_key(&c.id))) {
+            return Err("Stop this account's running chats first.".into());
+        }
+        drop(streaming);
+        if db.chats.iter().any(|c| c.profile_id == id && self.structured.is_running(&c.id)) {
+            return Err("Stop this account's running chats first.".into());
+        }
+        for c in db.chats.iter().filter(|c| c.profile_id == id) {
+            self.remove_chat_files(&c.id);
+        }
+        let _ = std::fs::remove_file(self.hooks.usage_for(id));
+        db.profiles.retain(|p| p.id != id);
+        db.chats.retain(|c| c.profile_id != id);
+        for s in db.mcp.iter_mut() {
+            s.profiles.retain(|p| p != id);
+        }
+        self.store.save(&db)
+    }
+
+    /// Deletes a chat for good: stops it, removes a clean worktree (branch kept),
+    /// its transcript/logs, and the chat itself.
+    pub fn delete_chat(&self, id: &str) -> Result<Option<String>, String> {
+        let note = self.archive_chat(id)?;
+        self.remove_chat_files(id);
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.chats.retain(|c| c.id != id);
+        self.store.save(&db)?;
+        Ok(note)
+    }
+
+    /// Private per-chat files: model transcript, structured log, hook events.
+    fn remove_chat_files(&self, id: &str) {
+        let _ = std::fs::remove_file(self.transcript_path(id));
+        let _ = std::fs::remove_file(self.structured_path(id));
+        let _ = std::fs::remove_file(self.hooks.events_for(id));
+        let _ = std::fs::remove_file(self.hooks.tool_for(id));
+    }
+
+    /// `cwd` is the project folder; for model chats it's ignored and `model` is required.
+    pub fn create_chat(&self, profile_id: &str, cwd: &str, worktree: bool, model: Option<&str>) -> Result<Chat, String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prof = db.profiles.iter().find(|p| p.id == profile_id).cloned().ok_or("Account not found.")?;
+        let is_chat = prof.agent == agents::CHAT;
+        let model = match (is_chat, model.map(str::trim)) {
+            (true, Some(m)) if !m.is_empty() => Some(m.to_string()),
+            (true, _) => return Err("Pick a model.".into()),
+            (false, _) => None,
+        };
+        let is_ssh = prof.agent == agents::SSH;
+        let dir = if is_chat {
+            dirs::home_dir().ok_or("No home folder")?
+        } else if is_ssh {
+            let remote = cwd.trim();
+            let remote = if remote.is_empty() { "~" } else { remote };
+            if remote.contains('\n') || remote.contains('\0') {
+                return Err("That remote folder doesn't look right.".into());
+            }
+            PathBuf::from(remote)
+        } else {
+            guard::check(&db, &prof, cwd)?
+        };
+        let id = new_id();
+        let base = match &model {
+            Some(m) => chat_title(m),
+            None => dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "home".into()),
+        };
+        let mut title = base.clone();
+        let mut n = 2;
+        while db.chats.iter().any(|c| !c.archived && c.profile_id == prof.id && c.title == title) {
+            title = format!("{base} {n}");
+            n += 1;
+        }
+        let (work_dir, origin, branch, base) = if worktree && !is_chat && !is_ssh {
+            let wt = worktree::create(&dir, &self.data_dir.join("worktrees"), &title, &id)?;
+            (wt.path, Some(wt.root.to_string_lossy().into_owned()), Some(wt.branch), Some(wt.base))
+        } else {
+            (dir.clone(), None, None, None)
+        };
+        let next_order = db.chats.iter().filter(|c| c.profile_id == prof.id).map(|c| c.order).max().unwrap_or(0) + 1;
+        let chat = Chat {
+            id,
+            profile_id: prof.id,
+            title,
+            cwd: work_dir.to_string_lossy().into_owned(),
+            origin,
+            branch,
+            base,
+            agent_session: None,
+            has_conversation: false,
+            structured: false,
+            mode: None,
+            order: next_order,
+            model,
+            agent_model: None,
+            auto: Default::default(),
+            created_at: now(),
+            last_active: now(),
+            archived: false,
+            started_once: false,
+        };
+        db.chats.push(chat.clone());
+        self.store.save(&db)?;
+        Ok(chat)
+    }
+
+    pub fn start_chat(&self, id: &str, cols: u16, rows: u16, resume: bool, sink: Sink) -> Result<(), String> {
+        self.start_chat_with(id, cols, rows, resume, None, sink)
+    }
+
+    /// Like start_chat; a Claude chat can be handed its first prompt on the command line.
+    pub fn start_chat_with(&self, id: &str, cols: u16, rows: u16, resume: bool, prompt: Option<&str>, sink: Sink) -> Result<(), String> {
+        safe_id(id)?;
+        if self.sessions.is_running(id) {
+            return Ok(());
+        }
+        let (prof, chat, cwd) = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let chat = db.chats.iter().find(|c| c.id == id).cloned().ok_or("Chat not found.")?;
+            let prof = db.profiles.iter().find(|p| p.id == chat.profile_id).cloned().ok_or("Account not found.")?;
+            if prof.agent == agents::CHAT {
+                return Err("Model chats don't run in a terminal.".into());
+            }
+            if prof.agent == agents::SSH {
+                let host = prof.host.clone().ok_or("No host.")?;
+                let cmd = prof.remote_command.clone().unwrap_or_else(|| "claude".into());
+                let ssh = PathBuf::from("/usr/bin/ssh");
+                // Quote the remote folder so it can only ever be a path.
+                // A leading ~/ stays outside the quotes so the server expands it.
+                let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                let dir = match chat.cwd.strip_prefix("~/") {
+                    _ if chat.cwd == "~" => "~".to_string(),
+                    Some(rest) => format!("~/{}", q(rest)),
+                    None => q(&chat.cwd),
+                };
+                let args = vec!["-t".into(), host, format!("cd {dir} && {cmd}")];
+                let envs = env::agent_env(agents::SHELL, None);
+                drop(db);
+                let home = dirs::home_dir().unwrap_or_default();
+                self.sessions.spawn(id, &ssh, &args, &home, &envs, cols.max(20), rows.max(5), sink)?;
+                self.note_started(id);
+                return Ok(());
+            }
+            // A worktree lives in Corral's folder; the folder rule applies to its repo.
+            guard::check(&db, &prof, chat.origin.as_deref().unwrap_or(&chat.cwd))?;
+            let cwd = PathBuf::from(&chat.cwd);
+            if !cwd.is_dir() {
+                return Err(format!("Folder is gone: {}", chat.cwd));
+            }
+            (prof, chat, cwd)
+        };
+        // Resume only what exists; otherwise start this chat's own fresh session.
+        let resume = resume && chat.has_conversation;
+        let is_claude = agents::find(&prof.agent).map(|a| a.hooks == agents::Hooks::Claude).unwrap_or(false);
+        let session = match (is_claude, resume, &chat.agent_session) {
+            (true, true, Some(s)) => Some(s.clone()),
+            (true, _, _) => Some(uuid::Uuid::new_v4().to_string()),
+            _ => None,
+        };
+        let (program, mut args) = env::command_for(&prof.agent, resume, session.as_deref(), &self.hooks)?;
+        let (lean_args, lean_mcp) = self.lean_launch(id, &prof.agent);
+        args.extend(self.mcp_args_for(&prof, lean_mcp.as_deref())?);
+        args.extend(lean_args);
+        if is_claude {
+            let prefs = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).claude.clone();
+            // This chat's own mode wins over the default in Settings.
+            let mode = chat.mode.clone().map(|m| if m == "manual" { "default".to_string() } else { m }).unwrap_or(prefs.permission_mode.clone());
+            if mode != "default" {
+                args.extend(["--permission-mode".into(), mode]);
+            }
+            if let Some(m) = chat.agent_model.as_ref().filter(|m| valid_model(m)) {
+                args.extend(["--model".into(), m.clone()]);
+            }
+            if prefs.trust_folders {
+                trust_folder(prof.config_dir.as_deref(), &cwd);
+            }
+        }
+        let cfg = prof.config_dir.as_ref().map(PathBuf::from);
+        if let Some(d) = &cfg {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let mut envs = env::agent_env(&prof.agent, cfg.as_deref());
+        envs.push(("CORRAL_CHAT".into(), id.into()));
+        envs.push(("CORRAL_EVENTS".into(), self.hooks.events_for(id).to_string_lossy().into_owned()));
+        envs.push(("CORRAL_USAGE".into(), self.hooks.usage_for(&prof.id).to_string_lossy().into_owned()));
+        envs.extend(self.lean_env(id));
+        if prof.agent != agents::SHELL {
+            envs.push(("BROWSER".into(), self.hooks.open.to_string_lossy().into_owned()));
+        }
+        // Last, after "--" so no variadic flag (like --mcp-config) swallows it.
+        if let (true, Some(p)) = (is_claude, prompt) {
+            args.push("--".into());
+            args.push(p.to_string());
+        }
+        self.sessions.spawn(id, &program, &args, &cwd, &envs, cols.max(20), rows.max(5), sink)?;
+        self.note_started(id);
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(c) = db.chats.iter_mut().find(|c| c.id == id) {
+            c.started_once = true;
+            c.last_active = now();
+            if !resume {
+                c.has_conversation = false;
+            }
+            if session.is_some() {
+                c.agent_session = session;
+            }
+        }
+        let _ = self.store.save(&db);
+        Ok(())
+    }
+
+    pub fn note_event(&self, chat_id: &str, kind: &str, message: &str) {
+        if matches!(kind, "working" | "stop" | "notification" | "error") {
+            self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat_id.into(), (kind.into(), message.into(), now()));
+        }
+    }
+
+    pub fn last_event(&self, chat_id: &str) -> Option<(String, String)> {
+        self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat_id).map(|e| (e.0.clone(), e.1.clone()))
+    }
+
+    pub fn last_event_full(&self, chat_id: &str) -> Option<(String, String, u64)> {
+        self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat_id).cloned()
+    }
+
+    pub fn data_dir_path(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+
+    /// The account a chat belongs to.
+    pub fn chat_profile(&self, chat_id: &str) -> Option<Profile> {
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let c = db.chats.iter().find(|c| c.id == chat_id)?;
+        db.profiles.iter().find(|p| p.id == c.profile_id).cloned()
+    }
+
+    /// Counts a finished turn for the stats on the home screen.
+    pub fn record_turn(&self, chat_id: &str) {
+        self.log_event(chat_id, "turn");
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(agent) = db
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .and_then(|c| db.profiles.iter().find(|p| p.id == c.profile_id))
+            .map(|p| p.agent.clone())
+        else {
+            return;
+        };
+        let day = today();
+        match db.turns.iter_mut().find(|t| t.day == day && t.agent == agent) {
+            Some(t) => t.n += 1,
+            None => db.turns.push(DayTurns { day, agent, n: 1 }),
+        }
+        db.turns.retain(|t| t.day + 60 > day);
+        let _ = self.store.save(&db);
+    }
+
+    /// Called when a hook reports a prompt: from now on this chat can be resumed.
+    pub fn mark_conversation(&self, id: &str) {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(c) = db.chats.iter_mut().find(|c| c.id == id && !c.has_conversation) {
+            c.has_conversation = true;
+            c.last_active = now();
+            let _ = self.store.save(&db);
+        }
+    }
+
+    pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        self.sessions.write(id, data)
+    }
+
+    pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+        self.sessions.resize(id, cols, rows)
+    }
+
+    pub fn buffer(&self, id: &str) -> (Vec<u8>, u64) {
+        self.sessions.buffer(id)
+    }
+
+    pub fn stop(&self, id: &str) {
+        self.sessions.stop(id)
+    }
+
+    pub fn stop_all(&self) {
+        self.sessions.stop_all();
+        self.structured.stop_all();
+        // A clean quit: nothing to restore next time.
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.was_running.clear();
+        let _ = self.store.save(&db);
+    }
+
+    fn note_started(&self, id: &str) {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !db.was_running.iter().any(|x| x == id) {
+            db.was_running.push(id.into());
+            let _ = self.store.save(&db);
+        }
+    }
+
+    /// A chat's process ended on its own (not a crash): forget it.
+    pub fn note_exited(&self, id: &str) {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = db.was_running.len();
+        db.was_running.retain(|x| x != id);
+        if db.was_running.len() != n {
+            let _ = self.store.save(&db);
+        }
+    }
+
+    pub fn clear_restorable(&self) {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.was_running.clear();
+        let _ = self.store.save(&db);
+    }
+
+    /// Drag to reorder: `ids` in their new order (chats, or accounts).
+    pub fn reorder(&self, ids: &[String]) -> Result<(), String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (i, id) in ids.iter().enumerate() {
+            if let Some(c) = db.chats.iter_mut().find(|c| &c.id == id) {
+                c.order = i as i64;
+            } else if let Some(p) = db.profiles.iter_mut().find(|p| &p.id == id) {
+                p.order = i as i64;
+            }
+        }
+        self.store.save(&db)
+    }
+
+    // ---- structured chats (Claude over stream-json) -----------------------
+
+    fn structured_path(&self, id: &str) -> PathBuf {
+        self.data_dir.join("structured").join(format!("{}.jsonl", safe_id(id).unwrap_or("invalid")))
+    }
+
+    pub fn set_claude_prefs(&self, prefs: ClaudePrefs) -> Result<(), String> {
+        if !["default", "acceptEdits", "auto", "bypassPermissions"].contains(&prefs.permission_mode.as_str()) {
+            return Err("Unknown permission mode.".into());
+        }
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.claude = prefs;
+        self.store.save(&db)
+    }
+
+    /// Project folders with a name, parent, git badge and recent flag.
+    pub fn folder_info(&self, profile_id: &str) -> Vec<FolderInfo> {
+        // folder -> (newest activity, chat count) on this account
+        let used: HashMap<String, (u64, u32)> = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut m: HashMap<String, (u64, u32)> = HashMap::new();
+            for c in db.chats.iter().filter(|c| c.profile_id == profile_id) {
+                let k = guard::tilde(std::path::Path::new(c.origin.as_deref().unwrap_or(&c.cwd)));
+                let e = m.entry(k).or_default();
+                e.0 = e.0.max(c.last_active.max(c.created_at));
+                e.1 += 1;
+            }
+            m
+        };
+        let mut list = self.suggest_folders(profile_id);
+        for k in used.keys() {
+            if !list.contains(k) {
+                list.push(k.clone());
+            }
+        }
+        let mut out: Vec<FolderInfo> = list
+            .into_iter()
+            .filter(|p| !p.contains("/.corral-worktrees/") && !p.contains("/worktrees/"))
+            .map(|p| {
+                let full = guard::expand(&p);
+                let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                let parent = std::path::Path::new(&p).parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                let (last_used, chats) = used.get(&p).copied().unwrap_or_default();
+                FolderInfo { git: full.join(".git").exists(), recent: chats > 0, name, parent, path: p, last_used, chats }
+            })
+            .collect();
+        // Most recently used first, then git projects, then the rest by name.
+        out.sort_by(|a, b| b.last_used.cmp(&a.last_used).then(b.git.cmp(&a.git)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        out
+    }
+
+    /// All-time token history from Claude Code's own logs, per account, model,
+    /// project and day. Local only; cached per file so repeat calls are quick.
+    pub fn token_stats(&self) -> TokenStats {
+        let profiles: Vec<Profile> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).profiles.iter().filter(|p| p.agent == "claude").cloned().collect();
+        let home = dirs::home_dir().unwrap_or_default();
+        let mut roots: Vec<(PathBuf, String)> = Vec::new();
+        for p in &profiles {
+            let root = p.config_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| home.join(".claude")).join("projects");
+            if !roots.iter().any(|r| r.0 == root) {
+                roots.push((root, p.name.clone()));
+            }
+        }
+        let mut stats = TokenStats::default();
+        let mut days: HashMap<String, u64> = HashMap::new();
+        let mut models: HashMap<String, Tokens> = HashMap::new();
+        let mut projects: HashMap<String, Tokens> = HashMap::new();
+        let mut accounts: HashMap<String, Tokens> = HashMap::new();
+        for (root, account) in roots {
+            let Ok(dirs) = std::fs::read_dir(&root) else { continue };
+            for d in dirs.flatten() {
+                let dir = d.path();
+                let project = project_name(&dir);
+                let Ok(files) = std::fs::read_dir(&dir) else { continue };
+                for f in files.flatten() {
+                    let path = f.path();
+                    if path.extension().map(|x| x != "jsonl").unwrap_or(true) {
+                        continue;
+                    }
+                    let Ok(meta) = f.metadata() else { continue };
+                    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                    let cached = self.token_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path).filter(|c| c.0 == meta.len() && c.1 == mtime).map(|c| c.2.clone());
+                    let rows = match cached {
+                        Some(r) => r,
+                        None => {
+                            let r = token_rows(&path, &project);
+                            self.token_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.clone(), (meta.len(), mtime, r.clone()));
+                            r
+                        }
+                    };
+                    stats.files += 1;
+                    for r in rows {
+                        stats.messages += 1;
+                        stats.total.add(&r.t);
+                        *days.entry(r.day.clone()).or_default() += r.t.input + r.t.output + r.t.cache_write + r.t.cache_read;
+                        models.entry(r.model.clone()).or_default().add(&r.t);
+                        projects.entry(r.project.clone()).or_default().add(&r.t);
+                        accounts.entry(account.clone()).or_default().add(&r.t);
+                        if stats.first_day.as_ref().map(|f| r.day < *f && !r.day.is_empty()).unwrap_or(!r.day.is_empty()) {
+                            stats.first_day = Some(r.day.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let weight = |t: &Tokens| t.input + t.output + t.cache_write + t.cache_read;
+        let sorted = |m: HashMap<String, Tokens>, n: usize| {
+            let mut v: Vec<(String, Tokens)> = m.into_iter().collect();
+            v.sort_by_key(|x| std::cmp::Reverse(weight(&x.1)));
+            v.truncate(n);
+            v
+        };
+        stats.by_model = sorted(models, 8);
+        stats.by_project = sorted(projects, 8);
+        stats.by_account = sorted(accounts, 8);
+        let mut d: Vec<(String, u64)> = days.into_iter().filter(|x| !x.0.is_empty()).collect();
+        d.sort();
+        let keep = d.len().saturating_sub(30);
+        stats.by_day = d.split_off(keep);
+        stats
+    }
+
+    /// Switches a Claude chat between terminal and chat view. Same Claude session,
+    /// so the conversation carries over; whatever was running in the old view stops.
+    pub fn set_view(&self, id: &str, structured: bool) -> Result<(), String> {
+        safe_id(id)?;
+        self.sessions.stop(id);
+        self.structured.stop(id);
+        if structured {
+            return self.make_structured(id);
+        }
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let c = db.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+        c.structured = false;
+        self.store.save(&db)
+    }
+
+    /// Turns a new, not-yet-started Claude chat into a structured one.
+    pub fn make_structured(&self, id: &str) -> Result<(), String> {
+        safe_id(id)?;
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let agent = {
+            let c = db.chats.iter().find(|c| c.id == id).ok_or("Chat not found.")?;
+            db.profiles.iter().find(|p| p.id == c.profile_id).map(|p| p.agent.clone()).unwrap_or_default()
+        };
+        if agent != "claude" {
+            return Err("The structured view is for Claude Code chats.".into());
+        }
+        let default_mode = match db.claude.permission_mode.as_str() {
+            "default" => "manual".to_string(),
+            m => m.to_string(),
+        };
+        let c = db.chats.iter_mut().find(|c| c.id == id).unwrap();
+        c.structured = true;
+        c.mode.get_or_insert(default_mode);
+        self.store.save(&db)
+    }
+
+    pub fn structured_history(&self, id: &str) -> Vec<String> {
+        if safe_id(id).is_err() {
+            return vec![];
+        }
+        std::fs::read_to_string(self.structured_path(id))
+            .map(|s| s.lines().map(String::from).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn chat_is_structured(&self, id: &str) -> bool {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().any(|c| c.id == id && c.structured)
+    }
+
+    pub fn structured_running(&self) -> Vec<String> {
+        self.structured.running()
+    }
+
+    pub fn structured_send(&self, id: &str, text: &str, sink: Sink) -> Result<(), String> {
+        safe_id(id)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Nothing to send.".into());
+        }
+        self.turn_starting(id);
+        if !self.structured.is_running(id) {
+            let (prof, chat, cwd) = {
+                let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let chat = db.chats.iter().find(|c| c.id == id).cloned().ok_or("Chat not found.")?;
+                let prof = db.profiles.iter().find(|p| p.id == chat.profile_id).cloned().ok_or("Account not found.")?;
+                guard::check(&db, &prof, chat.origin.as_deref().unwrap_or(&chat.cwd))?;
+                (prof, chat.clone(), PathBuf::from(&chat.cwd))
+            };
+            let resume = chat.has_conversation && chat.agent_session.is_some();
+            let session = chat.agent_session.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let program = env::which("claude").ok_or("Claude Code isn't installed.")?;
+            let mode = chat.mode.clone().unwrap_or_else(|| "acceptEdits".into());
+            if !structured::MODES.contains(&mode.as_str()) {
+                return Err(format!("Unknown mode {mode}"));
+            }
+            let mut args: Vec<String> = [
+                "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--include-partial-messages",
+                "--permission-prompt-tool", "stdio", "--permission-mode",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            args.push(mode);
+            if let Some(m) = chat.agent_model.as_ref().filter(|m| valid_model(m)) {
+                args.extend(["--model".into(), m.clone()]);
+            }
+            args.push("--settings".into());
+            args.push(self.hooks.claude_settings.to_string_lossy().into_owned());
+            args.push(if resume { "--resume".into() } else { "--session-id".into() });
+            args.push(session.clone());
+            let (lean_args, lean_mcp) = self.lean_launch(id, &prof.agent);
+            args.extend(self.mcp_args_for(&prof, lean_mcp.as_deref())?);
+            args.extend(lean_args);
+            let cfg = prof.config_dir.as_ref().map(PathBuf::from);
+            let mut envs = env::agent_env(&prof.agent, cfg.as_deref());
+            envs.extend(self.lean_env(id));
+            envs.push(("CORRAL_CHAT".into(), id.into()));
+            envs.push(("CORRAL_EVENTS".into(), self.hooks.events_for(id).to_string_lossy().into_owned()));
+            envs.push(("BROWSER".into(), self.hooks.open.to_string_lossy().into_owned()));
+            self.structured.spawn(id, &program, &args, &cwd, &envs, self.structured_path(id), self.hooks.usage_for(&prof.id), sink.clone())?;
+            // SDK handshake: without it, tool permission requests aren't sent to us.
+            self.structured.write(id, &serde_json::json!({ "type": "control_request", "request_id": "corral-init", "request": { "subtype": "initialize" } }))?;
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(c) = db.chats.iter_mut().find(|c| c.id == id) {
+                c.agent_session = Some(session);
+                c.started_once = true;
+            }
+            let _ = self.store.save(&db);
+        }
+        let mine = serde_json::json!({ "type": "corral_user", "text": text }).to_string();
+        structured::append(&self.structured_path(id), &mine);
+        sink(CoreEvent::Stream { id: id.into(), line: mine });
+        self.structured.write(id, &structured::user_message(text))?;
+        self.mark_conversation(id);
+        sink(CoreEvent::Agent { id: id.into(), kind: "working".into(), message: String::new() });
+        Ok(())
+    }
+
+    /// Answers a tool permission request from the structured view.
+    /// `always`: Claude's own permission suggestions, applied so it stops asking.
+    pub fn structured_answer(&self, id: &str, request_id: &str, allow: bool, input: serde_json::Value, always: Option<serde_json::Value>, sink: Sink) -> Result<(), String> {
+        safe_id(id)?;
+        let mut reply = structured::permission_reply(request_id, allow, &input);
+        if let (true, Some(sugg)) = (allow, always) {
+            reply["response"]["response"]["updatedPermissions"] = sugg;
+        }
+        self.structured.write(id, &reply)?;
+        let note = serde_json::json!({ "type": "corral_answer", "request_id": request_id, "allow": allow }).to_string();
+        structured::append(&self.structured_path(id), &note);
+        sink(CoreEvent::Stream { id: id.into(), line: note });
+        Ok(())
+    }
+
+    pub fn structured_stop(&self, id: &str) {
+        self.structured.stop(id);
+    }
+
+    /// Changing the mode restarts Claude on its next message (it resumes the session).
+    /// Sets a chat's model and/or permission mode. Structured chats restart on their next message;
+    /// a running terminal chat picks up the model at once (the app sends `/model`), the mode on restart.
+    pub fn set_chat_options(&self, id: &str, model: Option<String>, mode: Option<String>) -> Result<(), String> {
+        safe_id(id)?;
+        if let Some(m) = model.as_deref().filter(|m| !m.is_empty()) {
+            if !valid_model(m) {
+                return Err(format!("Unknown model {m}"));
+            }
+        }
+        if let Some(m) = mode.as_deref() {
+            if !structured::MODES.contains(&m) {
+                return Err(format!("Unknown mode {m}"));
+            }
+        }
+        let structured = {
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let c = db.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+            if let Some(m) = model { c.agent_model = if m.is_empty() { None } else { Some(m) }; }
+            if let Some(m) = mode { c.mode = Some(m); }
+            let s = c.structured;
+            self.store.save(&db)?;
+            s
+        };
+        if structured {
+            self.structured.stop(id);
+        }
+        Ok(())
+    }
+
+    pub fn structured_set_mode(&self, id: &str, mode: &str) -> Result<(), String> {
+        if !structured::MODES.contains(&mode) {
+            return Err(format!("Unknown mode {mode}"));
+        }
+        self.structured.stop(id);
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let c = db.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+        c.mode = Some(mode.into());
+        self.store.save(&db)
+    }
+
+    /// Archives the chat. A worktree is removed only if it has no uncommitted
+    /// changes (its branch is always kept); returns a note when it was kept.
+    pub fn archive_chat(&self, id: &str) -> Result<Option<String>, String> {
+        safe_id(id)?;
+        self.sessions.stop(id);
+        self.structured.stop(id);
+        self.chat_cancel(id);
+        // Mark archived first; run git without holding the lock.
+        let wt = {
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let c = db.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+            c.archived = true;
+            let wt = c.origin.clone().zip(c.branch.clone()).map(|(o, b)| (o, b, c.cwd.clone()));
+            self.store.save(&db)?;
+            wt
+        };
+        let _ = std::fs::remove_file(self.hooks.events_for(id));
+        let _ = std::fs::remove_file(self.hooks.tool_for(id));
+        Ok(wt.map(|(origin, branch, cwd)| {
+            match worktree::remove(std::path::Path::new(&origin), std::path::Path::new(&cwd)) {
+                Ok(()) => format!("Worktree removed · branch {branch} kept"),
+                Err(e) => format!("Worktree kept at {} · {e}", guard::tilde(std::path::Path::new(&cwd))),
+            }
+        }))
+    }
+
+    /// Archived chats, newest first (Settings → Data lists them to restore).
+    pub fn archived_chats(&self) -> Vec<Chat> {
+        let mut v: Vec<Chat> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().filter(|c| c.archived).cloned().collect();
+        v.sort_by_key(|c| std::cmp::Reverse(c.last_active));
+        v
+    }
+
+    /// Brings an archived chat back. A worktree chat gets its worktree re-created
+    /// on the branch archiving kept.
+    pub fn restore_chat(&self, id: &str) -> Result<(), String> {
+        safe_id(id)?;
+        let wt = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let c = db.chats.iter().find(|c| c.id == id && c.archived).ok_or("Archived chat not found.")?;
+            c.origin.clone().zip(c.branch.clone()).map(|(o, b)| (o, b, c.cwd.clone()))
+        };
+        if let Some((origin, branch, cwd)) = wt {
+            worktree::reattach(std::path::Path::new(&origin), std::path::Path::new(&cwd), &branch)
+                .map_err(|e| format!("Couldn't restore its worktree: {e}"))?;
+        }
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let c = db.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
+        c.archived = false;
+        c.last_active = now();
+        self.store.save(&db)
+    }
+
+    // ---- MCP extensions -------------------------------------------------------
+
+    /// Adds or updates a server. `secrets` are env values, stored in the Keychain.
+    pub fn mcp_save(&self, mut s: McpServer, secrets: HashMap<String, String>) -> Result<McpServer, String> {
+        s.name = s.name.trim().to_string();
+        if s.name.is_empty() || !s.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err("Name: letters, numbers, - and _ only.".into());
+        }
+        s.command = s.command.trim().to_string();
+        s.url = s.url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        match (&s.url, s.command.is_empty()) {
+            (Some(u), _) if !u.starts_with("https://") && !u.starts_with("http://127.0.0.1") && !u.starts_with("http://localhost") => {
+                return Err("Remote servers need https:// (or a localhost address).".into())
+            }
+            (None, true) => return Err("Give a command (local) or a URL (remote).".into()),
+            _ => {}
+        }
+        s.env_keys.retain(|k| !k.trim().is_empty());
+        for k in &s.env_keys {
+            if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(format!("Env name {k:?}: letters, numbers and _ only."));
+            }
+        }
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if s.id.is_empty() {
+            s.id = new_id();
+        }
+        if db.mcp.iter().any(|x| x.name == s.name && x.id != s.id) {
+            return Err(format!("There's already a server called {}.", s.name));
+        }
+        for (k, v) in &secrets {
+            if !v.is_empty() {
+                models::key_set(&format!("mcp:{}:{k}", s.id), v)?;
+            }
+        }
+        match db.mcp.iter_mut().find(|x| x.id == s.id) {
+            Some(x) => *x = s.clone(),
+            None => db.mcp.push(s.clone()),
+        }
+        self.store.save(&db)?;
+        Ok(s)
+    }
+
+    pub fn mcp_delete(&self, id: &str) -> Result<(), String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(s) = db.mcp.iter().find(|x| x.id == id) {
+            for k in &s.env_keys {
+                let _ = models::key_delete(&format!("mcp:{}:{k}", s.id));
+            }
+        }
+        db.mcp.retain(|x| x.id != id);
+        self.store.save(&db)
+    }
+
+    pub fn mcp_toggle(&self, id: &str, profile_id: &str, on: bool) -> Result<(), String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let s = db.mcp.iter_mut().find(|x| x.id == id).ok_or("Server not found.")?;
+        s.profiles.retain(|p| p != profile_id);
+        if on {
+            s.profiles.push(profile_id.to_string());
+        }
+        self.store.save(&db)
+    }
+
+    /// Launch args that hand this account's MCP servers to its agent.
+    #[cfg(test)]
+    fn mcp_args(&self, prof: &Profile) -> Result<Vec<String>, String> {
+        self.mcp_args_for(prof, None)
+    }
+
+    /// Same, limited to `only` (server ids) when a lean chat picked its servers.
+    fn mcp_args_for(&self, prof: &Profile, only: Option<&[String]>) -> Result<Vec<String>, String> {
+        let servers: Vec<McpServer> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mcp.iter().filter(|s| s.profiles.contains(&prof.id) && only.is_none_or(|o| o.contains(&s.id))).cloned().collect();
+        if servers.is_empty() {
+            return Ok(vec![]);
+        }
+        let env_of = |s: &McpServer| -> serde_json::Map<String, serde_json::Value> {
+            s.env_keys
+                .iter()
+                .filter_map(|k| models::key_get(&format!("mcp:{}:{k}", s.id)).map(|v| (k.clone(), serde_json::Value::String(v))))
+                .collect()
+        };
+        match prof.agent.as_str() {
+            "claude" => {
+                let mut map = serde_json::Map::new();
+                for s in &servers {
+                    let v = match &s.url {
+                        Some(u) => serde_json::json!({ "type": "http", "url": u }),
+                        None => serde_json::json!({ "command": s.command, "args": s.args, "env": env_of(s) }),
+                    };
+                    map.insert(s.name.clone(), v);
+                }
+                let dir = self.data_dir.join("mcp");
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                store::private(&dir);
+                let path = dir.join(format!("{}.json", safe_id(&prof.id)?));
+                store::write_private(&path, &serde_json::json!({ "mcpServers": map }).to_string())?;
+                Ok(vec!["--mcp-config".into(), path.to_string_lossy().into_owned()])
+            }
+            "codex" => {
+                // Codex takes TOML overrides. Env secrets would land in argv, so
+                // servers that need them are skipped for Codex.
+                let mut out = Vec::new();
+                for s in servers.iter().filter(|s| s.url.is_none() && s.env_keys.is_empty()) {
+                    out.push("-c".into());
+                    out.push(format!("mcp_servers.{}.command={}", s.name, serde_json::to_string(&s.command).unwrap()));
+                    out.push("-c".into());
+                    out.push(format!("mcp_servers.{}.args={}", s.name, serde_json::to_string(&s.args).unwrap()));
+                }
+                Ok(out)
+            }
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// Data page: permanently removes archived chats and their transcripts/logs.
+    pub fn purge_archived(&self) -> Result<usize, String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gone: Vec<String> = db.chats.iter().filter(|c| c.archived).map(|c| c.id.clone()).collect();
+        for id in &gone {
+            self.remove_chat_files(id);
+        }
+        db.chats.retain(|c| !c.archived);
+        self.store.save(&db)?;
+        Ok(gone.len())
+    }
+
+    pub fn clear_stats(&self) -> Result<(), String> {
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        db.turns.clear();
+        self.store.save(&db)
+    }
+
+    pub fn data_dir(&self) -> String {
+        self.data_dir.to_string_lossy().into_owned()
+    }
+
+    pub fn archived_count(&self) -> usize {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().filter(|c| c.archived).count()
+    }
+
+    // ---- search -------------------------------------------------------------
+
+    /// Finds `query` in chat names, model-chat transcripts and live terminal output.
+    pub fn search(&self, query: &str) -> Vec<SearchHit> {
+        let q = query.trim().to_lowercase();
+        if q.chars().count() < 2 {
+            return vec![];
+        }
+        let chats: Vec<Chat> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().filter(|c| !c.archived).cloned().collect();
+        let mut hits = Vec::new();
+        for c in chats {
+            if c.title.to_lowercase().contains(&q) {
+                hits.push(SearchHit { chat_id: c.id.clone(), title: c.title.clone(), snippet: String::new(), source: "name".into() });
+                continue;
+            }
+            let text = if c.model.is_some() {
+                self.chat_history(&c.id).into_iter().map(|m| m.content).collect::<Vec<_>>().join("\n")
+            } else if c.structured {
+                structured_text(&self.structured_history(&c.id))
+            } else {
+                strip_ansi(&String::from_utf8_lossy(&self.sessions.buffer(&c.id).0))
+            };
+            if let Some(s) = snippet(&text, &q) {
+                hits.push(SearchHit {
+                    chat_id: c.id.clone(),
+                    title: c.title.clone(),
+                    snippet: s,
+                    source: if c.model.is_some() || c.structured { "messages".into() } else { "terminal".into() },
+                });
+            }
+            if hits.len() >= 40 {
+                break;
+            }
+        }
+        hits
+    }
+
+    // ---- review -------------------------------------------------------------
+
+    /// The text of a Claude chat's last reply, from its Stop hook input:
+    /// `last_assistant_message` when the CLI sends it, else the transcript's last assistant text.
+    pub fn last_reply(&self, id: &str) -> Option<String> {
+        let raw = std::fs::read_to_string(self.hooks.stop_for(id)).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        if let Some(t) = v.get("last_assistant_message").and_then(|x| x.as_str()) {
+            if !t.trim().is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        let path = v.get("transcript_path")?.as_str()?;
+        let body = std::fs::read_to_string(path).ok()?;
+        for line in body.lines().rev() {
+            let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if e.get("type").and_then(|x| x.as_str()) != Some("assistant") {
+                continue;
+            }
+            let text: Vec<&str> = e
+                .pointer("/message/content")
+                .and_then(|c| c.as_array())
+                .map(|a| a.iter().filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text")).filter_map(|b| b.get("text")?.as_str()).collect())
+                .unwrap_or_default();
+            if !text.is_empty() {
+                return Some(text.join("\n"));
+            }
+        }
+        None
+    }
+
+    fn chat_dir(&self, id: &str) -> Result<(PathBuf, Chat), String> {
+        safe_id(id)?;
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let chat = db.chats.iter().find(|c| c.id == id).cloned().ok_or("Chat not found.")?;
+        Ok((PathBuf::from(&chat.cwd), chat))
+    }
+
+    pub fn chat_changes(&self, id: &str) -> Result<worktree::Changes, String> {
+        let (dir, chat) = self.chat_dir(id)?;
+        worktree::changes(&dir, chat.base.as_deref())
+    }
+
+    pub fn chat_commit(&self, id: &str, message: &str) -> Result<String, String> {
+        let (dir, _) = self.chat_dir(id)?;
+        let r = worktree::commit(&dir, message).map(|h| format!("Committed {h}"));
+        if r.is_ok() {
+            self.log_event(id, "commit");
+        }
+        r
+    }
+
+    pub fn chat_merge(&self, id: &str) -> Result<String, String> {
+        let (_, chat) = self.chat_dir(id)?;
+        match (&chat.origin, &chat.branch, &chat.base) {
+            (Some(o), Some(b), Some(base)) => worktree::merge(std::path::Path::new(o), b, base).inspect(|_| self.log_event(id, "merge")),
+            _ => Err("Only chats opened in their own worktree (⌥↵) can be merged.".into()),
+        }
+    }
+
+    pub fn chat_pr(&self, id: &str) -> Result<String, String> {
+        let (dir, chat) = self.chat_dir(id)?;
+        let gh = env::which("gh").ok_or("Install GitHub's CLI first: brew install gh, then gh auth login")?;
+        let branch = chat.branch.clone().ok_or("Open the chat in its own worktree (⌥↵) to make a PR from it.")?;
+        worktree::open_pr(&dir, &branch, chat.base.as_deref().unwrap_or("main"), &gh)
+    }
+
+    // ---- model chat -------------------------------------------------------
+
+    fn transcript_path(&self, id: &str) -> PathBuf {
+        // Callers validate with safe_id; keep a hard stop here too.
+        let id = safe_id(id).unwrap_or("invalid");
+        self.data_dir.join("transcripts").join(format!("{id}.json"))
+    }
+
+    pub fn chat_history(&self, id: &str) -> Vec<models::Msg> {
+        if safe_id(id).is_err() {
+            return vec![];
+        }
+        std::fs::read_to_string(self.transcript_path(id))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_history(&self, id: &str, msgs: &[models::Msg]) -> Result<(), String> {
+        let p = self.transcript_path(id);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            store::private(dir);
+        }
+        store::write_private(&p, &serde_json::to_string(msgs).map_err(|e| e.to_string())?)
+    }
+
+    /// Sends `text` and streams the reply on a background thread. Events:
+    /// Agent{working} → Delta… → Agent{stop} (or Agent{error, message}).
+    pub fn chat_send(&self, id: &str, text: &str, images: Vec<String>, sink: Sink) -> Result<(), String> {
+        safe_id(id)?;
+        let text = text.trim();
+        if text.is_empty() && images.is_empty() {
+            return Err("Nothing to send.".into());
+        }
+        models::check_images(&images)?;
+        // No key: say so before saving the message, so nothing unsent lingers.
+        let provider = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            db.chats
+                .iter()
+                .find(|c| c.id == id)
+                .and_then(|c| db.profiles.iter().find(|p| p.id == c.profile_id))
+                .and_then(|p| p.provider.clone())
+        };
+        if let Some(p) = provider.as_deref().filter(|p| !matches!(*p, "ollama" | "custom")) {
+            if models::key_get(p).is_none() {
+                return Err(format!("Add your {} key in Settings → Models first.", models::label(p)));
+            }
+        }
+        let (provider, model) = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let chat = db.chats.iter().find(|c| c.id == id).ok_or("Chat not found.")?;
+            let prof = db.profiles.iter().find(|p| p.id == chat.profile_id).ok_or("Account not found.")?;
+            (
+                prof.provider.clone().ok_or("This account has no provider.")?,
+                chat.model.clone().ok_or("This chat has no model.")?,
+            )
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut streams = self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if streams.contains_key(id) {
+                return Err("Still answering — stop it first.".into());
+            }
+            streams.insert(id.to_string(), cancel.clone());
+        }
+        let mut msgs = self.chat_history(id);
+        msgs.push(models::Msg { role: "user".into(), content: text.into(), images });
+        if let Err(e) = self.save_history(id, &msgs) {
+            self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+            return Err(e);
+        }
+        self.mark_conversation(id);
+        let id = id.to_string();
+        let streams = self.streams.clone();
+        let path = self.transcript_path(&id);
+        std::thread::spawn(move || {
+            sink(CoreEvent::Agent { id: id.clone(), kind: "working".into(), message: String::new() });
+            let result = models::stream(&provider, &model, &msgs, &cancel, &mut |t| {
+                sink(CoreEvent::Delta { id: id.clone(), text: t.to_string() })
+            });
+            let (kind, message, reply) = match result {
+                Ok(r) => ("stop", String::new(), r),
+                Err(e) => ("error", e, String::new()),
+            };
+            if !reply.is_empty() {
+                msgs.push(models::Msg { role: "assistant".into(), content: reply, images: vec![] });
+                if let Ok(s) = serde_json::to_string(&msgs) {
+                    let _ = store::write_private(&path, &s);
+                }
+            }
+            streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+            sink(CoreEvent::Agent { id, kind: kind.into(), message });
+        });
+        Ok(())
+    }
+
+    pub fn chat_cancel(&self, id: &str) {
+        if let Some(c) = self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id) {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn rename_chat(&self, id: &str, title: &str) -> Result<(), String> {
+        let t = title.trim();
+        if t.is_empty() {
+            return Err("Name can't be empty.".into());
+        }
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(c) = db.chats.iter_mut().find(|c| c.id == id) {
+            c.title = t.into();
+        }
+        self.store.save(&db)
+    }
+
+    /// Project folders this account may open: its own folders' children, or the
+    /// usual code roots, plus folders it used before.
+    pub fn suggest_folders(&self, profile_id: &str) -> Vec<String> {
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(prof) = db.profiles.iter().find(|p| p.id == profile_id) else { return vec![] };
+        let home = dirs::home_dir().unwrap_or_default();
+        let roots: Vec<PathBuf> = if prof.allowed_folders.is_empty() {
+            ["personal", "work", "code", "Developer", "projects", "src", "dev"]
+                .iter()
+                .map(|r| home.join(r))
+                .collect()
+        } else {
+            prof.allowed_folders.iter().map(|f| guard::expand(f)).collect()
+        };
+        let mut out: Vec<PathBuf> = Vec::new();
+        for c in db.chats.iter().filter(|c| c.profile_id == prof.id).rev() {
+            out.push(PathBuf::from(&c.cwd));
+        }
+        for r in &roots {
+            if !r.is_dir() {
+                continue;
+            }
+            if !prof.allowed_folders.is_empty() {
+                out.push(r.clone());
+            }
+            if let Ok(rd) = std::fs::read_dir(r) {
+                let mut kids: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir() && !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true))
+                    .collect();
+                kids.sort();
+                out.extend(kids);
+            }
+        }
+        let mut seen = Vec::new();
+        for p in out {
+            let s = p.to_string_lossy().into_owned();
+            if !seen.contains(&s) && guard::check(&db, prof, &s).is_ok() {
+                seen.push(s);
+            }
+        }
+        seen.into_iter().map(|s| guard::tilde(std::path::Path::new(&s))).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_servers_reach_only_their_accounts() {
+        let dir = std::env::temp_dir().join(format!("corral-mcp-{}", std::process::id()));
+        let core = Core::open(dir.clone()).unwrap();
+        let claude = core
+            .add_profile(NewProfile { name: "A".into(), group: "P".into(), agent: "claude".into(), color: String::new(), isolated: false, allowed_folders: vec![], provider: None, url: None, host: None, remote_command: None })
+            .unwrap();
+        let other = core
+            .add_profile(NewProfile { name: "B".into(), group: "P".into(), agent: "claude".into(), color: String::new(), isolated: false, allowed_folders: vec![], provider: None, url: None, host: None, remote_command: None })
+            .unwrap();
+        assert!(core.mcp_save(McpServer { name: "bad name".into(), command: "x".into(), ..Default::default() }, HashMap::new()).is_err());
+        assert!(core.mcp_save(McpServer { name: "r".into(), url: Some("http://evil.example".into()), ..Default::default() }, HashMap::new()).is_err());
+        let s = core
+            .mcp_save(McpServer { name: "files".into(), command: "npx".into(), args: vec!["-y".into(), "srv".into()], ..Default::default() }, HashMap::new())
+            .unwrap();
+        assert!(core.mcp_args(&claude).unwrap().is_empty(), "off by default");
+        core.mcp_toggle(&s.id, &claude.id, true).unwrap();
+        let args = core.mcp_args(&claude).unwrap();
+        assert_eq!(args[0], "--mcp-config");
+        let cfg = std::fs::read_to_string(&args[1]).unwrap();
+        assert!(cfg.contains("\"files\"") && cfg.contains("\"npx\""));
+        assert!(core.mcp_args(&other).unwrap().is_empty(), "other account untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Work and Personal Claude accounts running at the same time: each process gets
+    /// its own login folder and its own project, shell secrets never leak in, and
+    /// neither account can open the other's folders.
+    #[test]
+    fn work_and_personal_accounts_run_side_by_side() {
+        let dir = std::env::temp_dir().join(format!("corral-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (work_dir, home_dir) = (dir.join("code/work/api"), dir.join("code/personal/app"));
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&home_dir).unwrap();
+        let core = Core::open(dir.join("data")).unwrap();
+        let acct = |name: &str, group: &str, folders: Vec<String>| {
+            core.add_profile(NewProfile { name: name.into(), group: group.into(), agent: "claude".into(), color: String::new(), isolated: true, allowed_folders: folders, provider: None, url: None, host: None, remote_command: None }).unwrap()
+        };
+        let work = acct("Acme", "Work", vec![dir.join("code/work").to_string_lossy().into_owned()]);
+        let personal = acct("Me", "Personal", vec![]);
+
+        // Separate, private login folders inside Corral's data folder.
+        let (wc, pc) = (work.config_dir.clone().unwrap(), personal.config_dir.clone().unwrap());
+        assert_ne!(wc, pc);
+        assert!(wc.starts_with(dir.join("data").to_str().unwrap()) && pc.starts_with(dir.join("data").to_str().unwrap()));
+
+        // Folder walls, both ways.
+        assert!(core.create_chat(&work.id, home_dir.to_str().unwrap(), false, None).is_err(), "work can't open personal code");
+        assert!(core.create_chat(&personal.id, work_dir.to_str().unwrap(), false, None).is_err(), "personal can't open work code");
+        let wchat = core.create_chat(&work.id, work_dir.to_str().unwrap(), false, None).unwrap();
+        let pchat = core.create_chat(&personal.id, home_dir.to_str().unwrap(), false, None).unwrap();
+
+        // Run both at once with each account's real environment and report what the process sees.
+        std::env::set_var("ANTHROPIC_API_KEY", "sk-should-not-leak");
+        let sink: Sink = Arc::new(|_| {});
+        let probe = PathBuf::from("/bin/sh");
+        let args = vec!["-c".to_string(), "echo \"CFG=$CLAUDE_CONFIG_DIR PWD=$(pwd -P) KEY=${ANTHROPIC_API_KEY:-none}\"; sleep 1".to_string()];
+        for (chat, prof) in [(&wchat, &work), (&pchat, &personal)] {
+            let envs = env::agent_env("claude", prof.config_dir.as_deref().map(std::path::Path::new));
+            core.sessions.spawn(&chat.id, &probe, &args, std::path::Path::new(&chat.cwd), &envs, 80, 24, sink.clone()).unwrap();
+        }
+        assert_eq!(core.sessions.running().len(), 2, "both accounts running together");
+        let seen = |id: &str| {
+            let start = std::time::Instant::now();
+            loop {
+                let s = String::from_utf8_lossy(&core.buffer(id).0).into_owned();
+                if s.contains("KEY=") || start.elapsed().as_secs() > 5 {
+                    return s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let (w, p) = (seen(&wchat.id), seen(&pchat.id));
+        assert!(w.contains(&format!("CFG={wc}")) && p.contains(&format!("CFG={pc}")), "{w} / {p}");
+        assert!(w.contains("/code/work/api") && p.contains("/code/personal/app"), "{w} / {p}");
+        assert!(w.contains("KEY=none") && p.contains("KEY=none"), "shell secrets stay out");
+        // Each account keeps its own usage file.
+        assert_ne!(core.hooks.usage_for(&work.id), core.hooks.usage_for(&personal.id));
+        core.sessions.stop(&wchat.id);
+        core.sessions.stop(&pchat.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_codex_rate_limits() {
+        let log = r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":42.0,"window_minutes":300,"resets_at":1794700000},"secondary":{"used_percent":17.5,"window_minutes":10080,"resets_at":1795000000}}}}"#;
+        let j: serde_json::Value = serde_json::from_str(&codex_usage_from(&format!("older\n{log}\n")).unwrap()).unwrap();
+        assert_eq!(j["rate_limits"]["five_hour"]["used_percentage"], 42.0);
+        assert_eq!(j["rate_limits"]["seven_day"]["used_percentage"], 17.5);
+        assert_eq!(j["rate_limits"]["seven_day"]["resets_at"], 1795000000);
+        assert!(codex_usage_from("no limits here").is_none());
+    }
+
+    #[test]
+    fn parses_claude_usage_text() {
+        let t = "You are currently using your subscription\n\nCurrent session: 33% used · resets Nov 14 at 11:50am (Europe/Helsinki)\nCurrent week (all models): 37% used · resets Nov 19 at 4pm (Europe/Helsinki)\nCurrent week (Fable): 9% used · resets Nov 19 at 4pm (Europe/Helsinki)";
+        let v: serde_json::Value = serde_json::from_str(&parse_usage_text(t).unwrap()).unwrap();
+        assert_eq!(v["rate_limits"]["five_hour"]["used_percentage"], 33.0);
+        assert_eq!(v["rate_limits"]["five_hour"]["resets_text"], "Nov 14 at 11:50am");
+        assert_eq!(v["rate_limits"]["seven_day"]["used_percentage"], 37.0);
+        assert!(parse_usage_text("nothing useful").is_none());
+    }
+
+    #[test]
+    fn structured_chats_are_searchable() {
+        let lines = vec![
+            r#"{"type":"corral_user","text":"find the second bug"}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"Fixed it."}]}}"#.to_string(),
+            r#"{"type":"result","subtype":"success"}"#.to_string(),
+        ];
+        let t = structured_text(&lines);
+        assert!(t.contains("second bug") && t.contains("Fixed it."));
+        assert!(!t.contains("thinking"));
+    }
+
+    #[test]
+    fn strips_terminal_codes_and_finds_snippets() {
+        let raw = "\u{1b}[1;32mhello\u{1b}[0m world\r\n\u{1b}]0;title\u{7}done";
+        assert_eq!(strip_ansi(raw), "hello world\ndone");
+        let s = snippet("first line\nthe Kimi K3 model is here\nend", "kimi k3").unwrap();
+        assert!(s.contains("Kimi K3 model"), "{s}");
+        assert!(snippet("nothing", "absent").is_none());
+    }
+
+    #[test]
+    fn counts_tokens_once_per_message() {
+        let dir = std::env::temp_dir().join(format!("corral-tok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("s.jsonl");
+        let line = |id: &str, out: u64| format!(r#"{{"type":"assistant","timestamp":"2026-11-14T10:00:00Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":10,"output_tokens":{out},"cache_creation_input_tokens":5,"cache_read_input_tokens":100}}}}}}"#);
+        std::fs::write(&f, format!("{}\n{}\n{}\n{{\"type\":\"user\"}}\n", line("a", 1), line("a", 7), line("b", 3))).unwrap();
+        let rows = token_rows(&f, "app");
+        assert_eq!(rows.len(), 2, "message a counted once");
+        let out: u64 = rows.iter().map(|r| r.t.output).sum();
+        assert_eq!(out, 10, "last chunk of a (7) + b (3)");
+        assert_eq!(rows[0].day, "2026-11-14");
+        assert_eq!(project_name(std::path::Path::new("/x/-Users-me-code-app")), "app");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trusting_a_folder_only_adds_the_flag() {
+        let dir = std::env::temp_dir().join(format!("corral-trust-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".claude.json"), r#"{"oauthAccount":{"x":1},"projects":{"/a":{"allowedTools":["Bash"]}}}"#).unwrap();
+        trust_folder(Some(dir.to_str().unwrap()), std::path::Path::new("/b"));
+        trust_folder(Some(dir.to_str().unwrap()), std::path::Path::new("/a"));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(v["projects"]["/b"]["hasTrustDialogAccepted"], true);
+        assert_eq!(v["projects"]["/a"]["hasTrustDialogAccepted"], true);
+        assert_eq!(v["projects"]["/a"]["allowedTools"][0], "Bash", "existing settings kept");
+        assert_eq!(v["oauthAccount"]["x"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ids_cannot_escape_the_data_folder() {
+        assert!(safe_id("a1b2c3d4e5f6").is_ok());
+        assert!(safe_id("e179e0fe-3eab-48b5-897e-da3b5d27b11e").is_ok());
+        for bad in ["", "../x", "a/b", "a.json", "..", "x y", &"a".repeat(65)] {
+            assert!(safe_id(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn web_targets_are_https_only() {
+        assert_eq!(web_target(Some("kimi"), None).unwrap().1.as_deref(), Some("https://www.kimi.com/"));
+        assert_eq!(web_target(None, Some("https://chat.example.com")).unwrap().0.as_deref(), Some("custom"));
+        assert!(web_target(None, Some("http://insecure.example.com")).is_err());
+        assert!(web_target(None, Some("javascript:alert(1)")).is_err());
+        assert!(web_target(Some("nope"), None).is_err());
+        assert!(web_target(None, None).is_err());
+    }
+}
+
+/// Model names a chat may start with: Claude aliases or full ids, letters, digits, dots and dashes only.
+pub fn valid_model(m: &str) -> bool {
+    !m.is_empty() && m.len() <= 64 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '[' | ']' | '_'))
+}
+
+impl Core {
+    /// Skills and plugins across every Claude account, with Corral's on/off choice.
+    pub fn extensions(&self) -> Vec<extensions::Extension> {
+        let roots: Vec<(String, PathBuf)> = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = dirs::home_dir().unwrap_or_default().join(".claude");
+            let mut r: Vec<(String, PathBuf)> = db.profiles.iter().filter(|p| p.agent == "claude").map(|p| (p.name.clone(), p.config_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| home.clone()))).collect();
+            if r.is_empty() { r.push(("Claude".into(), home)); }
+            r
+        };
+        extensions::list(&roots, &extensions::load_off(&self.data_dir))
+    }
+    /// Turns one on or off for chats started from now on.
+    pub fn set_extension(&self, kind: &str, name: &str, on: bool) -> Result<(), String> {
+        extensions::set(&self.data_dir, kind, name, on)?;
+        hooks::install(&self.data_dir).map(|_| ())
+    }
+}

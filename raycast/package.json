@@ -1,0 +1,29 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "corral",
+  "title": "Corral",
+  "description": "Check limits, continue paused chats, answer approvals and send prompts in Corral.",
+  "icon": "icon.png",
+  "author": "ishanmalu",
+  "categories": ["Developer Tools"],
+  "license": "UNLICENSED",
+  "commands": [
+    { "name": "limits", "title": "Corral: Limits", "description": "Usage and reset times for every account", "mode": "view" },
+    { "name": "continue-all", "title": "Corral: Continue All", "description": "Continue every chat paused for a limit", "mode": "no-view" },
+    { "name": "approvals", "title": "Corral: Pending Approvals", "description": "Allow or deny what chats are waiting on", "mode": "view" },
+    { "name": "new-prompt", "title": "Corral: New Prompt", "description": "Send or queue a prompt to a chat", "mode": "view" }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.83.0"
+  },
+  "devDependencies": {
+    "@types/node": "20.8.10",
+    "@types/react": "18.3.3",
+    "typescript": "^5.4.5"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "lint": "ray lint"
+  }
+}

@@ -1,0 +1,57 @@
+use crate::Db;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+pub struct Store {
+    path: PathBuf,
+}
+
+/// Atomic write, readable only by you.
+/// The temp name is unique per write, so two threads writing the same file
+/// (usage refresh, a reply finishing) can't interleave into one temp file.
+pub fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+pub fn private(dir: &Path) {
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+}
+
+impl Store {
+    pub fn new(dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
+        private(dir);
+        Ok(Self { path: dir.join("corral.json") })
+    }
+
+    pub fn load(&self) -> Db {
+        let Ok(text) = fs::read_to_string(&self.path) else { return Db::default() };
+        match serde_json::from_str(&text) {
+            Ok(db) => db,
+            Err(_) => {
+                let _ = fs::rename(&self.path, self.path.with_extension("json.corrupt"));
+                Db::default()
+            }
+        }
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    pub fn save(&self, db: &Db) -> Result<(), String> {
+        let tmp = self.path.with_extension("json.tmp");
+        let text = serde_json::to_string_pretty(db).map_err(|e| e.to_string())?;
+        fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+    }
+}

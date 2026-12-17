@@ -1,0 +1,720 @@
+//! Phone companion: an optional (off by default) small HTTP server that serves a
+//! phone-friendly page and a JSON API to watch chats, answer approvals, send or
+//! queue prompts and see usage from your phone.
+//!
+//! Security:
+//! - Binds only to the address you pick (default 127.0.0.1; your Tailscale IP to
+//!   reach it from your phone).
+//! - Pairing: a long random code, shown in Settings as a URL (code in the `#`
+//!   fragment, so it never reaches a server log or a query string) and QR code.
+//!   The page trades it once for an HttpOnly, SameSite=Strict cookie; the code
+//!   then rotates. Every comparison is constant time.
+//! - Failed attempts are rate limited per client address.
+//! - Tokens are never logged. Writes need a JSON body (no simple cross-site forms).
+use crate::{now, safe_id, store, Core};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[path = "remote_extra.rs"]
+mod extra;
+
+const PAGE: &str = include_str!("remote.html");
+const COOKIE: &str = "corral_s";
+pub const DEFAULT_PORT: u16 = 7428;
+const MAX_BODY: u64 = 64 * 1024;
+/// Failed attempts allowed per client within `WINDOW_MS` before it's refused.
+const MAX_FAILS: u32 = 5;
+const WINDOW_MS: u64 = 60_000;
+/// A pairing code works for 10 minutes (a photo of the QR is useless after that).
+const CODE_TTL_MS: u64 = 10 * 60_000;
+/// A phone unseen for 30 days is signed out on this Mac, not just in its cookie.
+const DEVICE_TTL_MS: u64 = 30 * 24 * 3_600_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub paired_at: u64,
+    pub last_seen: u64,
+    /// The cookie value. Never sent to the desktop UI.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    secret: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_bind")]
+    pub bind: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default)]
+    code: String,
+    /// When the pairing code was made: it works for `CODE_TTL_MS`, then a new one is shown.
+    #[serde(default)]
+    code_at: u64,
+    #[serde(default)]
+    devices: Vec<Device>,
+}
+
+fn default_bind() -> String {
+    "127.0.0.1".into()
+}
+fn default_port() -> u16 {
+    DEFAULT_PORT
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { enabled: false, bind: default_bind(), port: DEFAULT_PORT, code: new_token(), code_at: now(), devices: vec![] }
+    }
+}
+
+/// What Settings shows.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub enabled: bool,
+    pub bind: String,
+    pub port: u16,
+    pub running: bool,
+    pub error: Option<String>,
+    /// Pairing URL (code in the fragment).
+    pub url: String,
+    /// The same URL as a QR code (SVG).
+    pub qr: String,
+    pub devices: Vec<Device>,
+    pub tailscale: Option<String>,
+}
+
+/// 256 bits from the OS RNG (two v4 UUIDs), hex.
+pub fn new_token() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// Constant-time comparison (time depends only on the lengths).
+pub fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() || a.is_empty() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Per-client failed-attempt counter in fixed windows.
+#[derive(Default)]
+pub struct Limiter {
+    fails: HashMap<String, (u64, u32)>,
+}
+
+impl Limiter {
+    pub fn blocked(&mut self, who: &str, now: u64) -> bool {
+        match self.fails.get(who) {
+            Some((start, n)) if now.saturating_sub(*start) < WINDOW_MS => *n >= MAX_FAILS,
+            Some(_) => {
+                self.fails.remove(who);
+                false
+            }
+            None => false,
+        }
+    }
+    pub fn fail(&mut self, who: &str, now: u64) {
+        if self.fails.len() > 4096 {
+            self.fails.retain(|_, (s, _)| now.saturating_sub(*s) < WINDOW_MS);
+        }
+        let e = self.fails.entry(who.to_string()).or_insert((now, 0));
+        if now.saturating_sub(e.0) >= WINDOW_MS {
+            *e = (now, 0);
+        }
+        e.1 += 1;
+    }
+}
+
+struct Running {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Global {
+    running: Option<Running>,
+    error: Option<String>,
+}
+
+fn global() -> &'static Mutex<Global> {
+    static G: OnceLock<Mutex<Global>> = OnceLock::new();
+    G.get_or_init(Default::default)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Serialises reads and writes of remote.json.
+fn cfg_lock() -> &'static Mutex<()> {
+    static L: OnceLock<Mutex<()>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+fn cfg_path(dir: &Path) -> PathBuf {
+    dir.join("remote.json")
+}
+
+fn load(dir: &Path) -> Config {
+    let mut c: Config = std::fs::read_to_string(cfg_path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    if c.code.len() < 32 || now().saturating_sub(c.code_at) > CODE_TTL_MS {
+        c.code = new_token();
+        c.code_at = now();
+    }
+    c
+}
+
+fn save(dir: &Path, c: &Config) -> Result<(), String> {
+    store::write_private(&cfg_path(dir), &serde_json::to_string_pretty(c).map_err(|e| e.to_string())?)
+}
+
+fn update<T>(dir: &Path, f: impl FnOnce(&mut Config) -> T) -> Result<T, String> {
+    let _g = lock(cfg_lock());
+    let mut c = load(dir);
+    let out = f(&mut c);
+    save(dir, &c)?;
+    Ok(out)
+}
+
+/// Your Tailscale IPv4, when `tailscale ip -4` works.
+pub fn tailscale_ip() -> Option<String> {
+    let cands = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"];
+    cands.iter().find_map(|c| {
+        let o = std::process::Command::new(c).args(["ip", "-4"]).output().ok()?;
+        let s = String::from_utf8_lossy(&o.stdout).lines().next()?.trim().to_string();
+        (o.status.success() && s.parse::<std::net::Ipv4Addr>().is_ok()).then_some(s)
+    })
+    .or_else(cgnat_ip)
+}
+
+/// The app's CLI can fail when started from a GUI app; Tailscale's address is the one in 100.64.0.0/10.
+fn cgnat_ip() -> Option<String> {
+    let o = std::process::Command::new("/sbin/ifconfig").output().ok()?;
+    String::from_utf8_lossy(&o.stdout).lines().find_map(|l| {
+        let ip: std::net::Ipv4Addr = l.trim().strip_prefix("inet ")?.split_whitespace().next()?.parse().ok()?;
+        let [a, b, ..] = ip.octets();
+        (a == 100 && (64..128).contains(&b)).then(|| ip.to_string())
+    })
+}
+
+/// One specific address: never every interface (plain HTTP would be open to the whole network).
+fn valid_bind(b: &str) -> bool {
+    b.parse::<std::net::IpAddr>().map(|ip| !ip.is_unspecified()).unwrap_or(false)
+}
+
+/// The Host header must name this server (stops DNS-rebinding pages from reaching it).
+fn host_ok(host: &str, bind: &str, port: u16) -> bool {
+    let h = host.trim().to_lowercase();
+    let b = if bind.contains(':') { format!("[{bind}]") } else { bind.to_string() };
+    let mut ok = vec![format!("{b}:{port}")];
+    if bind == "127.0.0.1" || bind == "::1" {
+        ok.push(format!("localhost:{port}"));
+    }
+    ok.contains(&h)
+}
+
+fn host_for_url(bind: &str, ts: Option<&str>) -> String {
+    match bind {
+        "0.0.0.0" | "::" => ts.unwrap_or("127.0.0.1").to_string(),
+        b if b.contains(':') => format!("[{b}]"),
+        b => b.to_string(),
+    }
+}
+
+/// QR code for `text` as an SVG string.
+pub fn qr_svg(text: &str) -> String {
+    use qrcode::render::svg;
+    qrcode::QrCode::new(text.as_bytes())
+        .map(|q| q.render::<svg::Color>().min_dimensions(200, 200).dark_color(svg::Color("#0b0b0c")).light_color(svg::Color("#ffffff")).build())
+        .unwrap_or_default()
+}
+
+// ---- Core API -----------------------------------------------------------------
+
+impl Core {
+    /// Settings, pairing URL and QR, paired devices. Runs `tailscale`: call off the UI thread.
+    pub fn remote_status(&self) -> Status {
+        let c = {
+            let _g = lock(cfg_lock());
+            let c = load(&self.data_dir);
+            let _ = save(&self.data_dir, &c);
+            c
+        };
+        let tailscale = tailscale_ip();
+        let url = format!("http://{}:{}/#pair={}", host_for_url(&c.bind, tailscale.as_deref()), c.port, c.code);
+        let g = lock(global());
+        Status {
+            enabled: c.enabled,
+            bind: c.bind.clone(),
+            port: c.port,
+            running: g.running.is_some(),
+            error: g.error.clone(),
+            qr: qr_svg(&url),
+            url,
+            devices: c.devices.iter().map(|d| Device { secret: String::new(), ..d.clone() }).collect(),
+            tailscale,
+        }
+    }
+
+    pub fn remote_regenerate(&self) -> Result<(), String> {
+        update(&self.data_dir, |c| { c.code = new_token(); c.code_at = now(); })
+    }
+
+    pub fn remote_revoke(&self, device: &str) -> Result<(), String> {
+        update(&self.data_dir, |c| c.devices.retain(|d| d.id != device))
+    }
+}
+
+/// Saves the settings and starts, restarts or stops the server to match.
+pub fn configure(core: &Arc<Core>, enabled: bool, bind: &str, port: u16) -> Result<(), String> {
+    let bind = bind.trim();
+    if !valid_bind(bind) {
+        return Err("Enter one IP address, like 127.0.0.1 or your Tailscale IP (not 0.0.0.0: that would open Corral to the whole network).".into());
+    }
+    if port < 1024 {
+        return Err("Pick a port from 1024 up.".into());
+    }
+    update(&core.data_dir, |c| {
+        c.enabled = enabled;
+        c.bind = bind.to_string();
+        c.port = port;
+    })?;
+    apply(core)
+}
+
+/// Starts the server if it's enabled (call at launch), else stops it.
+pub fn apply(core: &Arc<Core>) -> Result<(), String> {
+    let c = load(&core.data_dir);
+    stop();
+    lock(global()).error = None;
+    if !c.enabled {
+        return Ok(());
+    }
+    let addr = if c.bind.contains(':') { format!("[{}]:{}", c.bind, c.port) } else { format!("{}:{}", c.bind, c.port) };
+    match tiny_http::Server::http(&addr) {
+        Ok(server) => {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (s2, core2) = (stop.clone(), core.clone());
+            let handle = std::thread::Builder::new().name("corral-remote".into()).spawn(move || serve(server, core2, s2)).map_err(|e| e.to_string())?;
+            lock(global()).running = Some(Running { stop, handle: Some(handle) });
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("Couldn't listen on {addr}: {e}");
+            lock(global()).error = Some(msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+pub fn stop() {
+    let r = lock(global()).running.take();
+    if let Some(mut r) = r {
+        r.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = r.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+// ---- HTTP ---------------------------------------------------------------------
+
+type Resp = tiny_http::Response<std::io::Cursor<Vec<u8>>>;
+
+fn header(k: &str, v: &str) -> tiny_http::Header {
+    tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("valid header")
+}
+
+fn with_common(r: Resp) -> Resp {
+    r.with_header(header("Cache-Control", "no-store"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+        .with_header(header("X-Frame-Options", "DENY"))
+        .with_header(header("Referrer-Policy", "no-referrer"))
+}
+
+fn json(code: u16, v: &serde_json::Value) -> Resp {
+    with_common(tiny_http::Response::from_string(v.to_string()).with_status_code(code).with_header(header("Content-Type", "application/json")))
+}
+
+fn err(code: u16, msg: &str) -> Resp {
+    json(code, &serde_json::json!({ "error": msg }))
+}
+
+fn serve(server: tiny_http::Server, core: Arc<Core>, stop: Arc<AtomicBool>) {
+    let limiter = Arc::new(Mutex::new(Limiter::default()));
+    // Each request on its own thread (few at a time), so one slow client can't freeze the rest.
+    let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    while !stop.load(Ordering::Relaxed) {
+        let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_millis(250)) else { continue };
+        if busy.load(Ordering::Relaxed) >= 8 {
+            let _ = req.respond(err(503, "Busy, try again."));
+            continue;
+        }
+        busy.fetch_add(1, Ordering::Relaxed);
+        let (core, limiter, busy) = (core.clone(), limiter.clone(), busy.clone());
+        std::thread::spawn(move || {
+            let resp = handle(&core, &limiter, &mut req);
+            let _ = req.respond(resp);
+            busy.fetch_sub(1, Ordering::Relaxed);
+        });
+    }
+}
+
+fn header_val(req: &tiny_http::Request, name: &str) -> String {
+    req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string()).unwrap_or_default()
+}
+
+fn cookie_value(req: &tiny_http::Request) -> Option<String> {
+    header_val(req, "Cookie").split(';').find_map(|p| p.trim().strip_prefix(&format!("{COOKIE}=")).map(str::to_string))
+}
+
+fn body(req: &mut tiny_http::Request) -> Result<serde_json::Value, Resp> {
+    if !header_val(req, "Content-Type").starts_with("application/json") {
+        return Err(err(415, "JSON only."));
+    }
+    let mut s = String::new();
+    req.as_reader().take(MAX_BODY).read_to_string(&mut s).map_err(|_| err(400, "Bad body."))?;
+    serde_json::from_str(&s).map_err(|_| err(400, "Bad JSON."))
+}
+
+/// Device whose secret matches the cookie (checks every device, constant time each).
+fn authed(dir: &Path, cookie: &str) -> Option<String> {
+    let _g = lock(cfg_lock());
+    let mut c = load(dir);
+    let mut hit = None;
+    for d in &c.devices {
+        if ct_eq(&d.secret, cookie) {
+            hit = Some(d.id.clone());
+        }
+    }
+    let id = hit?;
+    let t = now();
+    if c.devices.iter().any(|d| d.id == id && t.saturating_sub(d.last_seen) > DEVICE_TTL_MS) {
+        c.devices.retain(|d| d.id != id);
+        let _ = save(dir, &c);
+        return None;
+    }
+    if let Some(d) = c.devices.iter_mut().find(|d| d.id == id) {
+        if t.saturating_sub(d.last_seen) > 60_000 {
+            d.last_seen = t;
+            let _ = save(dir, &c);
+        }
+    }
+    Some(id)
+}
+
+fn device_name(ua: &str) -> String {
+    let ua = ua.to_lowercase();
+    let os = [("cfnetwork", "iPhone app"), ("iphone", "iPhone"), ("ipad", "iPad"), ("android", "Android"), ("mac os", "Mac")].iter().find(|(k, _)| ua.contains(k)).map(|x| x.1).unwrap_or("Browser");
+    let br = if ua.contains("crios") || (ua.contains("chrome") && !ua.contains("edg")) {
+        "Chrome"
+    } else if ua.contains("firefox") || ua.contains("fxios") {
+        "Firefox"
+    } else if ua.contains("safari") {
+        "Safari"
+    } else {
+        ""
+    };
+    format!("{os} {br}").trim().to_string()
+}
+
+fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Request) -> Resp {
+    let who = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+    let t = now();
+    let path = req.url().split(['?', '#']).next().unwrap_or("").to_string();
+    let method = req.method().clone();
+    use tiny_http::Method::{Get, Post};
+    {
+        let c = load(&core.data_dir);
+        if !host_ok(&header_val(req, "Host"), &c.bind, c.port) {
+            return err(421, "Wrong host.");
+        }
+        // Writes only from this page itself.
+        let origin = header_val(req, "Origin");
+        if matches!(method, Post) && !origin.is_empty() && origin.to_lowercase() != format!("http://{}", header_val(req, "Host").to_lowercase()) {
+            return err(403, "Wrong origin.");
+        }
+        // Every write carries Corral's own header (the page and the iPhone app send it).
+        if matches!(method, Post) && header_val(req, "X-Corral") != "1" {
+            return err(403, "Missing header.");
+        }
+    }
+
+    if matches!(method, Get) && (path == "/" || path == "/index.html") {
+        return with_common(
+            tiny_http::Response::from_string(PAGE)
+                .with_header(header("Content-Type", "text/html; charset=utf-8"))
+                .with_header(header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")),
+        );
+    }
+    if lock(limiter).blocked(&who, t) {
+        return err(429, "Too many tries. Wait a minute.");
+    }
+    if matches!(method, Post) && path == "/api/pair" {
+        let b = match body(req) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        let code = b.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = device_name(&header_val(req, "User-Agent"));
+        let secret = new_token();
+        let paired = update(&core.data_dir, |c| {
+            if !ct_eq(&c.code, &code) {
+                return false;
+            }
+            c.code = new_token(); // single use
+            c.code_at = t;
+            let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+            c.devices.push(Device { id, name, paired_at: t, last_seen: t, secret: secret.clone() });
+            true
+        });
+        return match paired {
+            Ok(true) => json(200, &serde_json::json!({ "ok": true })).with_header(header("Set-Cookie", &format!("{COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"))),
+            Ok(false) => {
+                lock(limiter).fail(&who, t);
+                err(401, "That pairing code isn't valid. Make a new one in Corral → Settings → Phone.")
+            }
+            Err(e) => err(500, &e),
+        };
+    }
+    // Only a wrong cookie counts against the rate limit, not having none (the page polls).
+    let cookie = cookie_value(req);
+    let Some(device) = cookie.as_deref().and_then(|c| authed(&core.data_dir, c)) else {
+        if cookie.is_some() {
+            lock(limiter).fail(&who, t);
+        }
+        return err(401, "Not paired.");
+    };
+    match (method, path.as_str()) {
+        (Get, "/api/state") => json(200, &state(core)),
+        (Get, p) if p.starts_with("/api/tail/") => {
+            let id = &p["/api/tail/".len()..];
+            if safe_id(id).is_err() {
+                return err(400, "Invalid id.");
+            }
+            json(200, &serde_json::json!({ "text": tail(core, id, 200) }))
+        }
+        (Post, "/api/approve") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let id = b.get("chat").and_then(|v| v.as_str()).unwrap_or("");
+            let allow = b.get("allow").and_then(|v| v.as_bool()).unwrap_or(false);
+            // Only the request the phone was shown: a newer one must be seen first.
+            if let Some(since) = b.get("since").and_then(|v| v.as_u64()) {
+                if !core.approvals().iter().any(|a| a.chat_id == id && a.since == since) {
+                    return err(409, "That request changed. Have another look.");
+                }
+            }
+            match core.answer_approval(id, allow) {
+                Ok(()) => json(200, &serde_json::json!({ "ok": true })),
+                Err(e) => err(400, &e),
+            }
+        }
+        (Post, "/api/prompt") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let id = b.get("chat").and_then(|v| v.as_str()).unwrap_or("");
+            let text = b.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if text.is_empty() || text.len() > 20_000 {
+                return err(400, "Write a prompt.");
+            }
+            // A phone may talk to agents, never type into a plain shell or SSH terminal.
+            if core.chat_profile(id).map_or(true, |p| matches!(p.agent.as_str(), "shell" | "ssh")) {
+                return err(403, "Prompts from the phone go to agent chats only.");
+            }
+            let r = if b.get("queue").and_then(|v| v.as_bool()).unwrap_or(false) { core.queue_prompt(id, text).map(|_| ()) } else { core.send_prompt(id, text) };
+            match r {
+                Ok(()) => json(200, &serde_json::json!({ "ok": true })),
+                Err(e) => err(400, &e),
+            }
+        }
+        (Post, "/api/logout") => {
+            let _ = core.remote_revoke(&device);
+            json(200, &serde_json::json!({ "ok": true })).with_header(header("Set-Cookie", &format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")))
+        }
+        _ => extra::route(core, req, &path).unwrap_or_else(|| err(404, "Not found.")),
+    }
+}
+
+// ---- data for the page ----------------------------------------------------------
+
+fn state(core: &Core) -> serde_json::Value {
+    let approvals = core.approvals();
+    let waiting: Vec<&str> = approvals.iter().map(|a| a.chat_id.as_str()).collect();
+    let running = core.sessions.running();
+    let structured = core.structured_running();
+    let streaming: Vec<String> = lock(&core.streams).keys().cloned().collect();
+    let db = lock(&core.db);
+    let chats: Vec<serde_json::Value> = db
+        .chats
+        .iter()
+        .filter(|c| !c.archived)
+        .filter_map(|c| {
+            let p = db.profiles.iter().find(|p| p.id == c.profile_id)?;
+            let live = running.contains(&c.id) || structured.contains(&c.id) || streaming.contains(&c.id);
+            let last = core.last_event(&c.id).map(|(k, _)| k);
+            let st = if waiting.contains(&c.id.as_str()) {
+                "waiting"
+            } else if streaming.contains(&c.id) || (live && last.as_deref() == Some("working")) {
+                "working"
+            } else {
+                "idle"
+            };
+            Some(serde_json::json!({
+                "id": c.id, "title": c.title, "account": p.name, "color": p.color, "agent": p.agent, "provider": p.provider,
+                "folder": Path::new(c.origin.as_deref().unwrap_or(&c.cwd)).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+                "state": st, "running": live, "queue": c.auto.queue, "pausedUntil": c.auto.resume_at, "lastActive": c.last_active,
+            }))
+        })
+        .collect();
+    let usage: Vec<serde_json::Value> = db
+        .profiles
+        .iter()
+        .filter_map(|p| {
+            let j = std::fs::read_to_string(core.hooks.usage_for(&p.id)).ok()?;
+            let l = crate::autopilot::limits(&j);
+            let w = |w: Option<crate::autopilot::Win>| w.map(|w| serde_json::json!({ "used": w.used.round(), "resetsAt": w.resets_at }));
+            (l.session.is_some() || l.weekly.is_some()).then(|| serde_json::json!({ "account": p.name, "color": p.color, "session": w(l.session), "weekly": w(l.weekly) }))
+        })
+        .collect();
+    serde_json::json!({ "chats": chats, "approvals": approvals, "usage": usage, "now": now() })
+}
+
+/// Last `n` lines of a chat as plain text.
+fn tail(core: &Core, id: &str, n: usize) -> String {
+    let text = if core.chat_is_structured(id) {
+        core.structured_history(id).iter().filter_map(|l| structured_line(l)).collect::<Vec<_>>().join("\n")
+    } else {
+        let hist = core.chat_history(id);
+        if !hist.is_empty() {
+            hist.iter().map(|m| format!("{}: {}", if m.role == "user" { "You" } else { "AI" }, m.content)).collect::<Vec<_>>().join("\n\n")
+        } else {
+            let (buf, _) = core.buffer(id);
+            crate::strip_ansi(&String::from_utf8_lossy(&buf))
+        }
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Readable text from one stream-json event (user and assistant text, tool calls).
+fn structured_line(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    let kind = v.get("type")?.as_str()?;
+    if kind != "assistant" && kind != "user" {
+        return None;
+    }
+    let content = v.get("message")?.get("content")?;
+    let parts: Vec<String> = match content {
+        serde_json::Value::String(s) => vec![s.clone()],
+        serde_json::Value::Array(a) => a
+            .iter()
+            .filter_map(|b| match b.get("type")?.as_str()? {
+                "text" => b.get("text")?.as_str().map(str::to_string),
+                "tool_use" => Some(format!("[{}]", b.get("name")?.as_str()?)),
+                _ => None,
+            })
+            .collect(),
+        _ => vec![],
+    };
+    let s = parts.join("\n");
+    (!s.trim().is_empty()).then(|| format!("{}: {}", if kind == "user" { "You" } else { "Claude" }, s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_check() {
+        let t = new_token();
+        assert_eq!(t.len(), 64);
+        assert_ne!(t, new_token());
+        assert!(ct_eq(&t, &t.clone()));
+        assert!(!ct_eq(&t, &new_token()));
+        assert!(!ct_eq(&t, &t[..63]));
+        assert!(!ct_eq("", ""), "empty never matches");
+    }
+
+    #[test]
+    fn rate_limit() {
+        let mut l = Limiter::default();
+        for _ in 0..MAX_FAILS {
+            assert!(!l.blocked("1.2.3.4", 1000));
+            l.fail("1.2.3.4", 1000);
+        }
+        assert!(l.blocked("1.2.3.4", 2000));
+        assert!(!l.blocked("5.6.7.8", 2000), "other clients unaffected");
+        assert!(!l.blocked("1.2.3.4", 1000 + WINDOW_MS), "window expires");
+    }
+
+    #[test]
+    fn binds_and_hosts() {
+        assert!(!valid_bind("0.0.0.0") && !valid_bind("::") && !valid_bind("nope"));
+        assert!(valid_bind("127.0.0.1") && valid_bind("100.101.102.103"));
+        assert!(host_ok("127.0.0.1:7428", "127.0.0.1", 7428) && host_ok("localhost:7428", "127.0.0.1", 7428));
+        assert!(!host_ok("evil.example:7428", "127.0.0.1", 7428), "DNS rebinding host refused");
+        assert!(!host_ok("100.1.2.3:7428", "127.0.0.1", 7428));
+    }
+
+    /// The server is one global: tests that start it take turns.
+    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static L: Mutex<()> = Mutex::new(());
+        lock(&L)
+    }
+
+    #[test]
+    fn pairing_over_http() {
+        let _s = serial();
+        let dir = std::env::temp_dir().join(format!("corral-remote-{}", std::process::id()));
+        let core = Arc::new(Core::open(dir.clone()).unwrap());
+        configure(&core, true, "127.0.0.1", 47_428).unwrap();
+        let code = load(&dir).code;
+        let base = "http://127.0.0.1:47428";
+        assert_eq!(ureq::get(&format!("{base}/api/state")).call().unwrap_err().into_response().unwrap().status(), 401);
+        let bad = ureq::post(&format!("{base}/api/pair")).set("X-Corral", "1").send_json(serde_json::json!({ "code": "nope" }));
+        assert_eq!(bad.unwrap_err().into_response().unwrap().status(), 401);
+        let ok = ureq::post(&format!("{base}/api/pair")).set("X-Corral", "1").send_json(serde_json::json!({ "code": code })).unwrap();
+        let set = ok.header("Set-Cookie").unwrap().to_string();
+        assert!(set.contains("HttpOnly"));
+        let cookie = set.split(';').next().unwrap().to_string();
+        assert_ne!(load(&dir).code, code, "code is single use");
+        let st: serde_json::Value = ureq::get(&format!("{base}/api/state")).set("Cookie", &cookie).call().unwrap().into_json().unwrap();
+        assert!(st.get("chats").is_some());
+        let status = core.remote_status();
+        assert_eq!(status.devices.len(), 1);
+        assert!(!serde_json::to_string(&status).unwrap().contains(&cookie[COOKIE.len() + 1..]), "secret never leaves");
+        stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Manual check: serves the phone page with a demo chat for two minutes.
+    ///   cargo test -p corral-core phone_page_demo -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn phone_page_demo() {
+        let dir = std::env::temp_dir().join(format!("corral-phone-demo-{}", std::process::id()));
+        let core = Arc::new(Core::open(dir.clone()).unwrap());
+        let p = core.snapshot().profiles[0].clone();
+        let _ = core.create_chat(&p.id, dir.to_str().unwrap(), false, None);
+        configure(&core, true, "127.0.0.1", 47_429).unwrap();
+        println!("PAIR http://127.0.0.1:47429/#pair={}", load(&dir).code);
+        std::thread::sleep(std::time::Duration::from_secs(120));
+    }
+}

@@ -1,0 +1,22 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/
+.DS_Store
+site/Corral.dmg
+.vercel/
+site/.vercel/
+
+mobile/ios/build.noindex/
+.claude/
+.env
+*.pem
+
+# launch video working files
+launch/frames/
+launch/draft/
+launch/sounds/
+launch/*.mp4
+launch/audio/*.wav
+launch/audio/lofi.py
+launch/audio/sound2.py

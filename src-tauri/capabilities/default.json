@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Corral's own pages (main window + menu bar panel) only. Web tabs and sign-in windows get no Corral permissions.",
+  "webviews": [
+    "main",
+    "panel",
+    "quick"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-badge-count",
+    "core:window:allow-set-size",
+    "core:window:allow-hide",
+    "dialog:allow-open",
+    "dialog:allow-save"
+  ]
+}

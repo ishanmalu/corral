@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Corral</title>
+<style>
+:root { --bg:#0b0b0c; --side:#0e0e10; --line:#1c1c20; --hover:#151518; --t1:#e7e7ea; --t2:#a0a0a8; --t3:#85858f; --amber:#e6b450; --green:#6fcf97; --red:#e0707a; --accent:#7c9cff; color-scheme:dark; }
+* { box-sizing:border-box; }
+html,body { margin:0; background:var(--bg); color:var(--t1); font:14px/1.45 "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; -webkit-text-size-adjust:100%; }
+body { padding:env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom)); max-width:640px; margin:0 auto; }
+header { display:flex; align-items:center; gap:10px; padding:14px 0 10px; position:sticky; top:0; background:var(--bg); z-index:2; }
+header h1 { font-size:15px; margin:0; flex:1; letter-spacing:.02em; }
+.logo { width:22px; height:22px; border-radius:6px; background:linear-gradient(135deg,#7c9cff,#b28cff); }
+button { font:inherit; color:var(--t1); background:var(--hover); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-height:38px; }
+button:active { background:var(--line); }
+button.ok { background:#1b3326; border-color:#24523a; color:var(--green); }
+button.no { background:#33191c; border-color:#57262b; color:var(--red); }
+button.ghost { background:none; }
+h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--t3); margin:18px 0 8px; font-weight:500; }
+.card { background:var(--side); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:8px; }
+.row { display:flex; align-items:center; gap:8px; }
+.grow { flex:1; min-width:0; }
+.dot { width:8px; height:8px; border-radius:50%; flex:none; }
+.t { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dim { color:var(--t2); } .small { font-size:12px; } .tiny { font-size:11px; color:var(--t3); }
+.pill { font-size:11px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--t2); flex:none; }
+.pill.working { color:var(--accent); border-color:#2a3355; }
+.pill.waiting { color:var(--amber); border-color:#4a3c1d; }
+.detail { margin:8px 0; padding:8px; background:var(--bg); border-radius:6px; font-size:12px; white-space:pre-wrap; word-break:break-word; max-height:160px; overflow:auto; }
+.btns { display:flex; gap:8px; } .btns button { flex:1; }
+.bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:4px; }
+.bar i { display:block; height:100%; background:var(--accent); }
+.bar i.low { background:var(--amber); } .bar i.out { background:var(--red); }
+.chat { cursor:pointer; }
+#view { position:fixed; inset:0; background:var(--bg); z-index:5; display:none; flex-direction:column; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+#view.on { display:flex; }
+#view header { padding:12px 16px; border-bottom:1px solid var(--line); }
+#log { flex:1; overflow:auto; margin:0; padding:12px 16px; font-size:12px; white-space:pre-wrap; word-break:break-word; color:var(--t2); }
+.compose { display:flex; gap:8px; padding:10px 16px; border-top:1px solid var(--line); }
+textarea { flex:1; font:inherit; color:var(--t1); background:var(--side); border:1px solid var(--line); border-radius:8px; padding:8px; resize:none; min-height:40px; max-height:120px; outline:none; font-size:16px; }
+textarea:focus { border-color:#2a3355; }
+.center { text-align:center; padding:48px 8px; }
+#toast { position:fixed; left:16px; right:16px; bottom:calc(16px + env(safe-area-inset-bottom)); background:var(--hover); border:1px solid var(--line); border-radius:8px; padding:10px 12px; display:none; z-index:9; }
+#toast.on { display:block; }
+.empty { color:var(--t3); font-size:12px; padding:4px 2px 8px; }
+</style>
+</head>
+<body>
+<header><div class="logo"></div><h1>Corral</h1><button class="ghost small" id="refresh" aria-label="Refresh">↻</button></header>
+<main id="main"><div class="center dim">Loading…</div></main>
+
+<div id="view" role="dialog" aria-modal="true">
+  <header><button class="ghost" id="back" aria-label="Back">←</button><div class="grow"><div class="t" id="vtitle"></div><div class="tiny" id="vsub"></div></div></header>
+  <pre id="log"></pre>
+  <div class="compose"><textarea id="msg" rows="1" placeholder="Message…"></textarea></div>
+  <div class="compose" style="border-top:0;padding-top:0"><button id="queue" class="grow">Queue</button><button id="send" class="grow ok">Send</button></div>
+</div>
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let data = null, open = null, timer = null, limits = null, tasks = null, rev = "", liveTimer = null;
+
+function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2600); }
+
+async function api(path, body) {
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-Corral": "1" }, body: JSON.stringify(body) } : {};
+  opts.credentials = "same-origin";
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || ("Error " + r.status)); e.status = r.status; throw e; }
+  return j;
+}
+
+function rel(ms) {
+  const d = ms - Date.now(), a = Math.abs(d), m = Math.round(a / 60000);
+  const s = m < 60 ? m + "m" : m < 1440 ? Math.round(m / 60) + "h" : Math.round(m / 1440) + "d";
+  return d > 0 ? "in " + s : s + " ago";
+}
+
+function unpaired(msg) {
+  const m = $("#main"); m.replaceChildren();
+  const c = el("div", "center");
+  c.append(el("div", "", "Not paired"), el("p", "dim small", msg || "In Corral, open Settings → Phone and scan the QR code, or open its link on this phone."));
+  m.append(c);
+}
+
+async function pair() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  const code = h.get("pair");
+  if (!code) return;
+  history.replaceState(null, "", location.pathname); // the code leaves the address bar at once
+  try { await api("/api/pair", { code }); toast("Paired ✓"); }
+  catch (e) { unpaired(e.message); throw e; }
+}
+
+async function load() {
+  try {
+    const [d, l, t] = await Promise.all([api("/api/state"), api("/api/limits").catch(() => null), api("/api/tasks").catch(() => null)]);
+    data = d; limits = l; tasks = t; render();
+  }
+  catch (e) { if (e.status === 401) unpaired(); else toast(e.message); }
+}
+
+function render() {
+  const m = $("#main"); m.replaceChildren();
+  // Approvals
+  m.append(el("h2", "", "Waiting on you" + (data.approvals.length ? " · " + data.approvals.length : "")));
+  if (!data.approvals.length) m.append(el("div", "empty", "Nothing to approve."));
+  for (const a of data.approvals) {
+    const c = el("div", "card");
+    const r = el("div", "row"); const d = el("span", "dot"); d.style.background = a.color || "#7c9cff";
+    const g = el("div", "grow"); g.append(el("div", "t", a.title), el("div", "tiny t", a.account + " · " + a.folder + " · " + rel(a.since)));
+    r.append(d, g, el("span", "pill waiting", a.tool || "ask"));
+    c.append(r);
+    if (a.detail || a.message) c.append(el("div", "detail", a.detail || a.message));
+    const b = el("div", "btns"), no = el("button", "no", "Deny"), ok = el("button", "ok", "Allow");
+    no.onclick = () => answer(a.chatId, false, b, a.since); ok.onclick = () => answer(a.chatId, true, b, a.since);
+    b.append(no, ok); c.append(b); m.append(c);
+  }
+  // Chats
+  m.append(el("h2", "", "Chats"));
+  const order = { waiting: 0, working: 1, idle: 2 };
+  const chats = [...data.chats].sort((x, y) => order[x.state] - order[y.state] || y.lastActive - x.lastActive);
+  if (!chats.length) m.append(el("div", "empty", "No chats yet."));
+  for (const ch of chats) {
+    const c = el("div", "card chat"); c.tabIndex = 0;
+    const r = el("div", "row"); const d = el("span", "dot"); d.style.background = ch.color || "#7c9cff";
+    const g = el("div", "grow"); g.append(el("div", "t", ch.title));
+    const bits = [ch.account, ch.folder].filter(Boolean);
+    if (ch.queue.length) bits.push(ch.queue.length + " queued");
+    if (ch.pausedUntil) bits.push("continues " + rel(ch.pausedUntil));
+    g.append(el("div", "tiny t", bits.join(" · ")));
+    r.append(d, g, el("span", "pill " + ch.state, ch.state));
+    c.append(r); c.onclick = () => view(ch); c.onkeydown = (e) => e.key === "Enter" && view(ch);
+    m.append(c);
+  }
+  // Tasks
+  const todo = tasks ? tasks.tasks.filter((t) => t.status === "todo") : [];
+  if (tasks && tasks.tasks.length) {
+    const h = el("h2", "row"); h.append(el("span", "grow", "Tasks" + (todo.length ? " · " + todo.length + " queued" : "")));
+    m.append(h);
+    for (const t of tasks.tasks) {
+      const c = el("div", "card"), r = el("div", "row"), g = el("div", "grow");
+      g.append(el("div", "t", t.title), el("div", "tiny t", [t.agent, t.note].filter(Boolean).join(" · ")));
+      r.append(g);
+      if (t.status === "todo") { const b = el("button", "", "Start"); b.onclick = () => post("/api/tasks/start", { id: t.id }, b, "Started"); r.append(b); }
+      else r.append(el("span", "pill working", "running"));
+      c.append(r); m.append(c);
+    }
+    if (todo.length > 1) { const b = el("button", "ok", "Start all " + todo.length + " queued"); b.style.width = "100%"; b.onclick = () => post("/api/tasks/start", {}, b, "Starting"); m.append(b); }
+  }
+  // Limits
+  if (limits && limits.accounts.length) {
+    m.append(el("h2", "", "Limits" + (limits.paused ? " · " + limits.paused + " paused" : "")));
+    for (const u of limits.accounts) {
+      const c = el("div", "card"); const r = el("div", "row"); const d = el("span", "dot"); d.style.background = u.color || "#7c9cff";
+      r.append(d, el("div", "grow t", u.account));
+      if (u.out) r.append(el("span", "pill waiting", u.outUntil ? "out · back " + rel(u.outUntil) : "out"));
+      c.append(r);
+      let any = false;
+      for (const [label, w] of [["5-hour", u.session], ["Week", u.weekly], ["Model week", u.modelWeekly]]) {
+        if (!w) continue; any = true;
+        const l = el("div", "row tiny"); l.style.marginTop = "8px";
+        l.append(el("span", "grow", label + " · " + w.used + "%"), el("span", "", w.resetsAt ? "resets " + rel(w.resetsAt) : ""));
+        const bar = el("div", "bar"), i = el("i", w.used >= 99 ? "out" : w.used >= 80 ? "low" : ""); i.style.width = Math.min(100, w.used) + "%";
+        bar.append(i); c.append(l, bar);
+      }
+      if (!any) c.append(el("div", "tiny", "No usage seen yet."));
+      for (const p of u.paused) c.append(el("div", "tiny t", "⏸ " + p.title + (p.resumeAt ? " · continues " + rel(p.resumeAt) : "")));
+      m.append(c);
+    }
+    if (limits.paused) { const b = el("button", "ok", "Continue all paused now"); b.style.width = "100%"; b.onclick = () => post("/api/continue-all", {}, b, "Continuing…"); m.append(b); }
+  }
+  const out = el("div", "center"); out.style.padding = "24px 0";
+  const lo = el("button", "ghost small dim", "Unpair this phone");
+  lo.onclick = async () => { if (confirm("Unpair this phone?")) { await api("/api/logout", {}).catch(() => {}); unpaired(); } };
+  out.append(lo); m.append(out);
+}
+
+async function post(path, body, btn, msg) {
+  btn.disabled = true;
+  try { const r = await api(path, body); toast(r.errors && r.errors.length ? r.errors[0] : msg); }
+  catch (e) { toast(e.message); }
+  btn.disabled = false; setTimeout(load, 600);
+}
+
+async function answer(id, allow, box, since) {
+  box.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try { await api("/api/approve", { chat: id, allow, since }); toast(allow ? "Allowed" : "Denied"); }
+  catch (e) { toast(e.message); }
+  load();
+}
+
+async function view(ch) {
+  open = ch; $("#vtitle").textContent = ch.title; $("#vsub").textContent = ch.account + " · " + ch.state;
+  $("#view").classList.add("on"); $("#log").textContent = "Loading…"; rev = "";
+  await refreshLog(true);
+  clearInterval(liveTimer); liveTimer = setInterval(() => { if (!document.hidden) refreshLog(); }, 1500);
+}
+async function refreshLog(scroll) {
+  if (!open) return;
+  const log = $("#log"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+  // Live: polls every 1.5 s; the server only resends text when it changed. Always plain text (textContent).
+  try { const r = await api("/api/live/" + encodeURIComponent(open.id) + "?rev=" + encodeURIComponent(rev)); if (!r.changed) return; rev = r.rev; log.textContent = r.text || "(nothing yet)"; }
+  catch (e) { log.textContent = e.message; }
+  if (scroll || atEnd) log.scrollTop = log.scrollHeight;
+}
+async function send(queue) {
+  const t = $("#msg"), text = t.value.trim();
+  if (!text || !open) return;
+  try { await api("/api/prompt", { chat: open.id, text, queue }); t.value = ""; toast(queue ? "Queued" : "Sent"); setTimeout(() => refreshLog(true), 800); }
+  catch (e) { toast(e.message); }
+}
+$("#back").onclick = () => { open = null; clearInterval(liveTimer); $("#view").classList.remove("on"); load(); };
+$("#send").onclick = () => send(false);
+$("#queue").onclick = () => send(true);
+$("#refresh").onclick = () => (open ? refreshLog() : load());
+$("#msg").oninput = (e) => { e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px"; };
+
+function tick() { if (document.hidden || open) return; load(); }
+document.addEventListener("visibilitychange", tick);
+pair().then(load, () => {});
+timer = setInterval(tick, 4000);
+</script>
+</body>
+</html>

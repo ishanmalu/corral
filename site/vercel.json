@@ -1,0 +1,10 @@
+{
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "getcorral.vercel.app" }],
+      "destination": "https://corral.ishanmalu.dev/:path*",
+      "permanent": true
+    }
+  ]
+}

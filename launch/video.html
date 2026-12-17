@@ -1,0 +1,213 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>Corral launch video</title>
+<script src="logos.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #040406; }
+  body { font-family: -apple-system, "SF Pro Display", system-ui, sans-serif; color: #f5f5f7; -webkit-font-smoothing: antialiased; }
+  #s { position: absolute; inset: 0; overflow: hidden; }
+  .scene { position: absolute; inset: 0; display: grid; place-items: center; }
+  .glow { position: absolute; border-radius: 50%; filter: blur(130px); }
+  .grad { background: linear-gradient(90deg, #f2a65a, #e07a9a 35%, #a78bfa 65%, #5fd4c4); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .mask { display: inline-block; overflow: hidden; vertical-align: top; padding: 0 .04em .1em; }
+  .mask > span { display: inline-block; }
+  .big { font-size: 150px; font-weight: 800; letter-spacing: -0.045em; line-height: 1; }
+  .h { font-size: 104px; font-weight: 750; letter-spacing: -0.04em; line-height: 1.04; text-align: center; }
+  .sub { font-size: 30px; color: #9d9daa; letter-spacing: -0.01em; text-align: center; }
+  .card { border: 1px solid #ffffff17; background: linear-gradient(180deg, #15151cf0, #0c0c11f0); border-radius: 20px; box-shadow: 0 40px 100px #000b, inset 0 1px 0 #ffffff10; }
+  .btn { font-size: 18px; font-weight: 600; padding: 9px 18px; border-radius: 10px; border: 1px solid #2e2e38; color: #d8d8e0; }
+  .btn.p { background: #f5f5f7; color: #0a0a0c; border-color: #f5f5f7; }
+  .chip { font-size: 22px; color: #d0d0da; border: 1px solid #2c2c36; border-radius: 99px; padding: 9px 20px; }
+  #grain { position: absolute; inset: -50%; opacity: .06; pointer-events: none; mix-blend-mode: overlay; }
+  #vig { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 55%, #000a 100%); }
+</style></head>
+<body><div id="s"></div><canvas id="grain" width="960" height="540"></canvas><div id="vig"></div>
+<script>
+const DUR = 18.6;
+// Story time (tt) -> real time, pinned to the beat (142 BPM, bar = 1.690 s):
+// drop 3.380, cuts 6.761 / 10.141, montage 13.521 (one word per beat), lockup 15.211.
+const KNOTS = [[0, 1.2], [3.380, 4.8], [6.761, 7.1], [10.141, 9.5], [13.521, 11.9], [15.211, 14.1], [18.6, 17.1]];
+function storyTime(r) {
+  for (let i = 1; i < KNOTS.length; i++) { const [r0, s0] = KNOTS[i - 1], [r1, s1] = KNOTS[i];
+    if (r <= r1) return s0 + (s1 - s0) * (r - r0) / (r1 - r0); }
+  return KNOTS[KNOTS.length - 1][1];
+}
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = (x) => { x = clamp(x); return 1 - Math.pow(1 - x, 4); };
+const expo = (x) => { x = clamp(x); return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const back = (x) => { x = clamp(x); const c = 1.5; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const inout = (x) => { x = clamp(x); return x < .5 ? 8 * x ** 4 : 1 - Math.pow(-2 * x + 2, 4) / 2; };
+const prog = (t, a, b) => clamp((t - a) / (b - a));
+const vis = (t, a, b, fi = .35, fo = .35) => Math.min(ease(prog(t, a, a + fi)), 1 - inout(prog(t, b - fo, b)));
+const rise = (txt, p, cls = "") => `<span class="mask"><span class="${cls}" style="transform:translateY(${(1 - p) * 110}%);filter:blur(${(1 - p) * 6}px)">${txt}</span></span>`;
+const words = (txt, t0, t, step = .07, dur = .55, cls = "") => txt.split(" ").map((w, i) => rise(w, expo(prog(t, t0 + i * step, t0 + i * step + dur)), cls)).join(" ");
+
+function logo(id, size, color) {
+  const g = GRIDS[id]; if (!g) return "";
+  const c = color || LCOL[id] || "#e7e7ea", n = g[0].length, p = size / Math.max(n, g.length);
+  let r = "";
+  g.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "#") r += `<rect x="${x * p}" y="${y * p}" width="${p + .3}" height="${p + .3}" fill="${c}"/>`; }));
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${r}</svg>`;
+}
+const AGENTS = ["claude", "openai", "gemini", "grok", "deepseek", "ollama", "cursor", "qwen", "mistral", "kimi", "copilot", "groq", "anthropic", "meta", "goose", "aider"];
+
+function glows(t, k = 1) {
+  const a = t * .3;
+  return `
+  <div class="glow" style="width:1000px;height:1000px;left:${-200 + Math.sin(a) * 80}px;top:${-320 + Math.cos(a * .8) * 60}px;background:#e07a9a;opacity:${.12 * k}"></div>
+  <div class="glow" style="width:1100px;height:1100px;right:${-300 + Math.cos(a) * 90}px;bottom:${-420 + Math.sin(a * .9) * 70}px;background:#7c9cff;opacity:${.16 * k}"></div>
+  <div class="glow" style="width:800px;height:800px;left:${600 + Math.sin(a * 1.3) * 100}px;top:${260 + Math.cos(a) * 40}px;background:#5fd4c4;opacity:${.05 * k}"></div>`;
+}
+
+/* 0.0 – 2.6  cold open: quick cuts, then "Too many tabs." */
+function s0(t) {
+  return "";
+  const cuts = [["Claude Code.", "claude"], ["Codex.", "openai"], ["Gemini.", "gemini"], ["Cursor.", "cursor"]];
+  if (t < 1.52) {
+    const i = Math.min(3, Math.floor(t / .38)), lt = t - i * .38, p = expo(prog(lt, 0, .22)), [w, id] = cuts[i];
+    return `<div class="scene"><div style="display:flex;align-items:center;gap:40px;transform:scale(${1.04 - lt * .08})">
+      <div style="opacity:${p};transform:scale(${.7 + p * .3})">${logo(id, 120)}</div>
+      <div class="big">${rise(w, p)}</div></div></div>`;
+  }
+  const lt = t - 1.52, o = 1 - inout(prog(t, 2.25, 2.58));
+  const tabs = cuts.map(([w, id], j) => {
+    const p = back(prog(lt, j * .05, .35 + j * .05));
+    return `<div class="card" style="position:absolute;left:50%;top:50%;width:520px;height:120px;display:flex;align-items:center;gap:22px;padding:0 30px;font-size:34px;font-weight:600;
+      transform:translate(${-260 + (j - 1.5) * 150}px,${-150 + (j - 1.5) * 64}px) rotate(${(j - 1.5) * 3}deg) scale(${p})">${logo(id, 46)}${w.replace(".", "")}</div>`;
+  }).join("");
+  return `<div class="scene" style="opacity:${o}">${tabs}<div style="position:absolute;bottom:170px;width:100%;text-align:center" class="h">${words("Too many tabs.", .3, lt)}</div></div>`;
+}
+
+/* 2.5 – 5.0  introducing corral */
+function s1(t) {
+  const o = vis(t, 1.2, 5.0, .3, .4), lt = t - 1.2;
+  if (o <= 0) return "";
+  const a = expo(prog(lt, .05, .5)), k = back(prog(lt, .35, 1.0)), w = expo(prog(lt, .75, 1.3));
+  const sweep = prog(lt, 1.1, 1.9) * 160 - 30, burst = Math.sin(clamp(prog(lt, .35, 1.3)) * Math.PI);
+  return `<div class="scene" style="opacity:${o}">
+    <div style="position:absolute;width:900px;height:900px;border-radius:50%;background:radial-gradient(closest-side,#a78bfa55,transparent);opacity:${burst};transform:scale(${.6 + burst * .6})"></div>
+    <div style="display:flex;flex-direction:column;align-items:center;gap:30px;transform:scale(${1 + lt * .02})">
+      <div class="sub" style="font-size:26px;letter-spacing:.3em;text-transform:uppercase;opacity:${a};transform:translateY(${(1 - a) * 14}px)">Introducing</div>
+      <img src="icon.png" style="width:230px;height:230px;opacity:${clamp(k)};transform:scale(${.6 + k * .4});filter:drop-shadow(0 30px 70px #000)">
+      <div style="position:relative;font-size:170px;font-weight:800;letter-spacing:-0.05em;line-height:1">
+        ${rise("Corral", w)}
+        <div style="position:absolute;inset:0;padding:0 .04em;background:linear-gradient(100deg,transparent ${sweep - 12}%,#ffffffcc ${sweep}%,transparent ${sweep + 12}%);-webkit-background-clip:text;background-clip:text;color:transparent;opacity:${w}">Corral</div>
+      </div>
+    </div></div>`;
+}
+
+/* 4.8 – 7.3  all your agents, rounded up into a pen */
+function s2(t) {
+  const o = vis(t, 4.8, 7.3), lt = t - 4.8;
+  if (o <= 0) return "";
+  const tighten = inout(prog(lt, .6, 1.6));
+  const ring = AGENTS.map((id, i) => {
+    const a = (i / AGENTS.length) * Math.PI * 2 + lt * .25, p = expo(prog(lt, i * .03, .55 + i * .03));
+    const R = (1 - p) * 1300 + 520 - tighten * 40, x = Math.cos(a) * R * 1.45, y = Math.sin(a) * R * .72;
+    return `<div class="card" style="position:absolute;left:50%;top:50%;transform:translate(${x - 40}px,${y - 40}px) scale(${.7 + p * .3});opacity:${p};width:80px;height:80px;border-radius:22px;display:grid;place-items:center">${logo(id, 42)}</div>`;
+  }).join("");
+  const fence = inout(prog(lt, .7, 1.7));
+  const ellipse = `<svg style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)" width="1800" height="960" viewBox="-900 -480 1800 960">
+    <defs><linearGradient id="fg"><stop offset="0" stop-color="#f2a65a"/><stop offset=".5" stop-color="#a78bfa"/><stop offset="1" stop-color="#5fd4c4"/></linearGradient></defs>
+    <ellipse rx="${580 * 1.45}" ry="${580 * .72}" fill="none" stroke="url(#fg)" stroke-width="2.5" stroke-linecap="round" pathLength="1" stroke-dasharray="1" stroke-dashoffset="${1 - fence}" opacity=".75"/></svg>`;
+  return `<div class="scene" style="opacity:${o}">${ellipse}${ring}
+    <div style="display:flex;flex-direction:column;align-items:center;gap:14px;transform:scale(${1 + lt * .015})">
+      <div class="h">${words("All your agents.", .35, lt)}</div>
+      <div class="h">${words("Finally in one pen.", .75, lt, .07, .55, "grad")}</div>
+    </div></div>`;
+}
+
+/* 7.1 – 9.7  limits */
+function s3(t) {
+  const o = vis(t, 7.1, 9.7), lt = t - 7.1;
+  if (o <= 0) return "";
+  const accts = [["Personal", "claude", "#7c9cff", 82], ["Work", "claude", "#f2a65a", 34], ["Studio", "openai", "#5fd4a0", 91], ["Side project", "gemini", "#4f8df9", 57]];
+  const R = 78, C = 2 * Math.PI * R, pick = expo(prog(lt, 1.45, 1.8)), tilt = 18 * (1 - ease(prog(lt, 0, 1.6)));
+  const rings = accts.map(([name, ag, col, used], i) => {
+    const p = expo(prog(lt, .2 + i * .07, .8 + i * .07)), f = inout(prog(lt, .4 + i * .06, 1.35 + i * .06));
+    const hl = i === 1 ? pick : 0;
+    return `<div class="card" style="width:300px;height:350px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
+      opacity:${p * (i === 1 ? 1 : 1 - pick * .55)};transform:translateY(${(1 - p) * 80}px) scale(${1 + hl * .07});border-color:${hl > .01 ? `rgba(242,166,90,${hl})` : "#ffffff17"};box-shadow:0 40px 100px #000b,0 0 ${80 * hl}px rgba(242,166,90,${.35 * hl})">
+      <div style="position:relative;width:190px;height:190px">
+        <svg width="190" height="190" viewBox="0 0 190 190" style="transform:rotate(-90deg)">
+          <circle cx="95" cy="95" r="${R}" fill="none" stroke="#1d1d24" stroke-width="13"/>
+          <circle cx="95" cy="95" r="${R}" fill="none" stroke="${col}" stroke-width="13" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - used / 100 * f)}"/>
+        </svg>
+        <div style="position:absolute;inset:0;display:grid;place-items:center;font-size:44px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.02em">${Math.round(used * f)}%</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;font-size:26px;font-weight:600">${logo(ag, 26)}${name}</div>
+      <div style="font-size:17px;color:#f2a65a;opacity:${hl};margin-top:-8px;height:20px">most room · starts here</div>
+    </div>`;
+  }).join("");
+  return `<div class="scene" style="opacity:${o}"><div style="display:flex;flex-direction:column;align-items:center;gap:64px">
+    <div class="h" style="font-size:92px">${words("Never hit a limit", 0, lt)} ${words("by surprise.", .25, lt, .07, .55, "grad")}</div>
+    <div style="perspective:1600px"><div style="display:flex;gap:40px;transform:rotateX(${tilt}deg)">${rings}</div></div>
+  </div></div>`;
+}
+
+/* 9.5 – 12.1  agents while you sleep */
+function s4(t) {
+  const o = vis(t, 9.5, 12.1), lt = t - 9.5;
+  if (o <= 0) return "";
+  const rows = [["Nightly fixer", "every night at 2", "3 files · +48 −12", "claude"], ["Code reviewer", "on new issue #142", "found 2 bugs", "claude"], ["CI fixer", "when CI fails", "build green again", "openai"]];
+  const rot = -12 * (1 - ease(prog(lt, 0, 2.2)));
+  const cards = rows.map(([n, when, res, ag], i) => {
+    const p = expo(prog(lt, .25 + i * .12, .85 + i * .12)), d = ease(prog(lt, 1.0 + i * .22, 1.3 + i * .22));
+    const col = d > .5 ? "#5fd4a0" : "#f2b56b";
+    return `<div class="card" style="width:1100px;height:104px;display:flex;align-items:center;gap:20px;padding:0 30px;font-size:28px;opacity:${p};transform:translateX(${(1 - p) * 160}px)">
+      <span style="width:13px;height:13px;border-radius:50%;background:${col};box-shadow:0 0 20px ${col}"></span>
+      ${logo(ag, 34)}<b style="font-weight:650">${n}</b><span style="color:#7d7d8a;font-size:22px">${when}</span>
+      <span style="margin-left:auto;color:#c0c0cc;font-size:22px">${d > .5 ? res : "working…"}</span>
+      ${d > 0 ? `<span style="display:flex;gap:10px;opacity:${d};transform:scale(${.8 + d * .2})"><span class="btn p">Merge</span><span class="btn">Discard</span></span>` : ""}</div>`;
+  }).join("");
+  return `<div class="scene" style="opacity:${o}"><div style="display:flex;flex-direction:column;align-items:center;gap:22px">
+    <div class="h" style="font-size:92px;margin-bottom:26px">${words("Agents that work", 0, lt)} ${words("while you sleep.", .25, lt, .07, .55, "grad")}</div>
+    <div style="perspective:1800px"><div style="display:flex;flex-direction:column;gap:18px;transform:rotateY(${rot}deg)">${cards}</div></div>
+    <div class="sub" style="margin-top:26px;opacity:${ease(prog(lt, 1.6, 2.0))}">Schedules · GitHub issues · failed CI · daily caps · undo any step</div>
+  </div></div>`;
+}
+
+/* 11.9 – 14.2  feature montage, one big word each */
+function s5(t) {
+  if (t < 11.9 || t > 14.3) return "";
+  const lt = t - 11.9;
+  const items = [["Compare.", "Four agents, one task. Keep the best diff.", "#f2a65a"], ["Design.", "Logos, icons and landing pages, side by side.", "#e07a9a"], ["Any model.", "OpenAI · Anthropic · Google · Groq · Ollama · yours.", "#a78bfa"], ["Brain.", "Everything your agents know, linked up.", "#5fd4c4"]];
+  const i = Math.min(3, Math.floor(lt / .55)), st = lt - i * .55, [w, d, c] = items[i];
+  const p = expo(prog(st, 0, .3)), q = ease(prog(st, .1, .4)), out = i === 3 ? 1 - inout(prog(lt, 1.95, 2.2)) : 1;
+  return `<div class="scene" style="opacity:${out}">
+    <div style="position:absolute;width:1100px;height:1100px;border-radius:50%;background:radial-gradient(closest-side,${c}33,transparent);transform:scale(${.8 + st * .4})"></div>
+    <div style="display:flex;flex-direction:column;align-items:center;gap:28px;transform:scale(${1.02 - st * .04})">
+      <div style="font-size:190px;font-weight:800;letter-spacing:-0.05em;line-height:1;color:${c}">${rise(w, p)}</div>
+      <div class="sub" style="font-size:34px;color:#c8c8d4;opacity:${q};transform:translateY(${(1 - q) * 12}px)">${d}</div>
+    </div></div>`;
+}
+
+/* 14.0 – 17.0  lockup */
+function s6(t) {
+  if (t < 14.1) return "";
+  const lt = t - 14.1, k = back(prog(lt, .05, .6)), c = ease(prog(lt, 1.0, 1.4)), fade = 1 - inout(prog(t, 16.6, 17.1));
+  return `<div class="scene" style="opacity:${fade}"><div style="display:flex;flex-direction:column;align-items:center;gap:26px;transform:scale(${1 + lt * .012})">
+    <img src="icon.png" style="width:150px;height:150px;opacity:${clamp(k)};transform:scale(${.6 + k * .4});filter:drop-shadow(0 24px 60px #000)">
+    <div class="h" style="font-size:118px">${words("Round them up.", .2, lt)}</div>
+    <div class="h" style="font-size:118px;margin-top:-6px">${words("Let them run.", .45, lt, .07, .55, "grad")}</div>
+    <div style="display:flex;gap:16px;margin-top:20px;opacity:${c};transform:translateY(${(1 - c) * 12}px)"><span class="chip">Free for Mac</span><span class="chip">Open source · MIT</span><span class="chip">corral.ishanmalu.dev</span></div>
+  </div></div>`;
+}
+
+const g = document.getElementById("grain").getContext("2d"), img = g.createImageData(960, 540);
+for (let i = 0; i < img.data.length; i += 4) { const v = ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 * 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
+g.putImageData(img, 0, 0);
+
+function render(real) {
+  const t = storyTime(real);
+  const fadeIn = ease(prog(real, 0, .3));
+  const parts = [s0, s1, s2, s3, s4, s5, s6].map((f) => f(t)).join("");
+  document.getElementById("s").innerHTML = `<div style="position:absolute;inset:0;opacity:${fadeIn}">${glows(t, 1)}${parts}</div>`;
+  const f = Math.floor(t * 24);
+  document.getElementById("grain").style.transform = `translate(${(f * 37) % 50 - 25}px,${(f * 53) % 50 - 25}px) scale(2.2)`;
+}
+const q = new URLSearchParams(location.search);
+if (q.has("t")) render(+q.get("t"));
+else { const t0 = performance.now(); (function loop() { render(((performance.now() - t0) / 1000) % DUR); requestAnimationFrame(loop); })(); }
+</script></body></html>

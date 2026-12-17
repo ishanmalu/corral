@@ -1,0 +1,241 @@
+//! Optional git worktree per chat, so agents in the same repo never edit over
+//! each other. Created from the repo's current HEAD on a new `corral/…` branch.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub struct Worktree {
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub branch: String,
+    /// The branch the worktree started from (what "merge" goes back into).
+    pub base: String,
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git didn't run: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("git failed").to_string())
+    }
+}
+
+fn slug(s: &str) -> String {
+    let s: String = s
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+pub fn create(dir: &Path, base: &Path, title: &str, id: &str) -> Result<Worktree, String> {
+    let root = PathBuf::from(
+        git(dir, &["rev-parse", "--show-toplevel"]).map_err(|_| "That folder isn't a git repo, so it can't get a worktree.".to_string())?,
+    );
+    git(&root, &["rev-parse", "--verify", "HEAD"]).map_err(|_| "The repo has no commits yet.".to_string())?;
+    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    crate::store::private(base);
+    let base_branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|_| "HEAD".into());
+    let short = &id[..6.min(id.len())];
+    let branch = format!("corral/{}-{short}", slug(title));
+    let path = base.join(format!("{}-{short}", slug(title)));
+    git(&root, &["worktree", "add", "-b", &branch, &path.to_string_lossy()])?;
+    Ok(Worktree { root, path, branch, base: base_branch })
+}
+
+// ---- review: what changed, commit, merge back, open a PR -------------------
+
+#[derive(serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    pub path: String,
+    /// git status code: M, A, D, R, ?? …
+    pub status: String,
+    pub added: u32,
+    pub deleted: u32,
+}
+
+#[derive(serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub files: Vec<FileChange>,
+    pub diff: String,
+    pub truncated: bool,
+    /// Uncommitted edits in the working tree.
+    pub dirty: bool,
+    /// Commits on this branch not yet in base.
+    pub ahead: u32,
+}
+
+const MAX_DIFF: usize = 400_000;
+
+/// Everything this chat changed: commits since `base` plus uncommitted edits,
+/// plus untracked files. Without a base, just uncommitted edits vs HEAD.
+pub fn changes(dir: &Path, base: Option<&str>) -> Result<Changes, String> {
+    if git(dir, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+        return Ok(Changes::default());
+    }
+    let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).ok();
+    let from = match base {
+        Some(b) => git(dir, &["merge-base", b, "HEAD"]).unwrap_or_else(|_| "HEAD".into()),
+        None => "HEAD".into(),
+    };
+    let mut files: Vec<FileChange> = Vec::new();
+    for line in git(dir, &["diff", "--numstat", &from])?.lines() {
+        let mut it = line.split('\t');
+        let (a, d, p) = (it.next().unwrap_or("0"), it.next().unwrap_or("0"), it.next().unwrap_or(""));
+        files.push(FileChange { path: p.into(), status: "M".into(), added: a.parse().unwrap_or(0), deleted: d.parse().unwrap_or(0) });
+    }
+    for line in git(dir, &["diff", "--name-status", &from])?.lines() {
+        let mut it = line.split('\t');
+        let st = it.next().unwrap_or("M").chars().next().unwrap_or('M').to_string();
+        if let Some(p) = it.next_back() {
+            if let Some(f) = files.iter_mut().find(|f| f.path == p || f.path.ends_with(&format!("=> {p}}}")) || f.path.ends_with(p)) {
+                f.status = st;
+            }
+        }
+    }
+    let status = git(dir, &["status", "--porcelain"])?;
+    for line in status.lines().filter(|l| l.starts_with("??")) {
+        let p = line[3..].trim().to_string();
+        files.push(FileChange { path: p, status: "??".into(), added: 0, deleted: 0 });
+    }
+    let mut diff = git(dir, &["diff", "--no-color", "--no-ext-diff", &from])?;
+    let truncated = diff.len() > MAX_DIFF;
+    if truncated {
+        let mut cut = MAX_DIFF;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        diff.truncate(cut);
+    }
+    let ahead = match base {
+        Some(b) => git(dir, &["rev-list", "--count", &format!("{b}..HEAD")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0),
+        None => 0,
+    };
+    Ok(Changes { is_repo: true, branch, base: base.map(String::from), files, diff, truncated, dirty: !status.is_empty(), ahead })
+}
+
+/// Stages everything and commits it.
+pub fn commit(dir: &Path, message: &str) -> Result<String, String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("Write a commit message.".into());
+    }
+    git(dir, &["add", "-A"])?;
+    git(dir, &["commit", "-q", "-m", message])?;
+    git(dir, &["rev-parse", "--short", "HEAD"])
+}
+
+/// Merges `branch` into `base` in the main checkout. Refuses if that checkout
+/// has uncommitted work or isn't on `base`; aborts cleanly on conflicts.
+pub fn merge(root: &Path, branch: &str, base: &str) -> Result<String, String> {
+    if !git(root, &["status", "--porcelain"])?.is_empty() {
+        return Err(format!("{} has uncommitted changes. Commit or stash them first.", root.display()));
+    }
+    let current = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if current != base {
+        return Err(format!("{} is on {current}, not {base}. Switch it to {base} first.", root.display()));
+    }
+    if let Err(e) = git(root, &["merge", "--no-ff", "-m", &format!("Merge {branch}"), branch]) {
+        let _ = git(root, &["merge", "--abort"]);
+        return Err(format!("Merge conflict, nothing changed: {e}"));
+    }
+    Ok(format!("Merged {branch} into {base}"))
+}
+
+/// Pushes the branch and opens a PR with GitHub's own `gh` CLI. Returns the URL.
+pub fn open_pr(dir: &Path, branch: &str, base: &str, gh: &Path) -> Result<String, String> {
+    git(dir, &["push", "-u", "origin", branch])?;
+    let out = Command::new(gh)
+        .current_dir(dir)
+        .args(["pr", "create", "--fill", "--head", branch, "--base", base])
+        .output()
+        .map_err(|e| format!("gh didn't run: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() {
+        Ok(text.lines().last().unwrap_or("PR opened").to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("gh pr create failed").to_string())
+    }
+}
+
+/// Removes the worktree only when it's clean; the branch stays.
+/// Puts a removed worktree back at `path`, on its kept `branch` (restoring a chat).
+pub fn reattach(root: &Path, path: &Path, branch: &str) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+    let _ = git(root, &["worktree", "prune"]);
+    let p = path.to_string_lossy();
+    git(root, &["worktree", "add", "--", &p, branch]).map(|_| ())
+}
+
+pub fn remove(root: &Path, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        let _ = git(root, &["worktree", "prune"]);
+        return Ok(());
+    }
+    let dirty = git(path, &["status", "--porcelain"])?;
+    if !dirty.is_empty() {
+        return Err("it has uncommitted changes".into());
+    }
+    git(root, &["worktree", "remove", &path.to_string_lossy()]).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_and_removes_a_worktree() {
+        let tmp = std::env::temp_dir().join(format!("corral-wt-{}", std::process::id()));
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, &["add", "."]).unwrap();
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]).unwrap();
+
+        let wt = create(&repo, &tmp.join("wts"), "My App", "abcdef123").unwrap();
+        assert!(wt.path.join("a.txt").exists());
+        assert_eq!(wt.branch, "corral/my-app-abcdef");
+
+        // Review flow: change, see it, commit, merge back.
+        std::fs::write(wt.path.join("a.txt"), "a\nb\n").unwrap();
+        std::fs::write(wt.path.join("new.txt"), "n").unwrap();
+        let ch = changes(&wt.path, Some(&wt.base)).unwrap();
+        assert!(ch.is_repo && ch.dirty);
+        assert!(ch.files.iter().any(|f| f.path == "a.txt" && f.added >= 1));
+        assert!(ch.files.iter().any(|f| f.path == "new.txt" && f.status == "??"));
+        assert!(ch.diff.contains("+b"));
+        assert!(commit(&wt.path, "  ").is_err());
+        git(&wt.path, &["config", "user.name", "t"]).unwrap();
+        git(&wt.path, &["config", "user.email", "t@t"]).unwrap();
+        git(&repo, &["config", "user.name", "t"]).unwrap();
+        git(&repo, &["config", "user.email", "t@t"]).unwrap();
+        commit(&wt.path, "work").unwrap();
+        let ch = changes(&wt.path, Some(&wt.base)).unwrap();
+        assert!(!ch.dirty && ch.ahead == 1 && ch.files.iter().any(|f| f.path == "new.txt"));
+        merge(&repo, &wt.branch, &wt.base).unwrap();
+        assert!(repo.join("new.txt").exists(), "merged into base");
+
+        std::fs::write(wt.path.join("b.txt"), "b").unwrap();
+        // (merge above already proved the clean path; now prove the dirty guard)
+        assert!(remove(&wt.root, &wt.path).is_err(), "dirty worktree must be kept");
+        std::fs::remove_file(wt.path.join("b.txt")).unwrap();
+        remove(&wt.root, &wt.path).unwrap();
+        assert!(!wt.path.exists());
+        assert!(git(&repo, &["rev-parse", "--verify", "corral/my-app-abcdef"]).is_ok(), "branch kept");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
