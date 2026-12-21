@@ -139,6 +139,18 @@ final class API {
     func prompt(_ chat: String, _ text: String, queue: Bool) async throws {
         try await post("/api/prompt", ["chat": chat, "text": text, "queue": queue] as [String: Any])
     }
+    struct Summary: Decodable {
+        struct Todo: Decodable, Hashable { let content: String; let status: String }
+        struct File: Decodable, Hashable { let path: String; let status: String; let added: Int; let deleted: Int }
+        struct Option: Decodable, Hashable { let label: String; let description: String? }
+        struct Question: Decodable { let question: String; let header: String?; let multiSelect: Bool?; let options: [Option] }
+        let doing: String?; let state: String; let todos: [Todo]; let files: [File]; let diff: String; let reply: String?; let question: Question?
+    }
+    func summary(_ chat: String) async throws -> Summary {
+        let ok = CharacterSet.alphanumerics.union(.init(charactersIn: "-_."))
+        return try await get("api/summary/\(chat.addingPercentEncoding(withAllowedCharacters: ok) ?? chat)")
+    }
+    func answer(_ chat: String, keys: [String]) async throws { try await post("/api/answer", ["chat": chat, "keys": keys] as [String: Any]) }
     func stop(_ chat: String) async throws { try await post("/api/stop", ["chat": chat]) }
     func startTask(_ id: String?) async throws { try await post("/api/tasks/start", id.map { ["id": $0] } ?? [String: String]()) }
     @discardableResult

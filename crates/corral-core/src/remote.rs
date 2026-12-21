@@ -613,13 +613,101 @@ fn tail(core: &Core, id: &str, n: usize) -> String {
         let hist = core.chat_history(id);
         if !hist.is_empty() {
             hist.iter().map(|m| format!("{}: {}", if m.role == "user" { "You" } else { "AI" }, m.content)).collect::<Vec<_>>().join("\n\n")
+        } else if let Some(t) = claude_transcript(core, id) {
+            t
         } else {
             let (buf, _) = core.buffer(id);
-            crate::strip_ansi(&String::from_utf8_lossy(&buf))
+            readable_screen(&String::from_utf8_lossy(&buf))
         }
     };
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// A terminal Claude chat's own transcript (Claude's .jsonl, named in its hook input), as messages.
+/// Far more readable on a phone than the screen, which Claude draws with cursor moves.
+fn claude_transcript(core: &Core, id: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(core.hooks.stop_for(id)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let path = Path::new(v.get("transcript_path")?.as_str()?);
+    // Only ever a Claude session log, never another file a hook input might name.
+    if path.extension()? != "jsonl" || !path.components().any(|c| c.as_os_str() == "projects") {
+        return None;
+    }
+    let body = std::fs::read_to_string(path).ok()?;
+    let out: Vec<String> = body
+        .lines()
+        .filter(|l| !l.contains("\"isMeta\":true"))
+        .filter_map(structured_line)
+        .filter(|l| !l.starts_with("You: <") && !l.starts_with("You: Caveat:"))
+        .filter_map(|l| phone_text(&l))
+        .collect();
+    (!out.is_empty()).then(|| out.join("\n\n"))
+}
+
+/// A message for the phone: tool calls ([Bash], [Read]…) and runs of blank lines dropped.
+fn phone_text(msg: &str) -> Option<String> {
+    let mut out: Vec<&str> = vec![];
+    for l in msg.lines() {
+        let t = l.trim();
+        let tool = t.starts_with('[') && t.ends_with(']') && t[1..t.len() - 1].chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        let tool = tool || t.strip_prefix("Claude: ").is_some_and(|r| r.starts_with('[') && r.ends_with(']') && !r.contains(' '));
+        if tool || (t.is_empty() && out.last().is_none_or(|x| x.trim().is_empty())) {
+            continue;
+        }
+        out.push(l.trim_end());
+    }
+    while out.last().is_some_and(|x| x.trim().is_empty()) {
+        out.pop();
+    }
+    let s = out.join("\n");
+    (!s.trim().is_empty() && s.trim() != "Claude:" && s.trim() != "You:").then_some(s)
+}
+
+/// Screen output as plain text: cursor moves become the spaces and line breaks they stand for,
+/// and box-drawing frames are dropped.
+fn readable_screen(s: &str) -> String {
+    let mut pre = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' && it.peek() == Some(&'[') {
+            it.next();
+            let mut arg = String::new();
+            let mut fin = ' ';
+            for d in it.by_ref() {
+                if ('@'..='~').contains(&d) {
+                    fin = d;
+                    break;
+                }
+                arg.push(d);
+            }
+            let n: usize = arg.split(';').next().and_then(|x| x.parse().ok()).unwrap_or(1);
+            match fin {
+                'C' => pre.extend(std::iter::repeat_n(' ', n.min(200))),
+                'B' | 'E' | 'H' | 'f' | 'd' => pre.push('\n'),
+                _ => {}
+            }
+        } else {
+            pre.push(c);
+        }
+    }
+    let clean = crate::strip_ansi(&pre);
+    let box_char = |c: char| ('\u{2500}'..='\u{259f}').contains(&c);
+    let mut out: Vec<String> = vec![];
+    for line in clean.lines() {
+        let l: String = line.chars().map(|c| if box_char(c) { ' ' } else { c }).collect();
+        let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        if l.is_empty() {
+            if out.last().is_some_and(|x| !x.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        if out.last() != Some(&l) {
+            out.push(l);
+        }
+    }
+    out.join("\n")
 }
 
 /// Readable text from one stream-json event (user and assistant text, tool calls).
@@ -659,6 +747,18 @@ mod tests {
         assert!(!ct_eq(&t, &new_token()));
         assert!(!ct_eq(&t, &t[..63]));
         assert!(!ct_eq("", ""), "empty never matches");
+    }
+
+    #[test]
+    fn phone_drops_tools() {
+        assert_eq!(phone_text("Claude: [Bash]"), None);
+        assert_eq!(phone_text("Claude: Done.\n[Read]\n\n\n\nAll good."), Some("Claude: Done.\n\nAll good.".into()));
+    }
+
+    #[test]
+    fn screen_text() {
+        let raw = "\u{1b}[1mHello\u{1b}[1Cthere\u{1b}[2;1H\u{2500}\u{2500}\u{2500}\u{1b}[3;1H\u{2502} Dragging\u{1b}[3Cpanes \u{2502}";
+        assert_eq!(readable_screen(raw), "Hello there\n\nDragging panes");
     }
 
     #[test]

@@ -268,7 +268,9 @@ export function Brain(props: {
       x.globalCompositeOperation = "source-over";
       T.bg(x, w, h);
       if (optsRef.current.stars && styleRef.current !== "paper" && styleRef.current !== "atlas") {
-        const tw = RM || !optsRef.current.motion ? 0 : now / 1800;
+        // Stars only twinkle while something is actually happening; a quiet brain holds still.
+        const busy = [...liveRef.current.values()].some((st) => st === "working" || st === "waiting") || nodesRef.current.some((n) => n.active);
+        const tw = RM || !optsRef.current.motion || !busy ? 0 : now / 1800;
         x.fillStyle = "#ffffff";
         for (const st of STARS) {
           x.globalAlpha = 0.12 + 0.22 * (0.5 + 0.5 * Math.sin(tw + st.p));

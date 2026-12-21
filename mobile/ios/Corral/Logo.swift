@@ -91,6 +91,5 @@ struct AgentBadge: View {
         PixelLogo(key: k, size: size * 0.56, tint: c)
             .frame(width: size, height: size)
             .background(c.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).stroke(c.opacity(0.35), lineWidth: 1))
     }
 }

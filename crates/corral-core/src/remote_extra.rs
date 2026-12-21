@@ -70,6 +70,31 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
                 json(200, &serde_json::json!({ "changed": true, "rev": r, "text": text }))
             }
         }
+        (Get, p) if p.starts_with("/api/summary/") => {
+            let id = &p["/api/summary/".len()..];
+            if safe_id(id).is_err() {
+                return Some(err(400, "Invalid id."));
+            }
+            json(200, &summary(core, id))
+        }
+        (Post, "/api/answer") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            let id = b.get("chat").and_then(|v| v.as_str()).unwrap_or("");
+            if safe_id(id).is_err() || core.chat_profile(id).is_none_or(|p| p.agent != "claude") {
+                return Some(err(403, "Answers go to Claude chats only."));
+            }
+            let keys: Vec<&str> = b.get("keys").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|k| k.as_str()).collect()).unwrap_or_default();
+            match answer_bytes(&keys) {
+                Some(bytes) => match core.write(id, &bytes) {
+                    Ok(()) => json(200, &serde_json::json!({ "ok": true })),
+                    Err(e) => err(400, &e),
+                },
+                None => err(400, "Only picker keys are allowed."),
+            }
+        }
         (Get, "/api/limits") => json(200, &core.limits_view()),
         (Get, "/api/tasks") => json(200, &core.tasks_view()),
         (Post, "/api/tasks/start") => {
@@ -170,8 +195,86 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
     })
 }
 
+/// Picker keys a phone may send to answer a question: digits, arrows, space, tab and enter. Nothing else.
+fn answer_bytes(keys: &[&str]) -> Option<Vec<u8>> {
+    if keys.is_empty() || keys.len() > 40 {
+        return None;
+    }
+    let mut out = vec![];
+    for k in keys {
+        match *k {
+            "enter" => out.push(b'\r'),
+            "space" => out.push(b' '),
+            "tab" => out.push(b'\t'),
+            "down" => out.extend_from_slice(b"\x1b[B"),
+            "up" => out.extend_from_slice(b"\x1b[A"),
+            "right" => out.extend_from_slice(b"\x1b[C"),
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => out.push(d.as_bytes()[0]),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// What a chat is doing, in short: its activity, plan, changed files, last reply and any open question.
+fn summary(core: &Core, id: &str) -> serde_json::Value {
+    let act = core.brain_activity().into_iter().find(|a| a.chat_id == id);
+    let ch = core.chat_changes(id).ok();
+    let files: Vec<serde_json::Value> = ch.as_ref().map(|c| c.files.iter().take(40).map(|f| serde_json::json!({ "path": f.path, "status": f.status.trim(), "added": f.added, "deleted": f.deleted })).collect()).unwrap_or_default();
+    let diff: String = ch.as_ref().map(|c| c.diff.chars().take(12_000).collect()).unwrap_or_default();
+    let reply = core.last_reply(id).map(|r| { let r = r.trim(); if r.chars().count() > 900 { format!("{}…", r.chars().take(900).collect::<String>()) } else { r.to_string() } });
+    serde_json::json!({
+        "doing": act.as_ref().map(|a| a.action.clone()).filter(|s| !s.is_empty()),
+        "state": act.as_ref().map(|a| a.state.clone()).unwrap_or_else(|| "idle".into()),
+        "todos": core.chat_todos(id),
+        "files": files,
+        "diff": diff,
+        "reply": reply,
+        "question": open_question(core, id),
+    })
+}
+
+/// Claude's AskUserQuestion that hasn't been answered yet, from the chat's transcript.
+fn open_question(core: &Core, id: &str) -> Option<serde_json::Value> {
+    let raw = std::fs::read_to_string(core.hooks.stop_for(id)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let path = std::path::Path::new(v.get("transcript_path")?.as_str()?);
+    if path.extension()? != "jsonl" || !path.components().any(|c| c.as_os_str() == "projects") {
+        return None;
+    }
+    let body = std::fs::read_to_string(path).ok()?;
+    let mut ask: Option<(String, serde_json::Value)> = None;
+    for line in body.lines() {
+        if !line.contains("AskUserQuestion") && !line.contains("tool_result") {
+            continue;
+        }
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        for part in e.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
+            match part.get("type").and_then(|t| t.as_str()) {
+                Some("tool_use") if part.get("name").and_then(|n| n.as_str()) == Some("AskUserQuestion") => {
+                    ask = Some((part.get("id")?.as_str()?.to_string(), part.get("input")?.clone()));
+                }
+                Some("tool_result") if ask.as_ref().is_some_and(|(i, _)| part.get("tool_use_id").and_then(|x| x.as_str()) == Some(i)) => ask = None,
+                _ => {}
+            }
+        }
+    }
+    let (_, input) = ask?;
+    input.get("questions").and_then(|q| q.as_array()).and_then(|q| q.first()).cloned()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn answer_keys_only() {
+        use super::answer_bytes;
+        assert_eq!(answer_bytes(&["2", "enter"]), Some(b"2\r".to_vec()));
+        assert_eq!(answer_bytes(&["down", "space"]), Some(b"\x1b[B ".to_vec()));
+        assert_eq!(answer_bytes(&["rm -rf"]), None);
+        assert_eq!(answer_bytes(&["12"]), None);
+        assert_eq!(answer_bytes(&[]), None);
+    }
+
     use super::super::*;
 
     fn status(r: Result<ureq::Response, ureq::Error>) -> u16 {

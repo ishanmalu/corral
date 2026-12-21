@@ -6,6 +6,7 @@ struct CorralApp: App {
     @StateObject private var store = Store()
     @Environment(\.scenePhase) private var phase
     @State private var intro = true
+    @AppStorage("look") private var look = Look.corral.rawValue
     init() { NotificationActions.shared.register() }
 
     var body: some Scene {
@@ -15,7 +16,10 @@ struct CorralApp: App {
             }
             .environmentObject(store)
             .tint(.accentC)
-            .preferredColorScheme(.dark)
+            .preferredColorScheme((Look(rawValue: look) ?? .corral).scheme)
+            .fontDesign((Look(rawValue: look) ?? .corral).design)
+            // Rebuild every view so the palette, which reads the saved look, switches at once.
+            .id(look)
             .overlay(alignment: .top) { ToastView() .environmentObject(store) }
             .overlay { if intro { IntroView { intro = false }.transition(.opacity) } }
         }
@@ -80,7 +84,7 @@ struct Meter: View {
             GeometryReader { g in
                 let u = min(max((win?.used ?? 0) / 100, 0), 1)
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.08))
+                    Capsule().fill(Color.line)
                     Capsule().fill(u > 0.85 ? Color.red : u > 0.6 ? Color.waiting : Color.accentC).frame(width: g.size.width * u)
                 }
             }.frame(height: 6)
@@ -208,10 +212,29 @@ struct MainView: View {
 /// A soft tinted backdrop so the glass has something to refract.
 struct BackdropView: View {
     var body: some View {
+        let look = Look.current
         ZStack {
             Color.bg
-            RadialGradient(colors: [Color.accentC.opacity(0.16), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
-            RadialGradient(colors: [Color.working.opacity(0.07), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 380)
+            switch look {
+            case .glass, .glassLight:
+                // Soft colour blobs for the glass to bend, like the Mac's Liquid Glass wallpaper.
+                RadialGradient(colors: [Color(hex: "#7aa7ff").opacity(look.light ? 0.45 : 0.30), .clear], center: .topLeading, startRadius: 0, endRadius: 460)
+                RadialGradient(colors: [Color(hex: "#ff8fc8").opacity(look.light ? 0.35 : 0.22), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 420)
+                RadialGradient(colors: [Color(hex: "#7fe3d0").opacity(look.light ? 0.30 : 0.15), .clear], center: .center, startRadius: 0, endRadius: 300)
+            case .nokia:
+                // LCD pixel grid.
+                Canvas { ctx, size in
+                    var p = Path()
+                    stride(from: 0.0, to: size.width, by: 3).forEach { p.addRect(CGRect(x: $0, y: 0, width: 0.5, height: size.height)) }
+                    stride(from: 0.0, to: size.height, by: 3).forEach { p.addRect(CGRect(x: 0, y: $0, width: size.width, height: 0.5)) }
+                    ctx.fill(p, with: .color(Color(hex: "#1b2410").opacity(0.06)))
+                }
+            case .vintage, .win95:
+                EmptyView()
+            default:
+                RadialGradient(colors: [Color.accentC.opacity(0.16), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
+                RadialGradient(colors: [Color.working.opacity(0.07), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 380)
+            }
         }.ignoresSafeArea()
     }
 }
@@ -389,7 +412,7 @@ struct Ring: View {
         let v = min(max(value, 0), 1)
         let c = v > 0.85 ? Color.red : v > 0.6 ? Color.waiting : color
         ZStack {
-            Circle().stroke(Color.white.opacity(0.1), lineWidth: line)
+            Circle().stroke(Color.line, lineWidth: line)
             Circle().trim(from: 0, to: v).stroke(c, style: StrokeStyle(lineWidth: line, lineCap: .round)).rotationEffect(.degrees(-90))
         }
         .frame(width: size, height: size)
@@ -419,7 +442,7 @@ struct ApprovalCard: View {
                 .font(.caption.monospaced()).lineLimit(expanded ? nil : 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.inset, in: RoundedRectangle(cornerRadius: 12))
                 .onTapGesture { withAnimation(.snappy) { expanded.toggle() } }
             HStack(spacing: 8) {
                 NavigationLink(value: store.chats.first { $0.id == a.chatId } ?? ChatRow(id: a.chatId, title: a.title, account: a.account, color: a.color, agent: "", folder: a.folder, state: "waiting", running: true, queue: nil, pausedUntil: nil, lastActive: nil)) {
@@ -451,7 +474,7 @@ struct ChatRowView: View {
     var body: some View {
         HStack(spacing: 12) {
             AgentBadge(agent: c.agent, provider: c.provider, size: 32, color: c.color)
-                .overlay(alignment: .bottomTrailing) { StateDot(state: c.state).padding(2).background(Color.bg, in: Circle()).offset(x: 4, y: 4) }
+                .overlay(alignment: .bottomTrailing) { if c.state != "idle" { StateDot(state: c.state).padding(2).background(.ultraThinMaterial, in: Circle()).offset(x: 4, y: 4) } }
             VStack(alignment: .leading, spacing: 2) {
                 Text(c.title).font(.subheadline.weight(.medium)).lineLimit(1)
                 HStack(spacing: 5) {
@@ -549,6 +572,7 @@ struct ChatDetail: View {
     @State private var sending = false
     @State private var sent = 0
     @FocusState private var focused: Bool
+    @State private var showSummary = false
     var chat: ChatRow? { store.chats.first { $0.id == chatId } }
 
     var body: some View {
@@ -563,12 +587,7 @@ struct ChatDetail: View {
                             if loaded { Text("Send a message and Corral starts this chat on your Mac.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }
                         }.frame(maxWidth: .infinity).padding(.top, 120).padding(.horizontal, 30)
                     } else {
-                        Text(text)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                            .padding(12)
-                            .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 18))
+                        Transcript(text: text)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -592,6 +611,9 @@ struct ChatDetail: View {
                     HStack(spacing: 5) { StateDot(state: chat?.state ?? "idle"); Text(label).font(.caption2).foregroundStyle(.secondary) }
                 }
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSummary = true } label: { Image(systemName: "list.bullet.rectangle.portrait") }.accessibilityLabel("Summary")
+            }
             if chat?.state == "working" {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .destructive) { Task { await store.act("Stopped") { try await API.shared.stop(chatId) } } } label: { Image(systemName: "stop.fill") }
@@ -600,6 +622,7 @@ struct ChatDetail: View {
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
+        .sheet(isPresented: $showSummary) { SummarySheet(chatId: chatId, title: chat?.title ?? "Chat").presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
         .task(id: chatId) {
             while !Task.isCancelled {
                 if let r = try? await API.shared.live(chatId, rev: rev) { if r.changed { text = r.text ?? ""; rev = r.rev }; withAnimation { loaded = true } }
@@ -705,7 +728,7 @@ struct TasksView: View {
                                         .buttonStyle(.glass).controlSize(.small).accessibilityLabel("Run \(ag.name)")
                                 }
                             }
-                            .listRowBackground(Color.white.opacity(0.05))
+                            .listRowBackground(Color.card.opacity(0.6))
                         }
                     }
                 }
@@ -718,7 +741,7 @@ struct TasksView: View {
                                 Spacer()
                                 Text(r.running ? "working…" : r.outcome ?? r.changes ?? "no changes").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            .listRowBackground(Color.white.opacity(0.05))
+                            .listRowBackground(Color.card.opacity(0.6))
                         }
                     }
                 }
@@ -767,7 +790,7 @@ struct TaskLine: View {
                     .buttonStyle(.glass).controlSize(.small).accessibilityLabel("Start")
             }
         }
-        .listRowBackground(Color.white.opacity(0.05))
+        .listRowBackground(Color.card.opacity(0.6))
         .swipeActions(edge: .trailing) {
             if t.status == "running" {
                 Button("Done") { Task { await store.act("Marked done") { try await API.shared.doneTask(t.id, merge: false) } } }.tint(.accentC)
@@ -863,6 +886,8 @@ struct AccountView: View {
                         }
                         .padding(12).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
                     }
+                    SectionHeader(title: "Look")
+                    LookPicker()
                     SectionHeader(title: "Connection")
                     VStack(spacing: 0) {
                         row("Mac", API.shared.base?.host() ?? "—", icon: "laptopcomputer")
@@ -963,6 +988,220 @@ struct ActivityStrip: View {
         }
         .padding(.horizontal, plain ? 0 : 12).padding(.vertical, plain ? 0 : 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(plain ? Color.clear : Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 14))
+        .background(plain ? Color.clear : Color.inset, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+
+/// Pick a style; the same seven as Customize on the Mac.
+struct LookPicker: View {
+    @AppStorage("look") private var look = Look.corral.rawValue
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(Look.allCases) { l in
+                    Button {
+                        withAnimation(.smooth) { look = l.rawValue }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ZStack(alignment: .topLeading) {
+                                RoundedRectangle(cornerRadius: min(l.radius, 10)).fill(Color(hex: l.bg))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    RoundedRectangle(cornerRadius: 3).fill(Color(hex: l.card)).frame(width: 46, height: 10)
+                                    RoundedRectangle(cornerRadius: 3).fill(Color(hex: l.accent)).frame(width: 30, height: 10)
+                                    RoundedRectangle(cornerRadius: 3).fill(Color(hex: l.card)).frame(width: 52, height: 10)
+                                }.padding(8)
+                            }
+                            .frame(width: 84, height: 58)
+                            .overlay(RoundedRectangle(cornerRadius: min(l.radius, 10)).stroke(look == l.rawValue ? Color.accentC : Color.line, lineWidth: look == l.rawValue ? 2 : 1))
+                            Text(l.name).font(.caption.weight(.medium)).fontDesign(l.design).foregroundStyle(look == l.rawValue ? .primary : .secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(l.name)
+                    .accessibilityAddTraits(look == l.rawValue ? .isSelected : [])
+                }
+            }.padding(12)
+        }
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+    }
+}
+
+
+/// A chat's output as messages: "You:" lines as your bubbles, the agent's replies as plain readable text.
+struct Transcript: View {
+    let text: String
+    struct Msg: Identifiable { let id: Int; let mine: Bool; let body: String }
+    var msgs: [Msg] {
+        var out: [Msg] = []
+        for (i, block) in text.components(separatedBy: "\n\n").enumerated() {
+            let b = block.components(separatedBy: "\n")
+                .filter { l in let t = l.trimmingCharacters(in: .whitespaces); return !(t.hasPrefix("[") && t.hasSuffix("]") && !t.contains(" ")) && !t.allSatisfy({ "─━│┃┌┐└┘├┤┬┴┼╭╮╯╰ ".contains($0) }) || t.isEmpty }
+                .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if b.isEmpty || b == "Claude:" || b == "AI:" { continue }
+            if b.hasPrefix("You: ") { out.append(.init(id: i, mine: true, body: String(b.dropFirst(5)))); continue }
+            var body = b
+            for p in ["Claude: ", "AI: "] where body.hasPrefix(p) { body = String(body.dropFirst(p.count)) }
+            // Join with the previous reply so one answer reads as one block.
+            if let last = out.last, !last.mine { out[out.count - 1] = .init(id: last.id, mine: false, body: last.body + "\n\n" + body) }
+            else { out.append(.init(id: i, mine: false, body: body)) }
+        }
+        return out
+    }
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(msgs) { m in
+                if m.mine {
+                    Text(m.body).font(.body)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(Color.accentC.opacity(0.22), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 48)
+                        .textSelection(.enabled)
+                } else {
+                    Text(LocalizedStringKey(m.body.replacingOccurrences(of: "[", with: "[\u{200B}")))
+                        .font(.callout).lineSpacing(4)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+
+/// A short read of one chat: what it's doing, its plan, what changed, its last reply, and any question to answer.
+struct SummarySheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    let chatId: String; let title: String
+    @State private var s: API.Summary?
+    @State private var picked: Set<Int> = []
+    @State private var openFile: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let s {
+                        if let q = s.question { question(q) }
+                        if let a = store.approval(for: chatId) { ApprovalCard(a: a) }
+                        section("Now") {
+                            Text(s.doing ?? (s.state == "idle" ? "Idle, waiting for your next message." : "Working…")).font(.body)
+                        }
+                        if !s.todos.isEmpty {
+                            let done = s.todos.filter { $0.status == "completed" }.count
+                            section("Plan · \(done) of \(s.todos.count)") {
+                                ForEach(s.todos, id: \.self) { t in
+                                    Label(t.content, systemImage: t.status == "completed" ? "checkmark.circle.fill" : t.status == "in_progress" ? "circle.dotted" : "circle")
+                                        .font(.callout).foregroundStyle(t.status == "completed" ? .secondary : .primary)
+                                        .symbolRenderingMode(.hierarchical)
+                                }
+                            }
+                        }
+                        if !s.files.isEmpty {
+                            section("Changed · \(s.files.count) file\(s.files.count == 1 ? "" : "s") · +\(s.files.map(\.added).reduce(0, +)) −\(s.files.map(\.deleted).reduce(0, +))") {
+                                ForEach(s.files, id: \.self) { f in
+                                    Button { withAnimation(.snappy) { openFile = openFile == f.path ? nil : f.path } } label: {
+                                        HStack {
+                                            Text((f.path as NSString).lastPathComponent).font(.callout.weight(.medium)).lineLimit(1)
+                                            Text((f.path as NSString).deletingLastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            Spacer()
+                                            Text("+\(f.added)").foregroundStyle(Color.working).font(.caption.monospacedDigit())
+                                            Text("−\(f.deleted)").foregroundStyle(.red).font(.caption.monospacedDigit())
+                                        }
+                                    }.buttonStyle(.plain)
+                                    if openFile == f.path { diff(for: f.path, in: s.diff) }
+                                }
+                            }
+                        }
+                        if let r = s.reply, !r.isEmpty {
+                            section("Last reply") { Text(LocalizedStringKey(r)).font(.callout).lineSpacing(3).textSelection(.enabled) }
+                        }
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .refreshable { await load() }
+        }
+        .task {
+            while !Task.isCancelled { await load(); try? await Task.sleep(for: .seconds(4)) }
+        }
+    }
+
+    func load() async { if let x = try? await API.shared.summary(chatId) { withAnimation(.snappy) { s = x } } }
+
+    @ViewBuilder func section<C: View>(_ title: String, @ViewBuilder _ c: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) { c() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
+        }
+    }
+
+    /// The diff lines of one file, coloured, capped so a big file doesn't flood the sheet.
+    func diff(for path: String, in all: String) -> some View {
+        let parts = all.components(separatedBy: "diff --git ")
+        let mine = parts.first { $0.contains(" b/\(path)") } ?? ""
+        let lines = mine.components(separatedBy: "\n").filter { ($0.hasPrefix("+") || $0.hasPrefix("-")) && !$0.hasPrefix("+++") && !$0.hasPrefix("---") }.prefix(60)
+        return VStack(alignment: .leading, spacing: 1) {
+            if lines.isEmpty { Text("No preview for this file.").font(.caption).foregroundStyle(.secondary) }
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                Text(l).font(.system(size: 11, design: .monospaced)).lineLimit(2)
+                    .foregroundStyle(l.hasPrefix("+") ? Color.working : Color.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(8).background(Color.inset, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Claude asked something: tap one answer, or several when it allows more than one.
+    func question(_ q: API.Summary.Question) -> some View {
+        let multi = q.multiSelect == true
+        return section(q.header ?? "Claude is asking") {
+            Text(q.question).font(.body.weight(.semibold))
+            if multi { Text("Pick any that apply").font(.caption).foregroundStyle(.secondary) }
+            ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
+                Button {
+                    if multi { if picked.contains(i) { picked.remove(i) } else { picked.insert(i) } }
+                    else { send(["\(i + 1)"]) }
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: multi ? (picked.contains(i) ? "checkmark.square.fill" : "square") : "\(i + 1).circle.fill")
+                            .foregroundStyle(Color.accentC).font(.title3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(o.label).font(.callout.weight(.medium))
+                            if let d = o.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(picked.contains(i) ? Color.accentC.opacity(0.15) : Color.inset, in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(.plain).disabled(busy)
+            }
+            if multi {
+                Button { send(picked.sorted().map { "\($0 + 1)" } + ["right", "enter"]) } label: {
+                    Text(picked.isEmpty ? "Pick at least one" : "Send \(picked.count) answer\(picked.count == 1 ? "" : "s")").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent).disabled(picked.isEmpty || busy)
+            }
+        }
+    }
+
+    func send(_ keys: [String]) {
+        busy = true
+        Task {
+            if await store.act("Answered", { try await API.shared.answer(chatId, keys: keys) }) { picked = [] }
+            try? await Task.sleep(for: .seconds(1)); await load(); busy = false
+        }
     }
 }
