@@ -82,7 +82,11 @@ export function DesignStudio(props: { folders: string[]; say: (m: string) => voi
       </header>
       <div className="ag-body">
         {ready.length === 0 ? (
-          <p className="dim">Add a model key first: Settings → Models (OpenRouter gives you every model with one key).</p>
+          <div className="empty-card">
+            <b>Add a model to start designing</b>
+            <p className="dim">Design studio asks several image and design models for the same brief, side by side. One OpenRouter key gives you all of them.</p>
+            <button className="btn primary" onClick={() => window.dispatchEvent(new CustomEvent("corral-settings", { detail: "Models" }))}>Open Settings › Models</button>
+          </div>
         ) : (
           <div className="ds-form">
             <textarea rows={2} autoFocus value={brief} onChange={(e) => setBrief(e.target.value)}

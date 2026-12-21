@@ -159,9 +159,12 @@ export default function App() {
   useEffect(() => {
     const h = () => setCustomize(true);
     const s = () => { setCustomize(false); setSnake(true); };
+    // Any page can send you to one Settings section, closing the full-window pages on top.
+    const st = (e: Event) => { setDesignOpen(false); setAgentsOpen(false); setBoardOpen(false); setSettingsAt((e as CustomEvent<string>).detail); setSettings(true); };
     window.addEventListener("corral-customize", h);
     window.addEventListener("corral-snake", s);
-    return () => { window.removeEventListener("corral-customize", h); window.removeEventListener("corral-snake", s); };
+    window.addEventListener("corral-settings", st);
+    return () => { window.removeEventListener("corral-customize", h); window.removeEventListener("corral-snake", s); window.removeEventListener("corral-settings", st); };
   }, []);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;

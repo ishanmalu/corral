@@ -8,7 +8,7 @@ import { api, shortPath, type Agent, type ModelInfo, type Profile, type Snapshot
 import { ago, until, type Usage } from "./usage";
 import { sortProfiles } from "./App";
 import { logoFor, PixelLogo } from "./Logo";
-import { DEFAULT_PREFS, useLivePrefs, type Prefs } from "./prefs";
+import { DEFAULT_PREFS, SKINS, useLivePrefs, type Prefs } from "./prefs";
 import { Backdrop, BACKDROPS } from "./Backdrop";
 import type { Chat, McpServer } from "./api";
 import { MenuBarSettings } from "./MenuBarSettings";
@@ -807,7 +807,9 @@ function Appearance() {
       </div>
 
       <div className="form">
-        <div className="lbl"><span>Theme</span>{seg("theme", [["dark", "Dark"], ["oled", "Pure black"], ["dim", "Dim"], ["graphite", "Graphite"], ["midnight", "Midnight"]])}</div>
+        <div className="lbl"><span>Theme</span>{p.skin !== "none"
+          ? <span className="dim">{SKINS.find((k) => k.id === p.skin)?.label} style is on · <button className="st-link" onClick={() => window.dispatchEvent(new Event("corral-customize"))}>change in Customize</button></span>
+          : seg("theme", [["dark", "Dark"], ["oled", "Pure black"], ["dim", "Dim"], ["graphite", "Graphite"], ["midnight", "Midnight"]])}</div>
         <div className="lbl">
           <span>Accent</span>
           <div className="swatches">

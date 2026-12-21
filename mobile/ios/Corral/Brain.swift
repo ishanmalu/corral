@@ -92,12 +92,12 @@ struct BrainView: View {
                             let pp = spots.project[i]
                             var path = Path(); path.move(to: center); path.addLine(to: pp)
                             let live = p.chats.contains { $0.state != "idle" }
-                            ctx.stroke(path, with: .color(.white.opacity(live ? 0.22 : 0.08)), lineWidth: live ? 1.5 : 1)
+                            ctx.stroke(path, with: .color(Color.primary.opacity(live ? 0.22 : 0.08)), lineWidth: live ? 1.5 : 1)
                             for (j, c) in p.chats.enumerated() {
                                 let cp = spots.chats[i][j]
                                 var l = Path(); l.move(to: pp); l.addLine(to: cp)
                                 let col = Color(hex: c.color)
-                                ctx.stroke(l, with: .color(c.state == "idle" ? .white.opacity(0.07) : col.opacity(0.55)), lineWidth: 1)
+                                ctx.stroke(l, with: .color(c.state == "idle" ? Color.primary.opacity(0.07) : col.opacity(0.55)), lineWidth: 1)
                                 if c.state != "idle" {
                                     // A spark running from the chat to its project, then on to the Mac.
                                     let k = (time * 0.6 + Double(j) * 0.3).truncatingRemainder(dividingBy: 1)

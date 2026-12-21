@@ -132,12 +132,57 @@ extension Color {
         let v = UInt64(s, radix: 16) ?? 0x7c9cff
         self.init(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255)
     }
-    static let accentC = Color(hex: "#7c9cff")
-    static let bg = Color(hex: "#0b0b0c")
-    static let card = Color(hex: "#151518")
-    static let line = Color.white.opacity(0.08)
-    static let working = Color(hex: "#5ee08f")
-    static let waiting = Color(hex: "#ffb340")
+    static var accentC: Color { Color(hex: Look.current.accent) }
+    static var bg: Color { Color(hex: Look.current.bg) }
+    static var card: Color { Color(hex: Look.current.card) }
+    static var line: Color { Look.current.light ? Color.black.opacity(0.12) : Color.white.opacity(0.08) }
+    /// Recessed boxes (commands, code): dark on dark looks, a soft tint on light ones.
+    static var inset: Color { Look.current.light ? Color.black.opacity(0.06) : Color.black.opacity(0.35) }
+    static var working: Color { Color(hex: Look.current.light ? "#1f7a45" : "#5ee08f") }
+    static var waiting: Color { Color(hex: Look.current.light ? "#8f5a00" : "#ffb340") }
+}
+
+/// The same styles as Customize on the Mac.
+enum Look: String, CaseIterable, Identifiable {
+    case corral, glass, glassLight, vintage, windows, win95, nokia
+    var id: String { rawValue }
+    static var current: Look { Look(rawValue: UserDefaults.standard.string(forKey: "look") ?? "") ?? .corral }
+
+    var name: String {
+        switch self {
+        case .corral: "Corral"; case .glass: "Liquid Glass"; case .glassLight: "Glass White"
+        case .vintage: "Vintage"; case .windows: "Windows 11"; case .win95: "Windows 95"; case .nokia: "Nokia"
+        }
+    }
+    var light: Bool { [.glassLight, .vintage, .win95, .nokia].contains(self) }
+    var scheme: ColorScheme { light ? .light : .dark }
+    var bg: String {
+        switch self {
+        case .corral: "#0b0b0c"; case .glass: "#0d0f16"; case .glassLight: "#f2f3f8"; case .vintage: "#f1e8d4"
+        case .windows: "#202020"; case .win95: "#008080"; case .nokia: "#c3d4a0"
+        }
+    }
+    var card: String {
+        switch self {
+        case .corral: "#151518"; case .glass: "#171a24"; case .glassLight: "#ffffff"; case .vintage: "#e8dcc2"
+        case .windows: "#2b2b2b"; case .win95: "#c0c0c0"; case .nokia: "#b7c995"
+        }
+    }
+    var accent: String {
+        switch self {
+        case .corral: "#7c9cff"; case .glass, .glassLight: "#0a84ff"; case .vintage: "#a0522d"
+        case .windows: "#4cc2ff"; case .win95: "#000080"; case .nokia: "#1b2410"
+        }
+    }
+    var design: Font.Design {
+        switch self {
+        case .corral, .glass, .glassLight, .windows: .default
+        case .vintage: .serif
+        case .win95, .nokia: .monospaced
+        }
+    }
+    /// Sharp-cornered looks drop the soft radius.
+    var radius: CGFloat { [.win95, .nokia].contains(self) ? 2 : (self == .vintage ? 8 : 22) }
 }
 
 func relative(_ unixMsOrS: Double?) -> String {
