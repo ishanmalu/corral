@@ -314,6 +314,69 @@ html, body { overflow-x: clip; }
   .nav { position: static; }
   section { scroll-margin-top: 0; padding-block: max(48px, calc(env(viewport-segment-top 0 1, 0px) - env(viewport-segment-bottom 0 0, 0px) + 32px)); }
 }
+
+/* Make it yours: one preview that switches between the Customize styles. */
+.looks { display: grid; gap: 22px; margin-top: 40px; }
+.lk-pick { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.lk-pick button { font: inherit; font-size: 14px; color: var(--mute); background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 8px 16px; cursor: pointer; transition: color .2s, background .2s, border-color .2s; }
+.lk-pick button:hover { color: var(--ink); }
+.lk-pick button[aria-pressed="true"] { color: var(--a-ink); background: var(--a); border-color: transparent; }
+.lk { --bg: #0b0b0c; --sd: #111114; --cd: #16161a; --ln: #ffffff14; --t1: #e7e7ea; --t2: #8a8a92; --ac: #7c9cff; --rd: 10px; --ft: -apple-system, system-ui, sans-serif;
+  max-width: 860px; margin: 0 auto; width: 100%; aspect-ratio: 16 / 7.6; display: grid; grid-template-columns: 30% 1fr; text-align: left; font: 13px/1.45 var(--ft); color: var(--t1); background: var(--bg); border: 1px solid var(--ln); border-radius: 18px; overflow: hidden; box-shadow: 0 40px 100px -30px #000; transition: background .45s var(--ease), color .45s var(--ease); }
+.lk * { transition: background .45s var(--ease), color .45s var(--ease), border-color .45s var(--ease), border-radius .45s var(--ease); }
+.lk-side { background: var(--sd); border-right: 1px solid var(--ln); padding: 30px 10px 12px; display: grid; align-content: start; gap: 3px; }
+.lk-side small { color: var(--t2); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; padding: 8px 10px 4px; }
+.lk-side span { border: 0; padding: 6px 10px; border-radius: var(--rd); color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lk-side span.on { background: color-mix(in srgb, var(--ac) 18%, transparent); color: var(--t1); }
+.lk-main { display: grid; grid-template-rows: auto 1fr; min-width: 0; }
+.lk-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--ln); color: var(--t2); font-size: 12px; }
+.lk-bar b { color: var(--t1); font-weight: 600; margin-right: auto; }
+.lk-bar i { font-style: normal; border: 1px solid var(--ln); border-radius: 999px; padding: 1px 8px; }
+.lk-body { padding: 18px; display: grid; gap: 12px; align-content: start; }
+.lk-row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px; }
+.lk-bars { display: grid; gap: 8px; align-content: start; }
+.lk-bars span { display: grid; grid-template-columns: 52px 1fr 34px; align-items: center; gap: 8px; color: var(--t2); font-size: 11px; }
+.lk-bars i { height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--t2) 22%, transparent); overflow: hidden; }
+.lk-bars i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--ac); border-radius: inherit; }
+.lk-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.lk-tile { background: var(--cd); border: 1px solid var(--ln); border-radius: var(--rd); padding: 12px; }
+.lk-tile small { color: var(--t2); font-size: 11px; display: block; }
+.lk-tile strong { font-size: 22px; letter-spacing: -.02em; }
+.lk-msg { background: var(--cd); border: 1px solid var(--ln); border-radius: var(--rd); padding: 12px 14px; color: var(--t1); }
+.lk-msg em { font-style: normal; color: var(--ac); font-weight: 600; }
+.lk-btn { justify-self: start; background: var(--ac); color: var(--on, #fff); border-radius: var(--rd); padding: 7px 14px; font-weight: 600; font-size: 12px; }
+/* Liquid Glass */
+.lk[data-l="glass"] { --bg: #0d0f16; --sd: #ffffff12; --cd: #ffffff10; --ln: #ffffff22; --ac: #0a84ff; --rd: 14px; --ft: -apple-system, "SF Pro Display", system-ui, sans-serif;
+  background: radial-gradient(60% 70% at 10% 0%, #3b5bdb88, transparent), radial-gradient(50% 60% at 100% 100%, #d6338488, transparent), radial-gradient(40% 50% at 60% 40%, #0ca67855, transparent), #0d0f16; }
+.lk[data-l="glass"] :is(.lk-side, .lk-tile, .lk-msg) { backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6); box-shadow: inset 0 1px 0 #ffffff26; }
+.lk[data-l="glasswhite"] { --bg: #f2f3f8; --sd: #ffffffa8; --cd: #ffffffb0; --ln: #0000001a; --t1: #1d1d1f; --t2: #6e6e73; --ac: #0a84ff; --rd: 14px; --ft: -apple-system, "SF Pro Display", system-ui, sans-serif;
+  background: radial-gradient(60% 70% at 10% 0%, #a5c8ff, transparent), radial-gradient(50% 60% at 100% 100%, #ffc2e2, transparent), radial-gradient(40% 50% at 60% 40%, #b8f0e4, transparent), #f2f3f8; }
+.lk[data-l="glasswhite"] :is(.lk-side, .lk-tile, .lk-msg) { backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6); box-shadow: inset 0 1px 0 #fff, 0 8px 24px -12px #0002; }
+/* Vintage */
+.lk[data-l="vintage"] { --bg: #f1e8d4; --sd: #e8dcc2; --cd: #f7f0df; --ln: #2b211855; --t1: #2b2118; --t2: #6e5d49; --ac: #a0522d; --rd: 3px; --ft: "American Typewriter", "Courier New", Georgia, serif; }
+.lk[data-l="vintage"] :is(.lk-tile, .lk-msg) { box-shadow: 3px 3px 0 #2b211833; }
+/* Windows 11 */
+.lk[data-l="win11"] { --bg: #202020; --sd: #1c1c1c; --cd: #2b2b2b; --ln: #ffffff12; --t1: #fff; --t2: #c5c5c5; --ac: #4cc2ff; --on: #000; --rd: 6px; --ft: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+.lk[data-l="win11"] .lk-side span.on { background: #ffffff0f; box-shadow: inset 3px 0 0 var(--ac); }
+/* Windows 95 */
+.lk[data-l="win95"] { --bg: #008080; --sd: #c0c0c0; --cd: #c0c0c0; --ln: #808080; --t1: #000; --t2: #202020; --ac: #000080; --rd: 0; --ft: "MS Sans Serif", Tahoma, Geneva, sans-serif; }
+.lk[data-l="win95"] .lk-bar { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; border: 0; } .lk[data-l="win95"] .lk-bar b { color: #fff; } .lk[data-l="win95"] .lk-bar i { border-color: #ffffff66; }
+.lk[data-l="win95"] :is(.lk-tile, .lk-msg, .lk-btn) { box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #000, inset 2px 2px 0 #dfdfdf, inset -2px -2px 0 #808080; border: 0; }
+.lk[data-l="win95"] .lk-btn { background: #c0c0c0; color: #000; }
+.lk[data-l="win95"] .lk-side span.on { background: #000080; color: #fff; }
+/* Nokia */
+.lk[data-l="nokia"] { --bg: #c3d4a0; --sd: #b7c995; --cd: #c3d4a0; --ln: #1b2410; --t1: #1b2410; --t2: #3c4a2e; --ac: #1b2410; --on: #c3d4a0; --rd: 0; --ft: "Silkscreen", "Press Start 2P", ui-monospace, Menlo, monospace;
+  background: repeating-linear-gradient(0deg, #1b241008 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, #1b241008 0 1px, transparent 1px 3px), #c3d4a0; text-transform: uppercase; letter-spacing: .02em; }
+.lk[data-l="nokia"] :is(.lk-tile, .lk-msg) { border-width: 2px; }
+.lk[data-l="nokia"] .lk-side span.on { background: #1b2410; color: #c3d4a0; }
+.lk-note { color: var(--dim); font-size: 14px; }
+.lk span.lk-btn { color: var(--on, #fff); border-radius: var(--rd); }
+.lk[data-l="win95"] span.lk-btn { color: #000; }
+.lk .lk-side span { color: var(--t2); } .lk .lk-side span.on { color: var(--t1); }
+.lk[data-l="win95"] .lk-side span.on, .lk[data-l="nokia"] .lk-side span.on { color: var(--on, #fff); }
+.lk[data-l="nokia"] .lk-side span.on { color: #c3d4a0; }
+#looks .lede { max-width: 680px; margin: 18px auto 0; }
+@media (max-width: 640px) { .lk { grid-template-columns: 1fr; aspect-ratio: auto; } .lk-side { display: none; } .lk-tiles { grid-template-columns: repeat(2, 1fr); } .lk-row { grid-template-columns: 1fr; } }
 </style>
 <script>document.documentElement.classList.add('js');</script>
 <script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};</script>
@@ -322,7 +385,7 @@ html, body { overflow-x: clip; }
 <body>
 <nav class="nav"><div class="wrap">
   <a class="brand" href="#top"><img src="icon.png" alt="">Corral</a>
-  <div class="links"><a href="#limits">Limits</a><a href="#agents">Agents</a><a href="#compare">Compare</a><a href="#autopilot">Autopilot</a><a href="#approvals">Approvals</a><a href="#brain">Brain</a><a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/ishanmalu/corral">GitHub</a></div>
+  <div class="links"><a href="#limits">Limits</a><a href="#agents">Agents</a><a href="#compare">Compare</a><a href="#autopilot">Autopilot</a><a href="#approvals">Approvals</a><a href="#brain">Brain</a><a href="#looks">Customize</a><a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/ishanmalu/corral">GitHub</a></div>
   <a class="btn" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download>Download</a>
 </div></nav>
 
@@ -555,6 +618,46 @@ html, body { overflow-x: clip; }
     </div>
   </section>
 
+  <section id="looks" class="wrap center">
+    <p class="eyebrow rv">Customize</p>
+    <h2 class="rv">Make it yours.</h2>
+    <p class="lede rv">Liquid Glass in black or white, Vintage paper, Windows 11, Windows 95, or a Nokia screen with Snake built in. Pick fonts and corners, move the sidebar, and hide anything you never use. Your phone can match.</p>
+    <div class="looks rv" style="--d:.08s">
+      <div class="lk-pick" role="group" aria-label="Styles">
+        <button aria-pressed="true" data-l="corral">Corral</button>
+        <button aria-pressed="false" data-l="glass">Liquid Glass</button>
+        <button aria-pressed="false" data-l="glasswhite">Glass White</button>
+        <button aria-pressed="false" data-l="vintage">Vintage</button>
+        <button aria-pressed="false" data-l="win11">Windows 11</button>
+        <button aria-pressed="false" data-l="win95">Windows 95</button>
+        <button aria-pressed="false" data-l="nokia">Nokia</button>
+      </div>
+      <div class="lk" data-l="corral" aria-hidden="true">
+        <div class="lk-side">
+          <small>Claude</small><span class="on">site · new pricing</span><span>api · fix auth tests</span>
+          <small>Codex</small><span>mobile · push alerts</span>
+          <small>Terminal</small><span>zsh</span>
+        </div>
+        <div class="lk-main">
+          <div class="lk-bar"><b>site · new pricing</b><i>3 working</i><i>5h 42%</i></div>
+          <div class="lk-body">
+            <div class="lk-tiles">
+              <div class="lk-tile"><small>Running</small><strong>3</strong></div>
+              <div class="lk-tile"><small>Needs you</small><strong>1</strong></div>
+              <div class="lk-tile"><small>This week</small><strong>48</strong></div>
+            </div>
+            <div class="lk-row">
+              <div class="lk-msg"><em>Claude</em> Pricing page is live on the preview. Three plans, annual toggle, tests pass.</div>
+              <div class="lk-tile lk-bars"><small>Usage</small><span>Claude<i style="--w:42%"></i>42%</span><span>Codex<i style="--w:18%"></i>18%</span><span>Gemini<i style="--w:63%"></i>63%</span></div>
+            </div>
+            <span class="lk-btn">Review changes</span>
+          </div>
+        </div>
+      </div>
+      <p class="lk-note">Open it with ⌘⇧, in the app. Everything stays on your Mac.</p>
+    </div>
+  </section>
+
   <section class="wrap center">
     <h2 class="rv">And everything else a long day needs.</h2>
     <div class="bento">
@@ -571,13 +674,17 @@ html, body { overflow-x: clip; }
       <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg></div><h3>Alerts anywhere</h3><p>Slack, Discord, your phone or Raycast: hear when a chat is done or needs you.</p></div>
       <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div><h3>Talk to your agents</h3><p>Hold a key to speak, and hear replies read back by an on-device voice, including the free Kokoro model.</p></div>
       <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 5h13v14H6a2 2 0 0 1-2-2zM17 9h3v8a2 2 0 0 1-2 2M8 9h5M8 13h5"/></svg></div><h3>Model news</h3><p>New models and lab posts in one feed, from free public sources, refreshed every half hour.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2"/></svg></div><h3>Corral on your iPhone</h3><p>A native Liquid Glass app: allow or deny from the lock screen, reply, add tasks, watch usage rings and the live Brain.</p></div>
+      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2"/></svg></div><h3>Corral on your iPhone</h3><p>A native Liquid Glass app: allow or deny from the lock screen, reply, add tasks, watch usage rings and the live Brain. Same seven looks as your Mac.</p></div>
       <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="6" r="1.5"/><circle cx="19" cy="7" r="1.5"/><circle cx="6" cy="18" r="1.5"/><circle cx="18" cy="18" r="1.5"/><path d="M6.2 7l4 3.6M17.7 8l-4 2.8M7.3 17l3-3M16.7 17l-3-3"/></svg></div><h3>A live Brain</h3><p>See every project, chat and memory file as a graph, with what each agent is doing right now. Five looks.</p></div>
       <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18h2"/></svg></div><h3>Live plan</h3><p>Each chat shows the agent's own todo list as it works: "3 of 5, fixing the tests".</p></div>
       <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div><h3>Model per chat</h3><p>Pick Opus, Sonnet or Haiku and how much the agent may do, right from the chat header.</p></div>
       <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><path d="M14 3h7v7M10 14 21 3M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg></div><h3>Click to open</h3><p>⌘-click a file path to open it in your editor at that line. Localhost links open in a preview window.</p></div>
       <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="3"/></svg></div><h3>Skills on and off</h3><p>Switch skills and plugins off for Corral's chats to keep context small. Your own settings stay untouched.</p></div>
       <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div><h3>Cost per project</h3><p>The weekly report shows what each project cost in tokens, dollars and hours.</p></div>
+      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9 5.5-.8z"/></svg></div><h3>Design studio</h3><p>One brief to several image models at once: logos, icons and hero art side by side. Keep the best, export clean SVG.</p></div>
+      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 9h18M8 5v4"/></svg></div><h3>Customize everything</h3><p>Seven styles, eleven fonts, corners, density, sidebar side and what shows in the sidebar and top bar. ⌘⇧, opens it.</p></div>
+      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 14h4v4H4zM8 14h4v4H8zM12 14h4v-4h-4zM12 10V6h4v4zM18 6h2v2h-2z"/></svg></div><h3>Snake, while you wait</h3><p>Pick the Nokia style and play the classic on an LCD-green screen while an agent finishes up.</p></div>
+      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3"/></svg></div><h3>Undo a turn</h3><p>Every Claude and Codex turn is a checkpoint. Roll the files back to before the agent touched them, in one click.</p></div>
     </div>
   </section>
 
@@ -752,6 +859,15 @@ html, body { overflow-x: clip; }
     size(); addEventListener('resize', size);
     new IntersectionObserver(([e]) => { on = e.isIntersecting; cancelAnimationFrame(raf); if (on) raf = requestAnimationFrame(draw); }).observe(cv);
   }
+})();
+</script>
+<script>
+(() => {
+  const lk = document.querySelector(".lk"), btns = document.querySelectorAll(".lk-pick button");
+  btns.forEach((b) => b.addEventListener("click", () => {
+    lk.dataset.l = b.dataset.l;
+    btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  }));
 })();
 </script>
 </body>
