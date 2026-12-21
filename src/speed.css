@@ -16,7 +16,7 @@ html.is-quick #root { padding: 8px; }
 .qp-pick { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px; }
 .qp-h { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--t3); padding: 8px 8px 4px; }
 .qp-row { width: 100%; display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px; border-radius: 6px; color: var(--t2); text-align: left; }
-.qp-row:hover, .qp-row:focus-visible, .qp-row[aria-selected="true"] { background: var(--sel); color: var(--t1); outline: none; }
+.qp-row:hover, .qp-row:focus-visible, .qp-row[aria-selected="true"] { background: var(--sel); color: var(--on-sel, var(--t1)); outline: none; }
 .qp-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qp-m { color: var(--t3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
 .qp-foot { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--t3); font-size: 11px; }

@@ -19,6 +19,8 @@ export function TopBar(props: {
   onInbox: () => void;
   onSearch: () => void;
   onNext: () => void;
+  /** Parts turned off in Customize › Top bar. */
+  hide?: string[];
 }) {
   const { snap, profiles, usage } = props;
   const [card, setCard] = useState(false);
@@ -30,39 +32,40 @@ export function TopBar(props: {
     .filter((w): w is Window => !!w && w.left < 20 && !!w.resetsAt)
     .sort((a, b) => a.resetsAt! - b.resetsAt!)[0];
   const inbox = props.needYou + props.paused;
+  const show = (id: string) => !props.hide?.includes(id);
   return (
     <div className="tb">
-      <button className={"tb-act" + (props.working ? " on" : "")} onClick={props.onNext} title={props.working ? `${props.working} working · ⌘J jumps to the next one that needs you` : "Nothing running"}>
+      {show("activity") && <button className={"tb-act" + (props.working ? " on" : "")} onClick={props.onNext} title={props.working ? `${props.working} working · ⌘J jumps to the next one that needs you` : "Nothing running"}>
         <span className="eq" aria-hidden>
           <i />
           <i />
           <i />
         </span>
         <span>{props.working ? `${props.working} working` : "idle"}</span>
-      </button>
+      </button>}
 
-      {tight && (
+      {tight && show("reset") && (
         <span className="tb-chip" title="Soonest reset for an account that's nearly out">
           ↺ {until(tight.resetsAt)}
         </span>
       )}
 
-      <button className={"tb-icon" + (inbox ? " hot" : "")} onClick={props.onInbox} title={`Inbox (⌘⇧J)${inbox ? ` · ${props.needYou} need you · ${props.paused} paused` : " · all clear"}`} aria-label="Inbox">
+      {show("inbox") && <button className={"tb-icon" + (inbox ? " hot" : "")} onClick={props.onInbox} title={`Inbox (⌘⇧J)${inbox ? ` · ${props.needYou} need you · ${props.paused} paused` : " · all clear"}`} aria-label="Inbox">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
           <path d="M2 9.5 4 3h8l2 6.5V13H2z" />
           <path d="M2 9.5h3.5l1 1.5h3l1-1.5H14" />
         </svg>
         {inbox > 0 && <span className="tb-badge">{inbox}</span>}
-      </button>
+      </button>}
 
-      <button className="tb-icon" onClick={props.onSearch} title="Search and commands (⌘K)" aria-label="Search">
+      {show("search") && <button className="tb-icon" onClick={props.onSearch} title="Search and commands (⌘K)" aria-label="Search">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <circle cx="7" cy="7" r="4.5" />
           <path d="m10.5 10.5 3 3" />
         </svg>
-      </button>
+      </button>}
 
-      <span className="tb-rings" onMouseEnter={() => setCard(true)} onMouseLeave={() => setCard(false)}>
+      {show("rings") && <span className="tb-rings" onMouseEnter={() => setCard(true)} onMouseLeave={() => setCard(false)}>
         <button className="gauges" onClick={props.onHome} aria-label="Usage · open Home">
           {topRings(snap, profiles, usage).map((r) => (
             <Gauge key={r.agent} r={r} />
@@ -85,7 +88,7 @@ export function TopBar(props: {
             ))}
           </div>
         )}
-      </span>
+      </span>}
     </div>
   );
 }

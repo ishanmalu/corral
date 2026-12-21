@@ -196,6 +196,7 @@ export function installDevMock() {
       case "command_expand": { const c = userCommands.list.find((x: any) => x.name === a.name); return (c?.prompt ?? "").replace("{branch}", "chat/api").replace("{folder}", "/Users/me/code/kulku").replace("{selection}", a.selection).replace("$ARGUMENTS", a.args).trim(); }
       case "command_sync": userCommands.sync = a.on; return [["Max", { written: a.on ? ["tidy.md", "explain.md"] : [], removed: [], skipped: a.on ? ["tests.md"] : [] }]];
       case "templates_list": return templates;
+      case "agent_runs": return [];
       case "template_save": { const t = { ...a.template, id: a.template.id || id() }; templates.push(t); return t; }
       case "template_delete": { const i = templates.findIndex((x) => x.id === a.id); if (i >= 0) templates.splice(i, 1); return null; }
       case "template_from_chat": { const c = chats.find((x) => x.id === a.id); const t = { id: id(), name: a.name, agent: profiles.find((p) => p.id === c.profileId)?.agent, worktree: !!c.branch, structured: c.structured, mode: c.mode, prompt: a.prompt, folder: c.origin ?? c.cwd }; templates.push(t); return t; }

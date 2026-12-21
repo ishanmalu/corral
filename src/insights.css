@@ -25,7 +25,7 @@
 .rp-scrub input { flex: 1; }
 .rp-list { overflow: auto; flex: 1; padding: 6px 0; }
 .rp-s { display: flex; gap: 10px; padding: 6px 14px; border-left: 2px solid transparent; }
-.rp-s.on { background: var(--sel); border-left-color: var(--amber); }
+.rp-s.on { background: var(--sel); color: var(--on-sel, var(--t1)); border-left-color: var(--amber); }
 .rp-s.later { opacity: .4; }
 .rp-s.err .rp-i { color: var(--red); }
 .rp-i { width: 14px; flex: none; color: var(--t3); }

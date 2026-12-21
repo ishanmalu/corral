@@ -8,7 +8,7 @@ import { api, shortPath, type Agent, type ModelInfo, type Profile, type Snapshot
 import { ago, until, type Usage } from "./usage";
 import { sortProfiles } from "./App";
 import { logoFor, PixelLogo } from "./Logo";
-import { DEFAULT_PREFS, loadPrefs, savePrefs, type Prefs } from "./prefs";
+import { DEFAULT_PREFS, useLivePrefs, type Prefs } from "./prefs";
 import { Backdrop, BACKDROPS } from "./Backdrop";
 import type { Chat, McpServer } from "./api";
 import { MenuBarSettings } from "./MenuBarSettings";
@@ -760,12 +760,7 @@ function Extensions({ snap, onChange, onError }: { snap: Snapshot; onChange: () 
 }
 
 function Appearance() {
-  const [p, setP] = useState<Prefs>(loadPrefs());
-  const set = (x: Partial<Prefs>) => {
-    const n = { ...p, ...x };
-    setP(n);
-    savePrefs(n);
-  };
+  const [p, set] = useLivePrefs();
   const accents = ["#7c9cff", "#d97757", "#10a37f", "#b28cff", "#6cc7d9", "#f2b56b", "#e07a9a", "#e7e7ea"];
   const seg = <K extends keyof Prefs>(key: K, opts: [Prefs[K], string][]) => (
     <div className="seg">
@@ -780,6 +775,11 @@ function Appearance() {
     <div className="s-sec">
       <h2>Appearance</h2>
       <p className="dim">Everything applies right away on this Mac.</p>
+      <div className="card">
+        <div className="card-h"><span>Customize</span><span className="dim small">⌘⇧,</span></div>
+        <p className="dim">Themes and presets, any font, sidebar side and style, corners, and what shows in the sidebar and top bar, with a live preview.</p>
+        <button className="btn primary" onClick={() => window.dispatchEvent(new Event("corral-customize"))}>Open Customize</button>
+      </div>
 
       <div className="card">
         <div className="card-h"><span>Backdrop</span><span className="dim small">behind chats and home</span></div>
@@ -807,7 +807,7 @@ function Appearance() {
       </div>
 
       <div className="form">
-        <div className="lbl"><span>Theme</span>{seg("theme", [["dark", "Dark"], ["oled", "Pure black"], ["dim", "Dim"]])}</div>
+        <div className="lbl"><span>Theme</span>{seg("theme", [["dark", "Dark"], ["oled", "Pure black"], ["dim", "Dim"], ["graphite", "Graphite"], ["midnight", "Midnight"]])}</div>
         <div className="lbl">
           <span>Accent</span>
           <div className="swatches">
@@ -816,7 +816,7 @@ function Appearance() {
             ))}
           </div>
         </div>
-        <div className="lbl"><span>Interface font</span>{seg("uiFont", [["mono", "Mono"], ["sans", "System"]])}</div>
+        <div className="lbl"><span>Interface font</span>{seg("uiFont", [["sans", "SF Pro"], ["rounded", "Rounded"], ["mono", "Mono"]])}</div>
         <div className="lbl"><span>Density</span>{seg("density", [["compact", "Compact"], ["comfortable", "Comfortable"], ["spacious", "Spacious"]])}</div>
         <div className="lbl"><span>Animations</span>{seg("motion", [[true, "On"], [false, "Off"]])}</div>
       </div>

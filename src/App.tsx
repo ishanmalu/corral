@@ -45,6 +45,9 @@ import { ago, parseUsage, type Usage } from "./usage";
 import { limitAlerts } from "./autopilot";
 import type { ReviewNotes } from "./api";
 import { RacePanel, crossReviewMenu } from "./raceUi";
+import { Customize } from "./Customize";
+import { Guard } from "./Guard";
+import { Snake } from "./Snake";
 import { AUTO_AGENTS, autoMenu, autoPalette, roomHint, roomiest, type AutoDeps, type AutoMode } from "./autopilotUi";
 
 const AGENT_MARK: Record<string, string> = {
@@ -144,6 +147,22 @@ export default function App() {
   }, []);
   const [activeWeb, setActiveWeb] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs());
+  const [customize, setCustomize] = useState(false);
+  const [snake, setSnake] = useState(false);
+  // Customize and Snake handle their own keys; the app's shortcuts stay out of the way.
+  const customizeRef = useRef(false);
+  const snakeRef = useRef(false);
+  customizeRef.current = customize;
+  snakeRef.current = snake;
+  const closeCustomize = useCallback(() => setCustomize(false), []);
+  const closeSnake = useCallback(() => setSnake(false), []);
+  useEffect(() => {
+    const h = () => setCustomize(true);
+    const s = () => { setCustomize(false); setSnake(true); };
+    window.addEventListener("corral-customize", h);
+    window.addEventListener("corral-snake", s);
+    return () => { window.removeEventListener("corral-customize", h); window.removeEventListener("corral-snake", s); };
+  }, []);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   useEffect(() => {
@@ -725,6 +744,7 @@ export default function App() {
     if (id === "jump") { setNewFor(null); setPalette((p) => (p === "jump" ? null : "jump")); }
     else if (id === "new") { setNewFor(null); setPalette("new"); }
     else if (id === "settings") { setSettings((s) => !s); setPalette(null); }
+    else if (id === "customize") { setPalette(null); setCustomize((c) => !c); }
     else if (id === "next") nextAttention();
     else if (id === "inbox") setPalette((p) => (p === "inbox" ? null : "inbox"));
     else if (id === "review") setReview((r) => !r);
@@ -751,7 +771,7 @@ export default function App() {
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || customizeRef.current || snakeRef.current) return;
       if (e.key === "Escape" && (palette || settings)) {
         e.preventDefault();
         setPalette(null);
@@ -767,7 +787,8 @@ export default function App() {
         setReviewing(activeRef.current);
         return;
       }
-      const id = k === "k" ? "jump" : k === "n" ? "new" : k === "," ? "settings" : k === "j" && e.shiftKey ? "inbox" : k === "j" ? "next" : k === "w" ? "archive"
+      const comma = e.code === "Comma" || k === ",";
+      const id = k === "k" ? "jump" : k === "n" ? "new" : comma && e.shiftKey ? "customize" : comma ? "settings" : k === "j" && e.shiftKey ? "inbox" : k === "j" ? "next" : k === "w" ? "archive"
         : k === "d" && e.shiftKey ? "design" : k === "d" ? "review" : k === "s" && e.shiftKey ? "split" : k === "a" && e.shiftKey ? "agents" : k === "t" && e.shiftKey ? "board" : k === "t" ? "terminal" : k === "b" && !e.shiftKey ? "brain"
         : k === "0" ? "home" : /^[1-9]$/.test(k) ? `go:${k}` : null;
       if (id) {
@@ -932,6 +953,8 @@ export default function App() {
       { id: "__new", label: "New chat", hint: "⌘N", run: () => { setNewFor(null); setPalette("new"); } },
       { id: "__terminal", label: "New terminal", hint: "⌘T · a shell in this chat's folder", run: () => { setPalette(null); newTerminal(); } },
       { id: "__settings", label: "Settings", hint: "⌘,", run: () => { setPalette(null); setSettings(true); } },
+      { id: "__snake", label: "Snake", hint: "the Nokia classic · arrows to steer", run: () => { setPalette(null); setSettings(false); setSnake(true); } },
+      { id: "__customize", label: "Customize look", hint: "⌘⇧, · theme, font, sidebar, top bar", run: () => { setPalette(null); setSettings(false); setCustomize(true); } },
       { id: "__reviewall", label: "Review all changes", hint: "every chat with changes, one after another", run: () => { setPalette(null); reviewAll(); } },
       { id: "__news", label: "Model news", hint: "new models and posts from labs, Hugging Face and Hacker News", run: () => { setPalette(null); setSettings(false); setBrainOpen(false); setNewsOpen(true); } },
       { id: "__brain", label: "Brain", hint: "⌘B · everything linked: accounts, projects, chats, CLAUDE.md, memory, skills", run: () => { setPalette(null); setSettings(false); setBrainOpen(true); } },
@@ -1306,6 +1329,7 @@ export default function App() {
               onInbox={() => commandRef.current?.("inbox")}
               onSearch={() => commandRef.current?.("jump")}
               onNext={() => commandRef.current?.("next")}
+              hide={prefs.topHide}
             />
           )}
         </header>
@@ -1321,29 +1345,29 @@ export default function App() {
             }}
           />
           {designOpen && createPortal(
-            <DesignStudio folders={wsDeps.folders} say={say} onClose={() => setDesignOpen(false)} />,
+            <Guard name="Design studio" onClose={() => setDesignOpen(false)}><DesignStudio folders={wsDeps.folders} say={say} onClose={() => setDesignOpen(false)} /></Guard>,
             document.body,
           )}
           {agentsOpen && createPortal(
-            <AgentsPage
+            <Guard name="Agents" onClose={() => setAgentsOpen(false)}><AgentsPage
               agents={[...new Set(profiles.map((p) => p.agent).filter((a) => a !== "web" && a !== "chat" && a !== "shell" && a !== "ssh"))]}
               accounts={profiles.filter((p) => !["web", "chat", "shell"].includes(p.agent)).map((p) => ({ id: p.id, name: p.name, agent: p.agent }))}
               folders={wsDeps.folders}
               say={say}
               onClose={() => setAgentsOpen(false)}
               onOpenChat={(id) => { setAgentsOpen(false); openChat(id); }}
-            />,
+            /></Guard>,
             document.body,
           )}
           {boardOpen && !reviewing && createPortal(
-            <TaskBoard
+            <Guard name="Task board" onClose={() => setBoardOpen(false)}><TaskBoard
               chats={snap?.chats ?? []}
               folders={wsDeps.folders}
               say={say}
               onClose={() => setBoardOpen(false)}
               onReview={(id) => setReviewing(id)}
               onOpenChat={(id) => { setBoardOpen(false); openChat(id); }}
-            />,
+            /></Guard>,
             document.body,
           )}
           {reviewing && createPortal(
@@ -1460,7 +1484,7 @@ export default function App() {
           )}
           {newsOpen && !settings && <NewsView onClose={() => setNewsOpen(false)} />}
           {brainOpen && snap && !settings && (
-            <Brain snap={snap} statusOf={statusOf} onOpenChat={(id) => { setBrainOpen(false); openChat(id); }} onClose={() => setBrainOpen(false)} onToast={say} />
+            <Guard name="Brain" onClose={() => setBrainOpen(false)}><Brain snap={snap} statusOf={statusOf} onOpenChat={(id) => { setBrainOpen(false); openChat(id); }} onClose={() => setBrainOpen(false)} onToast={say} /></Guard>
           )}
           {settings && snap && (
             <Settings snap={snap} usage={usage} onChange={refresh} onSignIn={signIn} onError={say} initial={settingsAt} />
@@ -1550,6 +1574,8 @@ export default function App() {
       </main>
 
       <InputLayer onToast={say} />
+      {customize && <Guard name="Customize" onClose={closeCustomize}><Customize onClose={closeCustomize} /></Guard>}
+      {snake && <Guard name="Snake" onClose={closeSnake}><Snake onClose={closeSnake} /></Guard>}
       {palette && (
         <Palette
           key={palette + (newFor?.id ?? "")}

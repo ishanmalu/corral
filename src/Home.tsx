@@ -13,9 +13,9 @@ export const BRAND: Record<string, { mark: string; color: string; name: string }
   gemini: { mark: "✦", color: "#4f8df9", name: "Gemini" },
   kimi: { mark: "◐", color: "#9aa7ff", name: "Kimi" },
   copilot: { mark: "◉", color: "#a371f7", name: "Copilot" },
-  cursor: { mark: "⌖", color: "#e7e7ea", name: "Cursor" },
-  grok: { mark: "𝕏", color: "#e7e7ea", name: "Grok" },
-  opencode: { mark: "◫", color: "#cfcfd4", name: "OpenCode" },
+  cursor: { mark: "⌖", color: "var(--t1)", name: "Cursor" },
+  grok: { mark: "𝕏", color: "var(--t1)", name: "Grok" },
+  opencode: { mark: "◫", color: "var(--t1)", name: "OpenCode" },
   qwen: { mark: "◈", color: "#7c5cff", name: "Qwen" },
   amp: { mark: "⚡", color: "#f2b56b", name: "Amp" },
   droid: { mark: "◆", color: "#f08a5d", name: "Droid" },
@@ -73,7 +73,7 @@ export function Ring({ agent, value, size = 22, stroke = 2.4, children }: { agen
           cy={size / 2}
           r={r}
           fill="none"
-          stroke={v < 15 && agent === "claude" ? "#e0707a" : LOGO_COLOR[logoKey(agent)] ?? b.color}
+          style={{ stroke: v < 15 && agent === "claude" ? "#e0707a" : LOGO_COLOR[logoKey(agent)] ?? b.color }}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={`${(c * v) / 100} ${c}`}

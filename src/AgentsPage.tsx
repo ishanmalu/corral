@@ -47,7 +47,7 @@ export function AgentsPage(props: {
   const [feed, setFeed] = useState<RunView[]>([]);
   const [steps, setSteps] = useState<string | null>(null);
   const load = () => templates.list().then(setList).catch((e) => props.say(String(e)));
-  const loadFeed = () => runApi.list().then(setFeed).catch(() => {});
+  const loadFeed = () => runApi.list().then((r) => setFeed(r ?? [])).catch(() => {});
   useEffect(() => { load(); loadFeed(); const t = window.setInterval(loadFeed, 5000); return () => window.clearInterval(t); }, []);
   const act = async (f: () => Promise<unknown>, done: string) => { try { const m = await f(); props.say(typeof m === "string" && m ? m : done); } catch (e) { props.say(String(e)); } loadFeed(); };
   useEffect(() => {

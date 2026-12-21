@@ -109,7 +109,8 @@ export function Sidebar(props: SidebarProps) {
     const x0 = e.clientX, w0 = w;
     let last = w0;
     document.body.classList.add("side-resizing");
-    const move = (ev: PointerEvent) => { last = Math.min(420, Math.max(200, w0 + ev.clientX - x0)); setW(last); };
+    const dir = document.documentElement.dataset.side === "right" ? -1 : 1;
+    const move = (ev: PointerEvent) => { last = Math.min(420, Math.max(200, w0 + dir * (ev.clientX - x0))); setW(last); };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       document.body.classList.remove("side-resizing");
@@ -121,12 +122,12 @@ export function Sidebar(props: SidebarProps) {
     <aside className="side" style={{ width: w }}>
       <div className="side-grip" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize · double-click to reset" onPointerDown={drag} onDoubleClick={() => { setW(248); try { localStorage.removeItem("corral.sideW"); } catch { /* ignore */ } }} />
       <div className="side-top" data-tauri-drag-region />
-      <div className="side-by" role="tablist" aria-label="Group chats">
+      <div className="side-by" data-part="groupby" role="tablist" aria-label="Group chats">
         <button role="tab" aria-selected={!byProject} className={!byProject ? "on" : ""} onClick={() => setBy(false)}><svg viewBox="0 0 16 16" aria-hidden><circle cx="8" cy="5.5" r="2.6"/><path d="M3 13.5c.8-2.4 2.7-3.6 5-3.6s4.2 1.2 5 3.6"/></svg>By account</button>
         <button role="tab" aria-selected={byProject} className={byProject ? "on" : ""} onClick={() => setBy(true)}><svg viewBox="0 0 16 16" aria-hidden><path d="M2 4.5c0-.8.6-1.4 1.4-1.4h3l1.4 1.6h4.8c.8 0 1.4.6 1.4 1.4v5.6c0 .8-.6 1.4-1.4 1.4H3.4c-.8 0-1.4-.6-1.4-1.4z"/></svg>By project</button>
       </div>
       <div className="side-scroll" onKeyDown={arrowNav}>
-        <PinnedProjects snap={snap} profileById={profileById} onOpenChat={props.onOpenChat} onNewHere={props.onNewHere} />
+        <div data-part="pinned"><PinnedProjects snap={snap} profileById={profileById} onOpenChat={props.onOpenChat} onNewHere={props.onNewHere} /></div>
         {byProject && (
           <ProjectView
             chats={ordered.filter((c) => profileById.get(c.profileId)?.agent !== "chat")}
@@ -244,6 +245,7 @@ export function Sidebar(props: SidebarProps) {
                         {renaming !== c.id && profileById.get(c.profileId)?.agent !== "chat" && (
                           <span
                             className="fold"
+                            data-part="meta"
                             role="button"
                             tabIndex={0}
                             title={`${shortPath(c.origin ?? c.cwd, snap?.home ?? "")} · click to work in another folder`}
@@ -282,35 +284,35 @@ export function Sidebar(props: SidebarProps) {
       </div>
       <div className="side-foot">
         {props.onOpenBrain && (
-          <button className={"foot" + (props.brainOpen ? " on" : "")} onClick={props.onOpenBrain}>
-            <span>Brain</span><kbd>⌘B</kbd>
+          <button data-part="brain" className={"foot" + (props.brainOpen ? " on" : "")} onClick={props.onOpenBrain}>
+            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M6 3.5a2 2 0 0 0-2 2v.3A2.2 2.2 0 0 0 3 9.8 2.2 2.2 0 0 0 5.5 12.5 1.8 1.8 0 0 0 8 13V4.5a1.6 1.6 0 0 0-2-1Z"/><path d="M10 3.5a2 2 0 0 1 2 2v.3a2.2 2.2 0 0 1 1 4 2.2 2.2 0 0 1-2.5 2.7A1.8 1.8 0 0 1 8 13"/></svg>Brain</span><kbd>⌘B</kbd>
           </button>
         )}
         {props.onOpenNews && (
-          <button className={"foot" + (props.newsOpen ? " on" : "")} onClick={props.onOpenNews}>
-            <span>Model news</span>{props.newsCount ? <span className="foot-badge">{props.newsCount > 99 ? "99+" : props.newsCount}</span> : null}
+          <button data-part="news" className={"foot" + (props.newsOpen ? " on" : "")} onClick={props.onOpenNews}>
+            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5 6.5h6M5 9h6M5 11h3.5"/></svg>Model news</span>{props.newsCount ? <span className="foot-badge">{props.newsCount > 99 ? "99+" : props.newsCount}</span> : null}
           </button>
         )}
         {props.onOpenDesign && (
-          <button className="foot" onClick={props.onOpenDesign}>
-            <span>Design studio</span>
+          <button data-part="design" className="foot" onClick={props.onOpenDesign}>
+            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M8 2.5a5.5 5.5 0 1 0 0 11c.8 0 1.2-.6 1-1.3-.3-.9.3-1.7 1.2-1.7h1.3a2 2 0 0 0 2-2A5.8 5.8 0 0 0 8 2.5Z"/><circle cx="5.3" cy="7" r=".8"/><circle cx="8" cy="5.2" r=".8"/><circle cx="10.7" cy="7" r=".8"/></svg>Design studio</span>
           </button>
         )}
         {props.onOpenAgents && (
-          <button className="foot" onClick={props.onOpenAgents}>
-            <span>Agents</span><kbd>⌘⇧A</kbd>
+          <button data-part="agents" className="foot" onClick={props.onOpenAgents}>
+            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><rect x="3" y="5" width="10" height="8" rx="2.5"/><path d="M8 5V3M6 9h.01M10 9h.01"/></svg>Agents</span><kbd>⌘⇧A</kbd>
           </button>
         )}
         {props.onOpenBoard && (
-          <button className="foot" onClick={props.onOpenBoard}>
-            <span>Task board</span><kbd>⌘⇧T</kbd>
+          <button data-part="board" className="foot" onClick={props.onOpenBoard}>
+            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><rect x="2.5" y="3" width="3.2" height="10" rx="1"/><rect x="6.4" y="3" width="3.2" height="7" rx="1"/><rect x="10.3" y="3" width="3.2" height="5" rx="1"/></svg>Task board</span><kbd>⌘⇧T</kbd>
           </button>
         )}
         <button className="foot" onClick={props.onNew}>
-          <span>New chat</span><kbd>⌘N</kbd>
+          <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M8 3.5v9M3.5 8h9"/></svg>New chat</span><kbd>⌘N</kbd>
         </button>
         <button className={"foot" + (settings ? " on" : "")} onClick={props.onToggleSettings}>
-          <span>Settings</span><kbd>⌘,</kbd>
+          <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg>Settings</span><kbd>⌘,</kbd>
         </button>
       </div>
     </aside>
