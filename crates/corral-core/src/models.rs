@@ -54,7 +54,8 @@ pub fn set_custom_url(url: &str) -> Result<(), String> {
 
 /// Names a caller may store a key under (not the endpoint address, not MCP secrets).
 fn user_key_ok(provider: &str) -> bool {
-    PROVIDERS.contains(&provider) && provider != "ollama"
+    // "x" is the optional X API key for live posts in Model news; it isn't a model provider.
+    provider == "x" || PROVIDERS.contains(&provider) && provider != "ollama"
 }
 
 pub fn set_user_key(provider: &str, key: &str) -> Result<(), String> {
@@ -173,6 +174,28 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
+/// The reply's lines, read on their own thread so Stop works even while the model says nothing.
+fn lines(resp: ureq::Response, cancel: &AtomicBool) -> impl Iterator<Item = Result<String, String>> + '_ {
+    let (tx, rx) = std::sync::mpsc::sync_channel(256);
+    std::thread::spawn(move || {
+        for l in BufReader::new(resp.into_reader()).lines() {
+            if tx.send(l.map_err(|e| e.to_string())).is_err() {
+                break;
+            }
+        }
+    });
+    std::iter::from_fn(move || loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(l) => return Some(l),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return None,
+        }
+    })
+}
+
 fn http_err(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, resp) => {
@@ -202,6 +225,18 @@ fn entry(provider: &str) -> Result<keyring::Entry, String> {
 
 pub fn key_get(provider: &str) -> Option<String> {
     entry(provider).ok()?.get_password().ok().filter(|k| !k.is_empty())
+}
+
+/// Is a key saved? Looks without opening it, so macOS never asks for a password just to show a tick.
+pub fn key_exists(provider: &str) -> bool {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+    ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(KEYCHAIN_SERVICE)
+        .account(provider)
+        .load_attributes(true)
+        .search()
+        .is_ok_and(|r| !r.is_empty())
 }
 
 pub fn key_set(provider: &str, key: &str) -> Result<(), String> {
@@ -342,11 +377,8 @@ pub fn stream(
             let resp = authed(agent().post(&format!("{base}/chat/completions")), p)?
                 .send_json(serde_json::json!({ "model": model, "messages": wire(p, messages), "stream": true }))
                 .map_err(http_err)?;
-            for line in BufReader::new(resp.into_reader()).lines() {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                match sse_line(&line.map_err(|e| e.to_string())?)? {
+            for line in lines(resp, cancel) {
+                match sse_line(&line?)? {
                     Piece::Text(t) => {
                         full.push_str(&t);
                         on_delta(&t);
@@ -364,11 +396,8 @@ pub fn stream(
                     ureq::Error::Transport(_) => "Ollama isn't running.".to_string(),
                     e => http_err(e),
                 })?;
-            for line in BufReader::new(resp.into_reader()).lines() {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let (piece, done) = ollama_line(&line.map_err(|e| e.to_string())?)?;
+            for line in lines(resp, cancel) {
+                let (piece, done) = ollama_line(&line?)?;
                 if let Piece::Text(t) = piece {
                     full.push_str(&t);
                     on_delta(&t);

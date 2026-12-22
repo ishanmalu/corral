@@ -2,6 +2,7 @@
 // (CLAUDE.md, memory, skills, commands…), linked up and drawn as one live graph.
 // Four looks share one layout; agents that are working right now glow at the
 // folder they're in.
+import { usePage } from "./usePage";
 import { invoke } from "@tauri-apps/api/core";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type Simulation } from "d3-force";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -123,6 +124,8 @@ export function Brain(props: {
   onClose: () => void;
   onToast: (s: string) => void;
 }) {
+  const page = useRef<HTMLDivElement>(null);
+  usePage(page, false);
   const [graph, setGraph] = useState<BrainGraph | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [style, setStyle] = useState<Style>(() => { try { const v = localStorage.getItem(STYLE_KEY) as Style; return STYLES.some(([k]) => k === v) ? v : "constellation"; } catch { return "constellation"; } });
@@ -138,8 +141,8 @@ export function Brain(props: {
   const setOpt = <K extends keyof Opts>(k: K, v: Opts[K]) => setOpts((o) => { const n = { ...o, [k]: v }; try { localStorage.setItem(OPTS_KEY, JSON.stringify(n)); } catch { /* fine */ } return n; });
   useEffect(() => {
     let on = true;
-    const tick = () => brainApi.activity().then((a) => { if (on) setActs(a); }).catch(() => { if (on) setActs([]); });
-    tick(); const t = window.setInterval(tick, 4000);
+    const tick = () => brainApi.activity().then((a) => { if (on) setActs(a ?? []); }).catch(() => { if (on) setActs([]); });
+    tick(); const t = window.setInterval(() => !document.hidden && tick(), 4000);
     return () => { on = false; clearInterval(t); };
   }, []);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -156,7 +159,7 @@ export function Brain(props: {
   }, [props.snap, props.statusOf]);
 
   const load = useCallback(() => brainApi.graph().then((g) => { setGraph(g); setErr(null); }).catch((e) => setErr(String(e))), []);
-  useEffect(() => { load(); const t = window.setInterval(load, 30_000); return () => clearInterval(t); }, [load]);
+  useEffect(() => { load(); const t = window.setInterval(() => !document.hidden && load(), 30_000); return () => clearInterval(t); }, [load]);
   useEffect(() => { try { localStorage.setItem(STYLE_KEY, style); } catch { /* a per-viewer nicety */ } }, [style]);
 
   // ---- layout: built per graph; nodes keep their places across rescans ----
@@ -521,7 +524,7 @@ export function Brain(props: {
   const home = props.snap.home ?? "";
 
   return (
-    <div className={"brain st-" + style} role="region" aria-label="Brain">
+    <div className={"brain st-" + style} ref={page} role="region" aria-label="Brain">
       <div className="br-canvas" ref={wrap}><canvas ref={canvas} aria-label="Graph of accounts, projects, chats and agent files" /></div>
 
       <div className="br-top">

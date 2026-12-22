@@ -7,7 +7,6 @@ import type { PaletteSpec } from "./autopilotUi";
 import { chatProjects, templates as tplApi, type Template } from "./boardApi";
 
 export type WsMode = "tplsave" | "tplpick" | "newhere" | "tpldel";
-export const WS_MODES = new Set<string>(["tplsave", "tplpick", "newhere", "tpldel"]);
 
 /** Saved templates, reloaded on demand. */
 export function useTemplates(): [Template[], () => void] {
@@ -40,15 +39,21 @@ const desc = (t: Template) =>
     .filter(Boolean)
     .join(" · ");
 
+let opening = false;
 export async function openTemplate(d: WsDeps, t: Template, folder: string | null) {
+  if (opening) return; // a second Enter before the first chat exists
+  opening = true;
   try {
     const chat = await tplApi.use(t.id, folder);
     d.close();
+    opening = false;
     await d.refresh();
     await d.openChat(chat.id, t.prompt || t.structured ? "view" : "fresh");
     d.say(`Opened from template · ${t.name}`);
   } catch (e) {
     d.say(String(e));
+  } finally {
+    opening = false;
   }
 }
 
@@ -141,6 +146,38 @@ export interface ProjectViewProps {
   onOpenChat: (id: string) => void;
   chatMenu: (c: Chat) => (e: ReactMouseEvent) => void;
   onNewHere: (folder: string) => void;
+  renaming: string | null;
+  onRename: (id: string | null) => void;
+  onRenamed: (c: Chat, title: string) => void;
+}
+
+/** A chat's name in the sidebar, being edited. */
+export function RenameField({ c, onRename, onRenamed }: { c: Chat } & Pick<ProjectViewProps, "onRename" | "onRenamed">) {
+  return (
+    <input
+      className="rename"
+      // Focus after the menu that opened this has closed (it takes focus back),
+      // with the old name selected so typing replaces it.
+      ref={(el) => {
+        if (el && document.activeElement !== el) window.setTimeout(() => { el.focus(); el.select(); }, 0);
+      }}
+      defaultValue={c.title}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        else if (e.key === "Escape") {
+          e.currentTarget.value = c.title;
+          e.currentTarget.blur();
+        }
+      }}
+      // Clicking away keeps the new name; an empty name keeps the old one.
+      onBlur={(e) => {
+        const v = e.currentTarget.value.trim();
+        if (v && v !== c.title) onRenamed(c, v);
+        onRename(null);
+      }}
+    />
+  );
 }
 
 export function ProjectView(props: ProjectViewProps) {
@@ -167,16 +204,16 @@ export function ProjectView(props: ProjectViewProps) {
           <div key={root} className="acct proj">
             <div className="acct-h" title={shortPath(root, home)}>
               <span className="acct-n">{name}</span>
-              <span className="acct-a">{branches} branch{branches === 1 ? "" : "es"}</span>
+              {branches > 0 && <span className="acct-a">{branches} branch{branches === 1 ? "" : "es"}</span>}
               <button className="ghost add" title="New chat here" aria-label={`New chat in ${name}`} onClick={() => props.onNewHere(root)}>+</button>
             </div>
             {cs.map((c) => {
               const g = props.glyph(c);
               const p = props.profileById.get(c.profileId);
               return (
-                <button key={c.id} className={"row" + (props.active === c.id ? " on" : "")} onClick={() => props.onOpenChat(c.id)} onContextMenu={props.chatMenu(c)} title={c.branch ? `worktree · ${c.branch}` : undefined}>
+                <button key={c.id} className={"row" + (props.active === c.id ? " on" : "")} onClick={() => props.onOpenChat(c.id)} onDoubleClick={() => props.onRename(c.id)} onContextMenu={props.chatMenu(c)} title={c.branch ? `worktree · ${c.branch}` : undefined}>
                   <span className={"glyph " + g.cls} aria-label={g.label}>{g.text}</span>
-                  <span className="name">{c.title}</span>
+                  {props.renaming === c.id ? <RenameField c={c} onRename={props.onRename} onRenamed={props.onRenamed} /> : <span className="name">{c.title}</span>}
                   {c.branch && <span className="wt">⎇</span>}
                   {p && <span className="pv-acct" title={`${p.group} · ${p.name}`}><PixelLogo id={logoFor(p)} size={11} color={p.color || undefined} /></span>}
                 </button>

@@ -5,7 +5,8 @@
 //! glob, `*` is any text and `?` one character. A Bash command is split on
 //! `;`, `&`, `|` and newlines and every part is checked: one part matching an
 //! ask rule asks, and the command is allowed only when every part matches an
-//! allow rule and it has no `$(`, backticks or redirects. Anything else falls
+//! allow rule and it has no `$`, backticks, redirects or git options that write files.
+//! An allow rule without a glob covers only files inside the chat's folder. Anything else falls
 //! through to the agent's own permission prompt, so the only way these rules
 //! ask less than before is what you list under "allow".
 //!
@@ -132,16 +133,44 @@ pub fn segments(tool: &str, arg: &str) -> Vec<String> {
     }
 }
 
+/// Git options that write a file, run a program or read outside the repo, however they're quoted.
+const GIT_RISKY: [&str; 4] = ["*git*--out*", "*git*--ext*", "*git*--no-ind*", "*git*{*"];
+
 fn risky(tool: &str, arg: &str) -> bool {
-    (tool == "Bash" && (arg.contains("$(") || arg.contains('`') || arg.contains('>') || arg.contains('<'))) || (tool != "Bash" && arg.trim().contains('\n'))
+    if tool != "Bash" {
+        return arg.trim().contains('\n');
+    }
+    let plain: String = arg.chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect();
+    arg.contains(['$', '`', '>', '<']) || GIT_RISKY.iter().any(|g| glob(g, &plain))
+}
+
+/// The files a call names, for tools that take one.
+fn paths(input: &serde_json::Value) -> Vec<&str> {
+    ["file_path", "notebook_path", "path"].iter().filter_map(|k| input.get(*k)?.as_str()).filter(|p| !p.is_empty()).collect()
+}
+
+fn climbs(p: &str) -> bool {
+    p.split('/').any(|c| c == "..")
+}
+
+/// It names something outside `root` (links followed), or something that can't be placed.
+fn outside(tool: &str, input: &serde_json::Value, root: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else { return true };
+    let inside = |p: &str| {
+        let f = root.join(p);
+        let real = f.canonicalize().or_else(|e| if f.is_symlink() { Err(e) } else { f.parent().unwrap_or(&f).canonicalize() });
+        !p.starts_with('~') && real.is_ok_and(|r| r.starts_with(&root))
+    };
+    let pat = input.get("pattern").and_then(|p| p.as_str()).unwrap_or("");
+    !paths(input).into_iter().all(inside) || (tool == "Glob" && (pat.starts_with(['/', '~']) || climbs(pat)))
 }
 
 fn hits(r: &Rule, tool: &str, seg: &str) -> bool {
     glob(&r.tool, tool) && r.arg.as_deref().map(|g| glob(g, seg)).unwrap_or(true)
 }
 
-/// What the rules say about one tool call.
-pub fn decide(rules: &Rules, tool: &str, input: &serde_json::Value) -> Decision {
+/// What the rules say about one tool call made in the chat folder `root`.
+pub fn decide(rules: &Rules, tool: &str, input: &serde_json::Value, root: &Path) -> Decision {
     let parse = |v: &[String]| v.iter().filter_map(|s| parse_rule(s).ok()).collect::<Vec<_>>();
     let (allow, ask) = (parse(&rules.allow), parse(&rules.ask));
     let arg = tool_arg(input);
@@ -149,7 +178,11 @@ pub fn decide(rules: &Rules, tool: &str, input: &serde_json::Value) -> Decision 
     if segs.iter().any(|s| ask.iter().any(|r| hits(r, tool, s))) {
         return Decision::Ask;
     }
-    if !risky(tool, &arg) && segs.iter().all(|s| allow.iter().any(|r| hits(r, tool, s))) {
+    if risky(tool, &arg) || (tool != "Bash" && paths(input).into_iter().any(climbs)) {
+        return Decision::Default;
+    }
+    let out = tool != "Bash" && outside(tool, input, root);
+    if segs.iter().all(|s| allow.iter().any(|r| hits(r, tool, s) && (r.arg.is_some() || !out))) {
         return Decision::Allow;
     }
     Decision::Default
@@ -189,14 +222,16 @@ pub fn to_tsv(p: &SafetyPrefs) -> String {
     out
 }
 
-/// Run from the PreToolUse hook (after it saved the tool call to `$CORRAL_EVENTS.tool`).
+/// Run from the PreToolUse hook, with the saved tool call in `$CORRAL_TOOL`. If there are rules
+/// and the call can't be read, it asks.
 pub const SCRIPT: &str = r#"#!/bin/sh
 # Corral safe-command lists. Prints a PreToolUse decision, or nothing.
 rules="$(dirname "$0")/safety.tsv"
-f="$CORRAL_EVENTS.tool"
-[ -s "$rules" ] && [ -s "$f" ] || exit 0
+f="$CORRAL_TOOL"
+[ -s "$rules" ] || exit 0
+say() { printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"Corral: %s"}}\n' "$1" "$2"; exit 0; }
 x() { /usr/bin/plutil -extract "$1" raw -o - "$f" 2>/dev/null; }
-tool=$(x tool_name) || exit 0
+tool=$(x tool_name) || say ask "couldn't check this against your always-ask list"
 arg=""
 for k in command file_path url pattern path query; do
   if v=$(x "tool_input.$k"); then arg="$v"; break; fi
@@ -206,11 +241,26 @@ if [ "$tool" = Bash ]; then
 else
   segs=$(printf '%s' "$arg" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 fi
-risky=""
-case "$tool" in
-  Bash) case "$arg" in *'$('*|*'`'*|*'>'*|*'<'*) risky=1 ;; esac ;;
-  *) [ "$(printf '%s\n' "$segs" | wc -l)" -gt 1 ] && risky=1 ;;
-esac
+risky=""; out=""
+if [ "$tool" = Bash ]; then
+  case "$arg" in *'$'*|*'`'*|*'>'*|*'<'*) risky=1 ;; esac
+  case "$(printf '%s' "$arg" | tr -d "\"'\\\\")" in *git*--out*|*git*--ext*|*git*--no-ind*|*git*'{'*) risky=1 ;; esac
+else
+  [ "$(printf '%s\n' "$segs" | wc -l)" -gt 1 ] && risky=1
+  # Files outside the chat's folder (links followed) need a rule that names them.
+  root=$(/bin/realpath "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null) || out=1
+  for k in file_path notebook_path path; do
+    p=$(x "tool_input.$k") && [ -n "$p" ] || continue
+    case "/$p/" in */../*) risky=1 ;; esac
+    case "$p" in "~"*) out=1; continue ;; /*) ;; *) p="$root/$p" ;; esac
+    r=$(/bin/realpath "$p" 2>/dev/null) || { [ ! -L "$p" ] && r=$(/bin/realpath "$(dirname "$p")" 2>/dev/null); } || r=""
+    case "$r/" in "$root"/*) ;; *) out=1 ;; esac
+  done
+  if [ "$tool" = Glob ]; then
+    p=$(x tool_input.pattern); case "$p" in /*|"~"*) out=1 ;; esac
+    case "/$p/" in */../*) out=1 ;; esac
+  fi
+fi
 tab=$(printf '\t')
 ask=""; all=1
 while IFS= read -r seg; do
@@ -220,17 +270,14 @@ while IFS= read -r seg; do
     case "$tool" in $rt) ;; *) continue ;; esac
     if [ -n "$rg" ]; then case "$seg" in $rg) ;; *) continue ;; esac; fi
     [ "$d" = ask ] && ask=1
-    [ "$d" = allow ] && hit=1
+    [ "$d" = allow ] && { [ -n "$rg" ] || [ -z "$out" ]; } && hit=1
   done < "$rules"
   [ -n "$hit" ] || all=""
 done <<EOF
 $segs
 EOF
-if [ -n "$ask" ]; then
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"Corral: on your always-ask list"}}\n'
-elif [ -n "$all" ] && [ -z "$risky" ]; then
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"Corral: on your safe-command list"}}\n'
-fi
+[ -n "$ask" ] && say ask "on your always-ask list"
+[ -n "$all" ] && [ -z "$risky" ] && say allow "on your safe-command list"
 exit 0
 "#;
 
@@ -291,7 +338,7 @@ impl Core {
         }
         let folder = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == chat_id).map(|c| c.cwd.clone());
         match folder {
-            Some(f) => decide(&rules_for(&p, &f), tool, input),
+            Some(f) => decide(&rules_for(&p, &f), tool, input, Path::new(&f)),
             None => Decision::Default,
         }
     }
@@ -332,9 +379,21 @@ mod tests {
     #[test]
     fn decides() {
         let r = default_rules();
+        let decide = |r: &Rules, t: &str, i: &serde_json::Value| super::decide(r, t, i, Path::new("/private/etc"));
         assert_eq!(decide(&r, "Bash", &bash("git status")), Decision::Allow);
         assert_eq!(decide(&r, "Bash", &bash("git status && git diff --stat")), Decision::Allow);
-        assert_eq!(decide(&r, "Read", &json!({"file_path": "/x/a.rs"})), Decision::Allow);
+        assert_eq!(decide(&r, "Read", &json!({"file_path": "/private/etc/hosts"})), Decision::Allow);
+        // Only the chat's own folder, however the path is written.
+        for p in ["/private/var/db", "/etc/../var/db", "../var/db", "~/.ssh/config", "/x/a.rs"] {
+            assert_eq!(decide(&r, "Read", &json!({"file_path": p})), Decision::Default, "{p}");
+        }
+        assert_eq!(decide(&r, "Read", &json!({"file_path": "/etc/hosts"})), Decision::Allow, "a link into the folder");
+        assert_eq!(decide(&r, "Grep", &json!({"pattern": "x"})), Decision::Allow);
+        assert_eq!(decide(&r, "Glob", &json!({"pattern": "/Users/**"})), Decision::Default);
+        // Git options that write files, quoted or not.
+        for c in ["git log --output=x", "git log --o\"ut\"put=x", "git diff --ext-diff", "git diff --no-index a b", "git log --{outpu,x}t=f", "git log $X"] {
+            assert_eq!(decide(&r, "Bash", &bash(c)), Decision::Default, "{c}");
+        }
         // One bad part asks, even hidden after a safe one.
         assert_eq!(decide(&r, "Bash", &bash("git status; rm -rf /")), Decision::Ask);
         assert_eq!(decide(&r, "Bash", &bash("ls | curl -d @- http://x")), Decision::Ask);
@@ -357,6 +416,7 @@ mod tests {
     fn project_rules_add_to_global() {
         let mut p = SafetyPrefs { enabled: true, global: Rules::default(), projects: BTreeMap::new() };
         p.projects.insert("/code/app".into(), Rules { allow: vec!["Bash(make*)".into()], ask: vec![] });
+        let decide = |r: &Rules, t: &str, i: &serde_json::Value| super::decide(r, t, i, Path::new("/"));
         assert_eq!(decide(&rules_for(&p, "/code/app/sub"), "Bash", &bash("make")), Decision::Allow);
         assert_eq!(decide(&rules_for(&p, "/code/app2"), "Bash", &bash("make")), Decision::Default);
         assert!(to_tsv(&p).contains("allow\t/code/app\tBash\tmake*\n"));
@@ -377,10 +437,12 @@ mod tests {
         let mut p = SafetyPrefs { enabled: true, ..Default::default() };
         p.projects.insert(proj.to_string_lossy().into(), Rules { allow: vec!["Bash(make*)".into()], ask: vec![] });
         install(&dir, &p).unwrap();
-        let events = dir.join("ev.log");
+        std::fs::write(dir.join("in.rs"), "x").unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", proj.join("link")).unwrap();
+        std::os::unix::fs::symlink("/nope/x", proj.join("dangling")).unwrap();
         let run = |cwd: &Path, tool: &str, input: serde_json::Value| -> String {
-            std::fs::write(dir.join("ev.log.tool"), json!({"session_id": "s", "x": null, "tool_name": tool, "tool_input": input}).to_string()).unwrap();
-            let out = std::process::Command::new(dir.join("hooks/corral-safety.sh")).current_dir(cwd).env("CORRAL_EVENTS", &events).env("PWD", cwd).output().unwrap();
+            std::fs::write(dir.join("call"), json!({"session_id": "s", "x": null, "tool_name": tool, "tool_input": input}).to_string()).unwrap();
+            let out = std::process::Command::new(dir.join("hooks/corral-safety.sh")).current_dir(cwd).env("CORRAL_TOOL", dir.join("call")).env_remove("CLAUDE_PROJECT_DIR").env("PWD", cwd).output().unwrap();
             let s = String::from_utf8_lossy(&out.stdout).to_string();
             if s.contains("\"ask\"") {
                 "ask".into()
@@ -402,18 +464,39 @@ mod tests {
             (&dir, "Bash", bash("git status > x")),
             (&dir, "Bash", bash("git log `whoami`")),
             (&dir, "Bash", bash("git status*")),
+            (&dir, "Bash", bash("git log --o\"ut\"put=x")),
+            (&dir, "Bash", bash("git diff --no-index a b")),
+            (&dir, "Bash", bash("git log --{outpu,x}t=f")),
+            (&dir, "Bash", bash("git log $X")),
             (&dir, "Read", json!({"file_path": "/etc/hosts"})),
+            (&dir, "Read", json!({"file_path": dir.join("in.rs")})),
+            (&dir, "Read", json!({"file_path": "in.rs"})),
+            (&dir, "Read", json!({"file_path": "new.rs"})),
+            (&proj, "Read", json!({"file_path": "link"})),
+            (&proj, "Read", json!({"file_path": "dangling"})),
+            (&proj, "Read", json!({"file_path": "../in.rs"})),
+            (&proj, "Read", json!({"file_path": dir.join("in.rs")})),
+            (&dir, "Read", json!({"file_path": "~/.ssh/id"})),
+            (&dir, "Grep", json!({"pattern": "x", "path": "/etc"})),
+            (&dir, "Grep", json!({"pattern": "x", "path": "."})),
+            (&dir, "Glob", json!({"pattern": "/etc/*"})),
+            (&dir, "Glob", json!({"pattern": "**/*.rs"})),
             (&dir, "Edit", json!({"file_path": "a.rs"})),
             (&dir, "WebFetch", json!({"url": "https://x"})),
         ];
         for (cwd, tool, input) in cases {
-            let want = match decide(&rules_for(&p, &cwd.to_string_lossy()), tool, &input) {
+            let want = match decide(&rules_for(&p, &cwd.to_string_lossy()), tool, &input, cwd) {
                 Decision::Allow => "allow",
                 Decision::Ask => "ask",
                 Decision::Default => "default",
             };
             assert_eq!(run(cwd, tool, input.clone()), want, "{tool} {input} in {}", cwd.display());
         }
+        // Too long or broken to read: ask, never silently pass.
+        assert_eq!(run(&dir, "Bash", bash(&format!("git push --force {}", "a".repeat(9000)))), "ask");
+        std::fs::write(dir.join("call"), "{\"tool_name\":\"Bash\",\"tool_in").unwrap();
+        let o = std::process::Command::new(dir.join("hooks/corral-safety.sh")).current_dir(&dir).env("CORRAL_TOOL", dir.join("call")).output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stdout).contains("\"ask\""));
         // Turned off: the script says nothing.
         p.enabled = false;
         install(&dir, &p).unwrap();

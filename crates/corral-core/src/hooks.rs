@@ -23,14 +23,24 @@ const HOOK: &str = r#"#!/bin/sh
 # Corral hook: <event>. Appends "event<TAB>message" to $CORRAL_EVENTS.
 [ -n "$CORRAL_EVENTS" ] || exit 0
 msg=""
-# Before a tool runs: keep what it is (tool + input, latest only, 4 KB) so an
-# approval can show what it's for. The event itself is "working".
+# Before a tool runs: keep what it is (tool + input, latest only). Each call has its
+# own file until it's checked, so two at once can't be judged on each other's input.
+# The event itself is "working".
 if [ "$1" = "pretool" ]; then
   umask 077
-  head -c 4096 > "$CORRAL_EVENTS.tool.tmp" && mv "$CORRAL_EVENTS.tool.tmp" "$CORRAL_EVENTS.tool"
+  t="$CORRAL_EVENTS.tool.$$"
+  head -c 8388608 > "$t"
   printf 'working\t\n' >> "$CORRAL_EVENTS"
   # Safe-command lists (safety.rs): may print allow / ask.
-  [ -x "$(dirname "$0")/corral-safety.sh" ] && "$(dirname "$0")/corral-safety.sh"
+  s="$(dirname "$0")/corral-safety.sh"
+  [ -x "$s" ] && CORRAL_TOOL="$t" "$s"
+  mv "$t" "$CORRAL_EVENTS.tool"
+  exit 0
+fi
+# Claude is about to ask you: keep exactly what it asks about.
+if [ "$1" = "permission" ]; then
+  umask 077
+  head -c 8388608 > "$CORRAL_EVENTS.ask.$$"
   exit 0
 fi
 # When a turn ends: keep the hook input (64 KB) so the last reply can be read aloud.
@@ -97,6 +107,7 @@ pub fn install(data_dir: &Path) -> Result<Paths, String> {
         "hooks": {
             "UserPromptSubmit": h("working"),
             "PreToolUse": h("pretool"),
+            "PermissionRequest": h("permission"),
             "Stop": h("stop"),
             "Notification": h("notification"),
         },
@@ -114,6 +125,28 @@ impl Paths {
     /// The chat's latest tool call (from PreToolUse), for approvals.
     pub fn tool_for(&self, chat: &str) -> PathBuf {
         self.events.join(format!("{}.log.tool", clean(chat)))
+    }
+    /// What Claude is asking about now: the newest request, plus any made in the same moment
+    /// (tools run side by side). Which of those is on screen isn't known, so you see them all.
+    pub fn asks_for(&self, chat: &str) -> Vec<PathBuf> {
+        let start = format!("{}.log.ask.", clean(chat));
+        let mut v: Vec<(SystemTime, PathBuf)> = fs::read_dir(&self.events).into_iter().flatten().flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&start))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        v.sort();
+        let Some((last, _)) = v.last().cloned() else { return vec![] };
+        v.into_iter().filter(|(t, _)| last.duration_since(*t).is_ok_and(|d| d < Duration::from_secs(10))).map(|(_, p)| p).collect()
+    }
+    /// Drops a chat's saved requests (its turn is over).
+    pub fn clear_asks(&self, chat: &str) {
+        let start = format!("{}.log.", clean(chat));
+        for e in fs::read_dir(&self.events).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.strip_prefix(&start).is_some_and(|r| r.starts_with("ask.") || r.starts_with("tool.")) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
     }
     /// The chat's latest Stop hook input (last reply, transcript path).
     pub fn stop_for(&self, chat: &str) -> PathBuf {
@@ -212,7 +245,7 @@ mod tests {
 
     #[test]
     fn hook_script_events_reach_the_sink() {
-        let tmp = std::env::temp_dir().join(format!("corral-hooks-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("corral-hooks-{}", crate::new_id()));
         let p = install(&tmp).unwrap();
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);

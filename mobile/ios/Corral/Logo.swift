@@ -54,7 +54,7 @@ enum Logo {
         let k = alias[id] ?? id
         return grids[k] != nil ? k : "web"
     }
-    static func color(_ key: String) -> Color { Color(hex: colors[key] ?? "#8a8a92") }
+    static func color(_ key: String) -> Color { Color.tint(colors[key] ?? "#8a8a92") }
     static func name(agent: String) -> String {
         ["claude": "Claude Code", "codex": "Codex", "copilot": "Copilot", "gemini": "Gemini", "cursor": "Cursor", "grok": "Grok", "opencode": "OpenCode", "qwen": "Qwen", "amp": "Amp", "droid": "Droid", "goose": "Goose", "crush": "Crush", "aider": "Aider", "chat": "Model chat", "web": "Web"][agent] ?? agent.capitalized
     }
@@ -87,7 +87,7 @@ struct AgentBadge: View {
     let agent: String; var provider: String? = nil; var size: CGFloat = 34; var color: String? = nil
     var body: some View {
         let k = Logo.key(agent: agent, provider: provider)
-        let c = color.map { Color(hex: $0) } ?? Logo.color(k)
+        let c = color.map { Color.tint($0) } ?? Logo.color(k)
         PixelLogo(key: k, size: size * 0.56, tint: c)
             .frame(width: size, height: size)
             .background(c.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))

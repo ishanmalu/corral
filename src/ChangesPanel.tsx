@@ -52,9 +52,11 @@ export function commentPrompt(path: string, lines: string[], nums: (number | nul
 
 /** One file's diff: click a line (⇧-click or ⇧↑/↓ for a range), write a comment, ↵ sends it to the chat. */
 function DiffLines(props: { path: string; lines: string[]; onSend: (text: string) => Promise<void> }) {
-  const { path, lines } = props;
+  // The diff reloads while you write: the picked lines stay the ones you clicked.
+  const [sel, setSel] = useState<{ a: number; b: number; lines: string[] } | null>(null);
+  const { path } = props;
+  const lines = sel?.lines ?? props.lines;
   const nums = useMemo(() => lineNumbers(lines), [lines]);
-  const [sel, setSel] = useState<{ a: number; b: number } | null>(null);
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
@@ -62,7 +64,7 @@ function DiffLines(props: { path: string; lines: string[]; onSend: (text: string
   const lo = sel ? Math.min(sel.a, sel.b) : -1;
   const hi = sel ? Math.max(sel.a, sel.b) : -1;
   const pick = (i: number, extend: boolean) => {
-    setSel((s) => (extend && s ? { a: s.a, b: i } : { a: i, b: i }));
+    setSel((s) => (extend && s ? { ...s, b: i } : { a: i, b: i, lines }));
     setEditing(true);
   };
   const cancel = () => {
@@ -79,6 +81,8 @@ function DiffLines(props: { path: string; lines: string[]; onSend: (text: string
       setNote("");
       setEditing(false);
       setSel(null);
+    } catch {
+      /* already shown; the comment stays here */
     } finally {
       setSending(false);
     }
@@ -88,7 +92,7 @@ function DiffLines(props: { path: string; lines: string[]; onSend: (text: string
       e.preventDefault();
       const j = Math.max(0, Math.min(lines.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
       refs.current[j]?.focus();
-      if (e.shiftKey) setSel((s) => ({ a: s?.a ?? i, b: j }));
+      if (e.shiftKey) setSel((s) => ({ a: s?.a ?? i, b: j, lines }));
     } else if (e.key === "Enter" || e.key === " " || e.key === "c") {
       e.preventDefault();
       if (sel && e.shiftKey === false && i >= lo && i <= hi) setEditing(true);
@@ -162,11 +166,13 @@ export function ChangesPanel(props: { chat: Chat; revision: number; busy: boolea
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
+  const [err, setErr] = useState("");
   const load = useCallback(async () => {
     try {
       setCh(await api.changes(chat.id));
+      setErr("");
     } catch (e) {
-      props.onToast(String(e));
+      setErr(String(e));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.id]);
@@ -184,10 +190,11 @@ export function ChangesPanel(props: { chat: Chat; revision: number; busy: boolea
     [ch],
   );
 
-  const act = async (what: "commit" | "merge" | "pr") => {
+  const act = async (what: "commit" | "merge") => {
+    if (busy) return;
     setBusy(what);
     try {
-      const r = what === "commit" ? await api.commit(chat.id, msg) : what === "merge" ? await api.merge(chat.id) : await api.pr(chat.id);
+      const r = what === "commit" ? await api.commit(chat.id, msg) : await api.merge(chat.id);
       if (what === "commit") setMsg("");
       props.onToast(r);
       await load();
@@ -222,19 +229,21 @@ export function ChangesPanel(props: { chat: Chat; revision: number; busy: boolea
         <span>Changes</span>
         {ch?.isRepo && (
           <span className="dim small">
-            {ch.files.length} files · <span className="d-addt">+{totals.add}</span> <span className="d-delt">−{totals.del}</span>
+            {ch.files.length} file{ch.files.length === 1 ? "" : "s"} · <span className="d-addt">+{totals.add}</span> <span className="d-delt">−{totals.del}</span>
             {chat.base ? ` vs ${chat.base}` : " uncommitted"}
           </span>
         )}
         <span className="grow" />
-        <button className="c-x" title="Refresh" onClick={load}>↻</button>
-        <button className="c-x" title="Close (⌘D)" onClick={props.onClose}>×</button>
+        <button className="c-x" title="Refresh" aria-label="Refresh changes" onClick={load}>↻</button>
+        <button className="c-x" title="Close (⌘D)" aria-label="Close changes" onClick={props.onClose}>×</button>
       </div>
 
+      <div className="c-mid">
+      {err && <div className="c-empty dim" role="alert">Couldn't read the changes: {err} <button className="btn" onClick={load}>Try again</button></div>}
       {worktree && <PrPanel chat={chat} busy={props.busy} onToast={props.onToast} />}
       {ch?.isRepo && <PrFlow chat={chat} busy={props.busy} onToast={props.onToast} onChanged={load} />}
       {!ch ? (
-        <div className="c-empty dim">Loading…</div>
+        !err && <div className="c-empty dim">Loading…</div>
       ) : !ch.isRepo ? (
         <div className="c-empty dim">This folder isn't a git repo, so there's nothing to review.</div>
       ) : ch.files.length === 0 ? (
@@ -271,6 +280,7 @@ export function ChangesPanel(props: { chat: Chat; revision: number; busy: boolea
           {ch.truncated && <div className="dim small c-note">Diff is large; showing the first part.</div>}
         </div>
       )}
+      </div>
 
       {ch?.isRepo && (
         <div className="c-actions">
@@ -279,6 +289,7 @@ export function ChangesPanel(props: { chat: Chat; revision: number; busy: boolea
               <input
                 value={msg}
                 placeholder="Commit message"
+                aria-label="Commit message"
                 spellCheck={false}
                 onChange={(e) => setMsg(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && msg.trim() && act("commit")}

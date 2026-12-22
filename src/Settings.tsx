@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { SigninBrowserSetting, SmartRoutingSetting } from "./usageSmarts";
 import { PhoneSettings, ShareSettings } from "./PhoneSettings";
 import { PolishSettings } from "./prUi";
@@ -19,6 +19,7 @@ import { AutomationSettings } from "./automationUi";
 import { TeamCard } from "./raceUi";
 import { CommandsSettings, LeanSettingsCard } from "./leanUi";
 import { UnattendedSettings } from "./awayUi";
+import { usePage } from "./usePage";
 
 // Accounts first: it's where you start. Planned sections (see PLANNED) stay out of
 // the menu until they do something.
@@ -31,17 +32,17 @@ const PLANNED: Record<string, string> = {
 };
 const KEYWORDS: Record<string, string> = {
   Unattended: "keep awake sleep caffeinate safe commands allow ask rules permissions approvals",
-  "Menu bar": "menu bar tray top bar usage panel status percent limits compact",
-  Accounts: "accounts sign-in login usage limits",
-  Models: "models openrouter ollama kimi free api key chat",
-  Agents: "agents claude codex cursor grok opencode gemini install",
-  Lean: "lean mode tokens cheaper model compact cache budget claude.md skills mcp rtk router",
+  "Menu bar": "menu bar tray top bar usage panel status percent limits compact style text icon forecast runs out hidden accounts",
+  Accounts: "accounts sign-in login usage limits colour group separate shared folders add new delete web chat ssh server remote",
+  Models: "models openrouter ollama kimi free api key keys chat direct openai anthropic google gemini groq your own endpoint monthly limits caps spend local",
+  Agents: "agents claude codex cursor grok opencode gemini install permissions trust folders actions ask each time never ask autopilot automation continue limits second opinion checks",
+  Lean: "lean mode tokens cheaper model compact cache budget claude.md skills mcp rtk router plug-ins plugins hooks budgets short prompts",
   Commands: "commands slash / custom prompts sync claude code",
-  Extensions: "extensions mcp servers tools per account",
-  System: "system command line cli terminal corral install",
-  Appearance: "appearance font size density accent colour color motion animation terminal cursor voice talk speak speech read replies aloud kokoro dictation microphone",
+  Extensions: "extensions mcp servers tools per account skills plugins",
+  System: "system command line cli terminal corral install sign-in windows open source licences licenses notices credits",
+  Appearance: "appearance customize theme dark light backdrop intensity speed interface animations text size change review offer after polish font size density accent colour color motion animation terminal cursor voice talk speak speech read replies aloud kokoro dictation microphone",
   Phone: "phone iphone mobile app remote pair qr tailscale approvals slack discord alerts webhooks companion devices",
-  Data: "data storage archived delete stats privacy export import share",
+  Data: "data storage location archived chats restore delete stats privacy export import share team file conventions",
 };
 const COLORS = ["#7c9cff", "#5fd4a0", "#f2b56b", "#e07a9a", "#b28cff", "#6cc7d9", "#d9d36c", "#8a8a92"];
 const PROVIDERS = [
@@ -70,6 +71,8 @@ export function Settings(props: Props) {
     if (props.initial) setSection(props.initial);
   }, [props.initial]);
   const [q, setQ] = useState("");
+  const page = useRef<HTMLDivElement>(null);
+  usePage(page, false);
   const shown = SECTIONS.filter(
     (s) => {
       const hay = (s + " " + (PLANNED[s] ?? "") + " " + (KEYWORDS[s] ?? "")).toLowerCase();
@@ -78,9 +81,10 @@ export function Settings(props: Props) {
   );
 
   return (
-    <div className="settings">
+    <div className="settings" ref={page} role="region" aria-label="Settings">
       <nav className="s-nav">
-        <input className="s-search" placeholder="Search settings" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="s-search" placeholder="Search settings" aria-label="Search settings" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && shown[0]) setSection(shown[0]); }} />
+        {!shown.length && <p className="dim small s-none" role="status">No settings match</p>}
         {shown.map((s) => (
           <button key={s} className={"s-item" + (s === section ? " on" : "")} onClick={() => setSection(s)}>
             {s}
@@ -102,7 +106,7 @@ export function Settings(props: Props) {
           <div className="s-sec">
             <h2>Lean</h2>
             <p className="dim">Use less of each plan for the same work. Lean mode leaves out your personal plugins, skills and extra MCP servers, sends routine work to cheaper models and compacts long chats. In testing it used about 73% less.</p>
-            <LeanSettingsCard snap={props.snap} onChange={props.onChange} />
+            <LeanSettingsCard snap={props.snap} onChange={props.onChange} say={props.onError} />
           </div>
         ) : section === "Unattended" ? (
           <UnattendedSettings say={props.onError} />
@@ -241,7 +245,7 @@ function Accounts({ snap, usage, onChange, onSignIn, onError }: Props) {
     <div className="s-sec">
       <div className="tiles">
         <div className="tile"><div className="tl">Accounts</div><div className="tv"><i className="dot ok" />{snap.profiles.length} set up</div></div>
-        <div className="tile"><div className="tl">Running</div><div className="tv">{snap.running.length + snap.streaming.length} chats</div></div>
+        <div className="tile"><div className="tl">Running</div><div className="tv">{snap.running.length + snap.streaming.length} chat{snap.running.length + snap.streaming.length === 1 ? "" : "s"}</div></div>
         <div className="tile"><div className="tl">Agents installed</div><div className="tv">{installedCount} of {snap.agents.length - 2}</div></div>
       </div>
 
@@ -451,11 +455,13 @@ function Models({ onError, onChange }: { onError: (m: string) => void; onChange:
   const [orModels, setOrModels] = useState<ModelInfo[] | null>(null);
   const [olModels, setOlModels] = useState<ModelInfo[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
 
   const load = async () => {
-    const s = await api.providers().catch(() => ({}) as Record<string, boolean>);
+    setErr("");
+    const s = await api.providers().catch((e) => { setErr(String(e)); return {} as Record<string, boolean>; });
     setStatus(s);
-    api.models("openrouter").then(setOrModels).catch(() => setOrModels([]));
+    api.models("openrouter").then(setOrModels).catch((e) => { setOrModels(null); setErr(String(e)); });
     if (s.ollama) api.models("ollama").then(setOlModels).catch(() => setOlModels([]));
     else setOlModels(null);
   };
@@ -491,6 +497,7 @@ function Models({ onError, onChange }: { onError: (m: string) => void; onChange:
         provider they belong to.
       </p>
 
+      {err && <div className="card" role="alert">Couldn't load the models: {err} <button className="btn" onClick={load}>Try again</button></div>}
       <div className="card">
         <div className="card-h">
           <span>OpenRouter</span>
@@ -503,6 +510,7 @@ function Models({ onError, onChange }: { onError: (m: string) => void; onChange:
         <div className="row-in">
           <input
             type="password"
+            aria-label="OpenRouter key"
             value={key}
             placeholder={status?.openrouter ? "Replace key…" : "sk-or-…"}
             autoComplete="off"
@@ -547,7 +555,7 @@ function Models({ onError, onChange }: { onError: (m: string) => void; onChange:
         <p className="dim small">
           Free and fully local.{" "}
           {status?.ollama
-            ? `${olModels?.length ?? 0} models pulled.`
+            ? `${olModels?.length ?? 0} model${olModels?.length === 1 ? "" : "s"} pulled.`
             : "Start it with `ollama serve` (it's installed), then pull a model, e.g. `ollama pull gemma3`."}
         </p>
         {olModels && olModels.length > 0 && <div className="chips">{olModels.map((m) => <span key={m.id} className="chip">{m.name}</span>)}</div>}
@@ -581,7 +589,7 @@ function Agents({ snap, onChange }: { snap: Snapshot; onChange: () => Promise<un
           <div className="lbl">
             <span>Actions</span>
             <div className="seg">
-              {[["default", "Ask each time"], ["acceptEdits", "Allow file edits"], ["auto", "Auto"], ["bypassPermissions", "Never ask"]].map(([id, label]) => (
+              {[["default", "Ask each time"], ["acceptEdits", "Accept edits"], ["auto", "Auto"], ["bypassPermissions", "Never ask"]].map(([id, label]) => (
                 <button key={id} className={(snap.claude.permissionMode === id ? "on" : "") + (id === "bypassPermissions" ? " risky" : "")} onClick={() => api.setClaudePrefs({ ...snap.claude, permissionMode: id }).then(onChangeAgents)}>
                   {label}
                 </button>
@@ -968,6 +976,7 @@ function System({ onError }: { onError: (m: string) => void }) {
           your Claude accounts can use a different Google login.
         </p>
       </div>
+      <p className="dim small"><button className="st-link" onClick={() => api.openNotices().catch((e) => onError(String(e)))}>Open source licences</button></p>
     </div>
   );
 }
@@ -993,7 +1002,7 @@ function DirectKeys({ status, reload, onError }: { status: Record<string, boolea
       {rows.map((r) => (
         <div className="row-in" key={r.id}>
           <span className="dk-l">{r.label}</span>
-          <input type="password" autoComplete="off" spellCheck={false} value={vals[r.id] ?? ""}
+          <input type="password" autoComplete="off" spellCheck={false} aria-label={`${r.label} key`} value={vals[r.id] ?? ""}
             placeholder={status?.[r.id] ? "key saved ✓ · replace…" : r.ph}
             onChange={(e) => setVals({ ...vals, [r.id]: e.target.value })}
             onKeyDown={(e) => e.key === "Enter" && (vals[r.id] ?? "").trim() && save(r.id)} />
@@ -1004,13 +1013,13 @@ function DirectKeys({ status, reload, onError }: { status: Record<string, boolea
       <SpendCaps />
       <div className="card-sub">Your own endpoint (any OpenAI-compatible server)</div>
       <div className="row-in">
-        <input value={url} spellCheck={false} placeholder={status?.custom ? "address saved ✓ · replace…" : "http://localhost:1234/v1"} onChange={(e) => setUrl(e.target.value)} />
+        <input value={url} spellCheck={false} aria-label="Your endpoint's address" placeholder={status?.custom ? "address saved ✓ · replace…" : "http://localhost:1234/v1"} onChange={(e) => setUrl(e.target.value)} />
         <button className="btn" disabled={!url.trim()} onClick={async () => {
           try { await invoke("set_custom_url", { url }); setUrl(""); await reload(); } catch (e) { onError(String(e)); }
         }}>Save</button>
       </div>
       <div className="row-in">
-        <input type="password" autoComplete="off" value={vals.custom ?? ""} placeholder="Key (optional)" onChange={(e) => setVals({ ...vals, custom: e.target.value })} />
+        <input type="password" autoComplete="off" aria-label="Your endpoint's key" value={vals.custom ?? ""} placeholder="Key (optional)" onChange={(e) => setVals({ ...vals, custom: e.target.value })} />
         <button className="btn" disabled={!(vals.custom ?? "").trim()} onClick={() => save("custom")}>Save</button>
       </div>
     </div>

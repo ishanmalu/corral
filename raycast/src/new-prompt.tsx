@@ -20,7 +20,7 @@ export default function NewPrompt() {
 
   const submit = async (v: { target: string; account?: string; folder?: string; text: string; queue?: boolean }) => {
     const text = v.text.trim();
-    if (!text) return showToast(Toast.Style.Failure, "Write a prompt");
+    if (!text) { await showToast(Toast.Style.Failure, "Write a prompt"); return; }
     try {
       if (v.target === NEW) await call("new", { account: v.account, folder: v.folder || "~", prompt: text }, 60000);
       else await call(v.queue ? "queue" : "send", { chat: v.target, text }, 30000);

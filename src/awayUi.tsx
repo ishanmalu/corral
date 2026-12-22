@@ -169,6 +169,12 @@ export function UndoTurns({ chatId, say }: { chatId: string; say?: (m: string) =
     return () => document.removeEventListener("mousedown", close);
   }, [open, load]);
   useEffect(() => { setOpen(false); setArm(null); }, [chatId]);
+  // The header's "…" menu opens it when the button itself doesn't fit.
+  useEffect(() => {
+    const h = (e: Event) => { if ((e as CustomEvent<string>).detail === chatId) setOpen(true); };
+    window.addEventListener("corral-undo", h);
+    return () => window.removeEventListener("corral-undo", h);
+  }, [chatId]);
 
   const undo = async (c: Checkpoint) => {
     setBusy(true);

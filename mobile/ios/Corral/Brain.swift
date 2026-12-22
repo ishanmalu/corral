@@ -7,6 +7,10 @@ struct BrainView: View {
     @State private var liveOnly = false
     @State private var picked: ChatRow?
     @Environment(\.scenePhase) private var scenePhase
+    @ScaledMetric(relativeTo: .caption2) private var tall = 380.0
+    @Environment(\.accessibilityReduceMotion) private var still
+    /// What the graph has no room for.
+    var hidden: Int { store.chats.filter { !liveOnly || $0.state != "idle" }.count - projects.reduce(0) { $0 + $1.chats.count } }
     var anyLive: Bool { store.chats.contains { $0.state != "idle" } }
 
     struct Project: Identifiable { let id: String; var chats: [ChatRow] }
@@ -29,8 +33,11 @@ struct BrainView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     ConnectionBanner()
-                    graph.frame(height: 380)
+                    graph.frame(height: min(tall, 620))
                     legend
+                    if hidden > 0 {
+                        Text("\(hidden) more chat\(hidden == 1 ? "" : "s") in Chats. This shows the busiest ones.").font(.caption).foregroundStyle(Color.ink2)
+                    }
                     if !store.activity.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             SectionHeader(title: "Live", count: store.activity.count)
@@ -47,14 +54,14 @@ struct BrainView: View {
                                             ActivityStrip(a: a, expanded: true, plain: true)
                                         }
                                         .padding(12)
-                                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-                                    }.buttonStyle(.plain)
+                                        .card()
+                                    }.buttonStyle(.press)
                                 }
                             }
                         }
                     } else if store.state != nil {
                         Label("No agent is changing files right now.", systemImage: "moon.zzz")
-                            .font(.footnote).foregroundStyle(.secondary).padding(.top, 4)
+                            .font(.footnote).foregroundStyle(Color.ink2).padding(.top, 4)
                     }
                 }
                 .padding(.horizontal, 16).padding(.bottom, 24)
@@ -85,7 +92,7 @@ struct BrainView: View {
             let spots = layout(ps, center: center, R: R)
             ZStack {
                 // Sparks only move while an agent is live, at 30 fps; otherwise the graph is a still image.
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !anyLive || scenePhase != .active)) { t in
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !anyLive || still || scenePhase != .active)) { t in
                     Canvas { ctx, _ in
                         let time = t.date.timeIntervalSinceReferenceDate
                         for (i, p) in ps.enumerated() {
@@ -96,7 +103,7 @@ struct BrainView: View {
                             for (j, c) in p.chats.enumerated() {
                                 let cp = spots.chats[i][j]
                                 var l = Path(); l.move(to: pp); l.addLine(to: cp)
-                                let col = Color(hex: c.color)
+                                let col = Color.tint(c.color)
                                 ctx.stroke(l, with: .color(c.state == "idle" ? Color.primary.opacity(0.07) : col.opacity(0.55)), lineWidth: 1)
                                 if c.state != "idle" {
                                     // A spark running from the chat to its project, then on to the Mac.
@@ -112,7 +119,7 @@ struct BrainView: View {
                 // The Mac.
                 VStack(spacing: 2) {
                     Image(systemName: "laptopcomputer").font(.system(size: 20, weight: .medium))
-                    Text("\(store.working.count) live").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("\(store.working.count) live").font(.caption2.weight(.semibold)).foregroundStyle(Color.ink2)
                         .contentTransition(.numericText())
                 }
                 .frame(width: 70, height: 70)
@@ -125,7 +132,7 @@ struct BrainView: View {
                         .font(.caption2.weight(.semibold)).lineLimit(1)
                         .padding(.horizontal, 9).padding(.vertical, 5)
                         .glassEffect(live ? .regular.tint(Color.working.opacity(0.18)) : .regular, in: Capsule())
-                        .frame(maxWidth: 120)
+                        .frame(maxWidth: 120 * max(1, min(tall / 380, 1.5)))
                         .position(spots.project[i])
                         .transition(.scale.combined(with: .opacity))
                     ForEach(Array(p.chats.enumerated()), id: \.element.id) { j, c in
@@ -133,6 +140,7 @@ struct BrainView: View {
                             AgentBadge(agent: c.agent, provider: c.provider, size: 26, color: c.color)
                                 .overlay(alignment: .bottomTrailing) { StateDot(state: c.state).offset(x: 3, y: 3) }
                                 .opacity(c.state == "idle" ? 0.6 : 1)
+                                .tappable()
                         }
                         .buttonStyle(.plain)
                         .position(spots.chats[i][j])
@@ -142,7 +150,7 @@ struct BrainView: View {
                 }
                 if ps.isEmpty && store.state != nil {
                     Text(liveOnly ? "Nothing live right now" : "No chats yet")
-                        .font(.footnote).foregroundStyle(.secondary).offset(y: 60)
+                        .font(.footnote).foregroundStyle(Color.ink2).offset(y: 60)
                 }
             }
             .animation(.spring(response: 0.5, dampingFraction: 0.8), value: ps.map(\.id))
@@ -177,7 +185,7 @@ struct BrainView: View {
             legendDot(.waiting, "Needs you \(store.approvals.count)")
             legendDot(.secondary, "Idle \(store.chats.filter { $0.state == "idle" }.count)")
         }
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Color.ink2)
         .padding(.horizontal, 14).padding(.vertical, 8)
         .glassEffect(.regular, in: Capsule())
     }

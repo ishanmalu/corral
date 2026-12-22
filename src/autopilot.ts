@@ -68,7 +68,6 @@ export function parseTurns(t: string): { text: string; max: number } {
   return { text: m[1].trim(), max: Math.min(50, Math.max(1, Number(m[2]))) };
 }
 
-export const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 /** One-click prompts after a turn, typed into the chat. */
 export const NEXT_STEPS: { label: string; text: string }[] = [

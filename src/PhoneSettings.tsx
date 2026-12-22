@@ -214,7 +214,7 @@ export function ShareSettings({ onChange, onError }: { onChange: () => Promise<u
                 <div className="share-cmds">
                   <b>Will run on this Mac, check these:</b>
                   <ul>{pv.commands.map((c) => <li key={c}><code>{c}</code></li>)}</ul>
-                  <span className="dim small">New MCP servers start switched off; turn each on per account once you trust it.</span>
+                  <span className="dim small">New and changed MCP servers are switched off. Turn each on per account once you trust it, and add its keys again.</span>
                 </div>
               )}
             </ul>

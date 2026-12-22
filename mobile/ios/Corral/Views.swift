@@ -1,5 +1,6 @@
 import SwiftUI
 import VisionKit
+import AVFoundation
 
 @main
 struct CorralApp: App {
@@ -18,6 +19,7 @@ struct CorralApp: App {
             .tint(.accentC)
             .preferredColorScheme((Look(rawValue: look) ?? .corral).scheme)
             .fontDesign((Look(rawValue: look) ?? .corral).design)
+            .inked()
             // Rebuild every view so the palette, which reads the saved look, switches at once.
             .id(look)
             .overlay(alignment: .top) { ToastView() .environmentObject(store) }
@@ -31,18 +33,68 @@ struct CorralApp: App {
 
 // MARK: - Shared bits
 
+extension View {
+    /// This look's own text colours, also behind `.secondary` and `.tertiary`.
+    func inked() -> some View {
+        let i = Look.current.ink
+        return foregroundStyle(i.0, i.1, i.2)
+    }
+    /// What content sits on. Solid and quiet, so glass stays for what you press; the two glass looks keep glass.
+    @ViewBuilder func card(_ r: CGFloat = 20, tint: Color? = nil) -> some View {
+        let look = Look.current
+        let shape = RoundedRectangle(cornerRadius: look.radius == 22 ? r : look.radius, style: .continuous)
+        if look == .glass || look == .glassLight {
+            glassEffect(tint.map { .regular.tint($0.opacity(0.14)) } ?? .regular, in: shape)
+        } else {
+            background(tint.map { AnyShapeStyle($0.opacity(0.10)) } ?? AnyShapeStyle(.clear), in: shape)
+                .background(Color.card, in: shape)
+                .overlay(shape.strokeBorder(tint?.opacity(0.35) ?? Color.line, lineWidth: look == .win95 || look == .nokia ? 1.5 : 1))
+                .shadow(color: .black.opacity(look.light ? 0 : 0.28), radius: 10, y: 4)
+        }
+    }
+    /// At least 44 points to tap, however small it looks.
+    func tappable() -> some View { frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+}
+
+/// A card gives a little under the finger.
+struct PressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var still
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label.scaleEffect(c.isPressed && !still ? 0.975 : 1).opacity(c.isPressed ? 0.85 : 1)
+            .animation(.snappy(duration: 0.18), value: c.isPressed)
+    }
+}
+extension ButtonStyle where Self == PressStyle { static var press: PressStyle { PressStyle() } }
+
+/// Something didn't load: what went wrong, and another try.
+struct LoadError: View {
+    let text: String; let retry: () -> Void
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "wifi.exclamationmark").font(.system(size: 30, weight: .light)).foregroundStyle(Color.warn)
+            Text(text).font(.subheadline).multilineTextAlignment(.center)
+            Button("Try again", action: retry).buttonStyle(.glass)
+        }.frame(maxWidth: .infinity).padding(.horizontal, 30)
+    }
+}
+
 struct ToastView: View {
     @EnvironmentObject var store: Store
     var body: some View {
         if let t = store.toast {
-            Text(t)
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .glassEffect(.regular, in: Capsule())
-                .overlay(Capsule().stroke(Color.line))
-                .padding(.top, 8)
+            HStack(spacing: 10) {
+                Text(t).font(.subheadline.weight(.medium)).multilineTextAlignment(store.toastStays ? .leading : .center)
+                if store.toastStays {
+                    Button { withAnimation(.snappy) { store.toast = nil } } label: { Image(systemName: "xmark").font(.footnote.bold()).tappable() }
+                        .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                }
+            }
+                .inked()
+                .padding(.leading, 16).padding(.trailing, store.toastStays ? 4 : 16).padding(.vertical, store.toastStays ? 2 : 10)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.line))
+                .padding(.top, 8).padding(.horizontal, 16)
                 .transition(.move(edge: .top).combined(with: .opacity))
-                .accessibilityAddTraits(.updatesFrequently)
         }
     }
 }
@@ -50,14 +102,15 @@ struct ToastView: View {
 struct StateDot: View {
     let state: String
     @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var still
     var color: Color { state == "working" ? .working : state == "waiting" ? .waiting : .secondary.opacity(0.5) }
     var body: some View {
         Circle().fill(color).frame(width: 8, height: 8)
             .overlay(Circle().stroke(color.opacity(0.5), lineWidth: 6).scaleEffect(pulse ? 1.6 : 0.6).opacity(pulse ? 0 : 0.8).opacity(state == "idle" ? 0 : 1))
             // Only live chats pulse: an endless animation per idle row costs battery for nothing.
-            .onAppear { if state != "idle" { withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { pulse = true } } }
+            .onAppear { if state != "idle" && !still { withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { pulse = true } } }
             .onChange(of: state) { _, s in
-                if s == "idle" { withAnimation(.default) { pulse = false } }
+                if s == "idle" || still { withAnimation(.default) { pulse = false } }
                 else { withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { pulse = true } }
             }
             .accessibilityLabel(state)
@@ -72,27 +125,6 @@ struct Pill: View {
     }
 }
 
-struct Meter: View {
-    let label: String; let win: Win?
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(label).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Text(win.map { "\(Int($0.used))%" } ?? "0%").font(.caption.monospacedDigit()).contentTransition(.numericText()).animation(.snappy, value: win?.used)
-            }
-            GeometryReader { g in
-                let u = min(max((win?.used ?? 0) / 100, 0), 1)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.line)
-                    Capsule().fill(u > 0.85 ? Color.red : u > 0.6 ? Color.waiting : Color.accentC).frame(width: g.size.width * u)
-                }
-            }.frame(height: 6)
-            if let r = win?.resetsAt, r > 0 { Text("resets \(relative(r))").font(.caption2).foregroundStyle(.tertiary) }
-        }
-    }
-}
-
 // MARK: - Pairing
 
 struct PairView: View {
@@ -100,6 +132,14 @@ struct PairView: View {
     @State private var link = ""
     @State private var busy = false
     @State private var scanning = false
+    @State private var noCamera = false
+    @Environment(\.openURL) private var openURL
+
+    /// Asks for the camera first; a refused camera would only show a black page.
+    func scan() async {
+        guard await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable else { noCamera = true; return }
+        scanning = true
+    }
 
     var body: some View {
         ScrollView {
@@ -108,19 +148,19 @@ struct PairView: View {
                     Image(systemName: "circle.dotted.circle").font(.system(size: 44, weight: .light)).foregroundStyle(Color.accentC)
                     Text("Corral").font(.largeTitle.bold())
                     Text("Your coding agents, in your pocket. Approve requests, send prompts, run tasks and watch progress on your Mac.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.ink2)
                 }.padding(.top, 40)
 
                 VStack(alignment: .leading, spacing: 14) {
                     step(1, "On your Mac, open Corral › Settings › Phone and turn it on.")
-                    step(2, "Use your Tailscale address to connect from anywhere, or your Mac's Wi-Fi address at home.")
+                    step(2, "Install Tailscale on your Mac and this phone, then pick your Mac's Tailscale address. It's private and works from anywhere.")
                     step(3, "Scan the QR code, or copy the link and paste it here.")
                 }
                 .padding(16).background(Color.card, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.line))
 
                 if DataScannerViewController.isSupported {
-                    Button { scanning = true } label: {
-                        Label("Scan QR code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity).padding(.vertical, 6)
+                    Button { Task { await scan() } } label: {
+                        Label("Scan QR code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity).padding(.vertical, 6).foregroundStyle(Color.onAccent)
                     }.buttonStyle(.borderedProminent).controlSize(.large)
                 }
 
@@ -136,22 +176,28 @@ struct PairView: View {
                             .buttonStyle(.bordered)
                         Spacer()
                         Button { Task { busy = true; await store.pair(link); busy = false } } label: {
-                            if busy { ProgressView() } else { Text("Connect").bold().foregroundStyle(.black) }
+                            if busy { ProgressView() } else { Text("Connect").bold().foregroundStyle(link.isEmpty ? Color.ink2 : Color.onAccent) }
                         }
                         .buttonStyle(.borderedProminent).disabled(link.isEmpty || busy)
                     }
                 }
 
                 if let e = store.error {
-                    Label(e, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
+                    Label(e, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Color.warn)
                 }
+                Text("Corral shows new requests while it's open; it can't alert you once it's closed.")
+                    .font(.footnote).foregroundStyle(Color.ink3)
                 Text("Nothing goes through a server: your phone talks straight to your Mac. The link works once, then your phone gets its own key you can revoke from the Mac.")
-                    .font(.footnote).foregroundStyle(.tertiary)
+                    .font(.footnote).foregroundStyle(Color.ink3)
             }
             .padding(24)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.bg.ignoresSafeArea())
+        .alert("Corral can't use the camera", isPresented: $noCamera) {
+            Button("Open Settings") { if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Turn on Camera for Corral in Settings, or copy the link on your Mac and paste it here.") }
         .sheet(isPresented: $scanning) {
             QRScanner { code in
                 scanning = false
@@ -201,7 +247,7 @@ struct MainView: View {
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: 1) { ChatsView() }
             Tab("Brain", systemImage: "point.3.filled.connected.trianglepath.dotted", value: 2) { BrainView() }
             Tab("Tasks", systemImage: "checklist", value: 3) { TasksView() }
-            Tab("Usage", systemImage: "gauge.with.dots.needle.67percent", value: 4) { AccountView() }
+            Tab("Settings", systemImage: "gearshape.fill", value: 4) { AccountView() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .sensoryFeedback(.selection, trigger: tab)
@@ -232,8 +278,7 @@ struct BackdropView: View {
             case .vintage, .win95:
                 EmptyView()
             default:
-                RadialGradient(colors: [Color.accentC.opacity(0.16), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
-                RadialGradient(colors: [Color.working.opacity(0.07), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 380)
+                LinearGradient(colors: [Color.accentC.opacity(0.09), .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.45))
             }
         }.ignoresSafeArea()
     }
@@ -243,8 +288,8 @@ struct SectionHeader: View {
     let title: String; var count: Int? = nil; var trailing: AnyView? = nil
     var body: some View {
         HStack(spacing: 6) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            if let count { Text("\(count)").font(.caption.weight(.bold)).foregroundStyle(.tertiary).contentTransition(.numericText()) }
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink2)
+            if let count { Text("\(count)").font(.caption.weight(.bold)).foregroundStyle(Color.ink3).contentTransition(.numericText()) }
             Spacer()
             trailing
         }
@@ -261,17 +306,17 @@ struct ConnectionBanner: View {
             let head = e.components(separatedBy: ". ").first ?? e
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
+                    Image(systemName: "wifi.exclamationmark").foregroundStyle(Color.warn)
                     Text(head).font(.footnote.weight(.medium)).lineLimit(2)
                     Spacer(minLength: 4)
                     Button { retrying = true; Task { await store.refresh(); retrying = false } } label: {
                         if retrying { ProgressView().controlSize(.small) } else { Text("Retry").font(.footnote.bold()) }
                     }.buttonStyle(.glass).controlSize(.small)
                 }
-                if open { Text(e).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                if open { Text(e).font(.caption).foregroundStyle(Color.ink2).textSelection(.enabled) }
             }
             .padding(12)
-            .glassEffect(.regular.tint(Color.orange.opacity(0.18)), in: RoundedRectangle(cornerRadius: 18))
+            .card(18, tint: .warn)
             .onTapGesture { withAnimation(.snappy) { open.toggle() } }
             .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -287,25 +332,26 @@ struct NowView: View {
         let h = Calendar.current.component(.hour, from: .now)
         return h < 5 ? "Late night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"
     }
+    @State private var goTo: String?
     var body: some View {
         NavigationStack {
+            ScrollViewReader { page in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ConnectionBanner()
                     if store.state == nil && store.error == nil {
-                        HStack(spacing: 10) { ProgressView(); Text("Connecting to your Mac…").foregroundStyle(.secondary) }
+                        HStack(spacing: 10) { ProgressView(); Text("Connecting to your Mac…").foregroundStyle(Color.ink2) }
                             .frame(maxWidth: .infinity).padding(.vertical, 30)
+                    }
+                    if !store.approvals.isEmpty {
+                        SectionHeader(title: "Needs you", count: store.approvals.count).id("needs")
+                        ForEach(store.approvals) { ApprovalCard(a: $0).transition(.asymmetric(insertion: .scale(scale: 0.95).combined(with: .opacity), removal: .move(edge: .trailing).combined(with: .opacity))) }
                     }
                     if store.state != nil {
                         stats
-                        usageStrip
-                    }
-                    if !store.approvals.isEmpty {
-                        SectionHeader(title: "Needs you", count: store.approvals.count)
-                        ForEach(store.approvals) { ApprovalCard(a: $0).transition(.asymmetric(insertion: .scale(scale: 0.95).combined(with: .opacity), removal: .move(edge: .trailing).combined(with: .opacity))) }
                     }
                     if !store.working.isEmpty {
-                        SectionHeader(title: "Working", count: store.working.count)
+                        SectionHeader(title: "Working", count: store.working.count).id("working")
                         ForEach(store.working) { c in
                             NavigationLink(value: c) {
                                 VStack(spacing: 8) {
@@ -313,8 +359,8 @@ struct NowView: View {
                                     if let a = store.activity.first(where: { $0.chatId == c.id }) { ActivityStrip(a: a) }
                                 }
                                 .padding(12)
-                                .glassEffect(.regular.tint(Color(hex: c.color).opacity(0.12)).interactive(), in: RoundedRectangle(cornerRadius: 22))
-                            }.buttonStyle(.plain)
+                                .card()
+                            }.buttonStyle(.press)
                         }
                     }
                     if store.state != nil, store.approvals.isEmpty, store.working.isEmpty {
@@ -323,17 +369,37 @@ struct NowView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("All quiet").font(.subheadline.weight(.semibold))
                                 Text(store.chats.isEmpty ? "Start a chat on your Mac or add a task." : "No agent is working or waiting on you.")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(Color.ink2)
                             }
                             Spacer()
                             Button { tab = 3 } label: { Image(systemName: "plus") }.buttonStyle(.glass).accessibilityLabel("Add a task")
                         }
                         .padding(14)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                        .card()
                     }
+                    if store.state != nil { usageStrip }
+                    let left = store.tasks.filter { $0.status != "running" }
+                    if !left.isEmpty {
+                        SectionHeader(title: "Left to do", count: left.count, trailing: AnyView(Button("All") { tab = 3 }.font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentC)))
+                        Button { tab = 3 } label: {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(left.prefix(3)) { t in
+                                    HStack(spacing: 10) {
+                                        Image(systemName: t.yours == true ? "person.circle" : "circle").foregroundStyle(Color.ink2)
+                                        Text(t.title).font(.subheadline).lineLimit(1)
+                                        Spacer(minLength: 6)
+                                        if let f = t.fromTitle { Text(f).font(.caption).foregroundStyle(Color.ink2).lineLimit(1) }
+                                    }
+                                }
+                            }
+                            .padding(14).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            .card()
+                        }.buttonStyle(.press)
+                    }
+                    if store.state != nil { discover }
                     let recent = Array(store.chats.filter { $0.state == "idle" }.sorted { ($0.lastActive ?? 0) > ($1.lastActive ?? 0) }.prefix(6))
                     if !recent.isEmpty {
-                        SectionHeader(title: "Recent", trailing: AnyView(Button("All") { tab = 1 }.font(.caption.bold())))
+                        SectionHeader(title: "Recent", trailing: AnyView(Button("All") { tab = 1 }.font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentC)))
                         VStack(spacing: 0) {
                             ForEach(Array(recent.enumerated()), id: \.element.id) { i, c in
                                 NavigationLink(value: c) { ChatRowView(c: c).padding(.horizontal, 12).padding(.vertical, 10).contentShape(Rectangle()) }
@@ -341,12 +407,14 @@ struct NowView: View {
                                 if i < recent.count - 1 { Divider().padding(.leading, 56) }
                             }
                         }
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                        .card()
                     }
                 }
                 .padding(.horizontal, 16).padding(.bottom, 24)
                 .animation(.snappy, value: store.approvals.map(\.id))
                 .animation(.snappy, value: store.working.map(\.id))
+            }
+            .onChange(of: goTo) { _, id in if let id { withAnimation { page.scrollTo(id, anchor: .top) }; goTo = nil } }
             }
             .background(BackdropView())
             .navigationTitle(greeting)
@@ -355,11 +423,30 @@ struct NowView: View {
         }
     }
 
+    var discover: some View {
+        HStack(spacing: 10) {
+            NavigationLink { DesignsView() } label: { door("Design studio", "Make and pick designs", "paintbrush.pointed.fill") }
+            NavigationLink { NewsView() } label: { door("AI news", "Posts, models, articles", "newspaper.fill") }
+        }.buttonStyle(.press)
+    }
+    func door(_ title: String, _ sub: String, _ icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon).font(.body.weight(.semibold)).foregroundStyle(Color.accentC)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(sub).font(.caption).foregroundStyle(Color.ink2).lineLimit(1).minimumScaleFactor(0.85)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .card()
+    }
+
     var stats: some View {
-        GlassEffectContainer(spacing: 10) {
+        Group {
             HStack(spacing: 10) {
-                stat("\(store.approvals.count)", "Needs you", "hand.raised.fill", store.approvals.isEmpty ? .secondary : .waiting) { }
-                stat("\(store.working.count)", "Working", "bolt.fill", store.working.isEmpty ? .secondary : .working) { tab = 2 }
+                stat("\(store.approvals.count)", "Needs you", "hand.raised.fill", store.approvals.isEmpty ? .secondary : .waiting) { if store.approvals.isEmpty { tab = 1 } else { goTo = "needs" } }
+                stat("\(store.working.count)", "Working", "bolt.fill", store.working.isEmpty ? .secondary : .working) { if store.working.isEmpty { tab = 1 } else { goTo = "working" } }
                 stat("\(store.tasks.count)", "Tasks", "checklist", .accentC) { tab = 3 }
             }
         }
@@ -368,16 +455,16 @@ struct NowView: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(n).font(.title3.weight(.bold).monospacedDigit()).contentTransition(.numericText())
+                    Text(n).font(.title2.weight(.semibold).monospacedDigit()).contentTransition(.numericText())
                     Spacer()
                     Image(systemName: icon).font(.footnote.weight(.semibold)).foregroundStyle(c)
                 }
-                Text(label).font(.caption).foregroundStyle(.secondary)
+                Text(label).font(.caption).foregroundStyle(Color.ink2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .glassEffect(.regular.tint(c == .secondary ? .clear : c.opacity(0.14)).interactive(), in: RoundedRectangle(cornerRadius: 20))
-        }.buttonStyle(.plain)
+            .card()
+        }.buttonStyle(.press)
     }
 
     @ViewBuilder var usageStrip: some View {
@@ -388,15 +475,16 @@ struct NowView: View {
                     ForEach(u) { x in
                         Button { tab = 4 } label: {
                             HStack(spacing: 8) {
-                                Ring(value: (x.session?.used ?? 0) / 100, color: Color(hex: x.color), size: 26, line: 4)
+                                Ring(value: (x.session?.used ?? 0) / 100, color: Color.tint(x.color), size: 26, line: 4)
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(x.account).font(.caption.weight(.semibold)).lineLimit(1)
-                                    Text("\(Int(x.session?.used ?? 0))% · week \(Int(x.weekly?.used ?? 0))%").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                    Text("\(percent(x.session)) · week \(percent(x.weekly))").font(.caption2.monospacedDigit()).foregroundStyle(Color.ink2)
                                 }
                             }
                             .padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 7)
-                            .glassEffect(.regular.interactive(), in: Capsule())
-                        }.buttonStyle(.plain)
+                            .card(24)
+                        }.buttonStyle(.press)
+                            .accessibilityLabel("\(x.account): \(spoken("5 hour", x.session)), \(spoken("weekly", x.weekly))")
                     }
                 }
                 .padding(.vertical, 2)
@@ -406,11 +494,15 @@ struct NowView: View {
     }
 }
 
+/// "42%", or a dash when your Mac has no reading.
+func percent(_ w: Win?) -> String { w.map { "\(Int($0.used))%" } ?? "–" }
+func spoken(_ name: String, _ w: Win?) -> String { w.map { "\(name) limit, \(Int($0.used)) percent used" } ?? "\(name) limit, no reading" }
+
 struct Ring: View {
     let value: Double; let color: Color; var size: CGFloat = 44; var line: CGFloat = 6
     var body: some View {
         let v = min(max(value, 0), 1)
-        let c = v > 0.85 ? Color.red : v > 0.6 ? Color.waiting : color
+        let c = v > 0.85 ? Color.bad : v > 0.6 ? Color.waiting : color
         ZStack {
             Circle().stroke(Color.line, lineWidth: line)
             Circle().trim(from: 0, to: v).stroke(c, style: StrokeStyle(lineWidth: line, lineCap: .round)).rotationEffect(.degrees(-90))
@@ -430,33 +522,47 @@ struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 if let c = store.chats.first(where: { $0.id == a.chatId }) { AgentBadge(agent: c.agent, provider: c.provider, size: 28, color: c.color) }
-                else { Circle().fill(Color(hex: a.color)).frame(width: 8, height: 8) }
+                else { Circle().fill(Color.tint(a.color)).frame(width: 8, height: 8) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(a.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text("\(a.account) · \(a.folder)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("\(a.account) · \(a.folder)").font(.caption).foregroundStyle(Color.ink2).lineLimit(1)
                 }
                 Spacer()
                 if !a.tool.isEmpty { Pill(text: a.tool, color: .waiting) }
             }
-            Text(a.detail.isEmpty ? a.message : a.detail)
-                .font(.caption.monospaced()).lineLimit(expanded ? nil : 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(Color.inset, in: RoundedRectangle(cornerRadius: 12))
-                .onTapGesture { withAnimation(.snappy) { expanded.toggle() } }
+            let words = a.detail.isEmpty ? a.message : a.detail
+            // Never cut without saying so: what you can't see could be what matters.
+            let cut = words.count > 200 || words.split(separator: "\n", omittingEmptySubsequences: false).count > 5
+            VStack(alignment: .leading, spacing: 0) {
+                Text(words).font(.caption.monospaced()).lineLimit(cut && !expanded ? 5 : nil).frame(maxWidth: .infinity, alignment: .leading)
+                if cut {
+                    Button(expanded ? "Show less" : "Show all") { withAnimation(.snappy) { expanded.toggle() } }
+                        .font(.caption.weight(.semibold)).tappable()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, cut ? 0 : 10)
+            .background(Color.inset, in: RoundedRectangle(cornerRadius: 12))
+            if !a.hasDetail {
+                Text("The details didn't come through. Open this chat on your Mac to see what it wants before you allow it.")
+                    .font(.caption).foregroundStyle(Color.ink2)
+            }
             HStack(spacing: 8) {
                 NavigationLink(value: store.chats.first { $0.id == a.chatId } ?? ChatRow(id: a.chatId, title: a.title, account: a.account, color: a.color, agent: "", folder: a.folder, state: "waiting", running: true, queue: nil, pausedUntil: nil, lastActive: nil)) {
                     Image(systemName: "text.bubble")
                 }.buttonStyle(.glass).accessibilityLabel("Open chat")
                 Button(role: .destructive) { decide(false) } label: { Text("Deny").frame(maxWidth: .infinity) }
                     .buttonStyle(.glass).foregroundStyle(.primary)
-                Button { decide(true) } label: { Text("Allow").bold().frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent).tint(.working)
+                // Never allow what you can't see.
+                if a.hasDetail {
+                    Button { decide(true) } label: { Text("Allow").bold().frame(maxWidth: .infinity).foregroundStyle(Look.current.light ? .white : .black) }
+                        .buttonStyle(.glassProminent).tint(.working)
+                }
             }
             .disabled(busy).controlSize(.large)
         }
         .padding(14)
-        .glassEffect(.regular.tint(Color.waiting.opacity(0.14)), in: RoundedRectangle(cornerRadius: 24))
+        .card(22, tint: .waiting)
         .sensoryFeedback(.success, trigger: decided)
     }
     func decide(_ allow: Bool) {
@@ -476,17 +582,14 @@ struct ChatRowView: View {
             AgentBadge(agent: c.agent, provider: c.provider, size: 32, color: c.color)
                 .overlay(alignment: .bottomTrailing) { if c.state != "idle" { StateDot(state: c.state).padding(2).background(.ultraThinMaterial, in: Circle()).offset(x: 4, y: 4) } }
             VStack(alignment: .leading, spacing: 2) {
-                Text(c.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                HStack(spacing: 5) {
-                    Circle().fill(Color(hex: c.color)).frame(width: 6, height: 6)
-                    Text("\(c.account) · \(c.folder)").lineLimit(1)
-                }.font(.caption).foregroundStyle(.secondary)
+                Text(c.title).font(.body.weight(.medium)).lineLimit(1)
+                Text("\(c.account) · \(c.folder)").lineLimit(1).font(.caption).foregroundStyle(Color.ink2)
             }
             Spacer(minLength: 6)
             if c.state == "waiting" { Pill(text: "needs you", color: .waiting) }
             else if let q = c.queue, !q.isEmpty { Pill(text: "\(q.count) queued", color: .accentC) }
             else if c.state == "working" { Pill(text: "working", color: .working) }
-            else if let t = c.lastActive, t > 0 { Text(relative(Double(t))).font(.caption2).foregroundStyle(.tertiary) }
+            else if let t = c.lastActive, t > 0 { Text(relative(Double(t))).font(.caption2).foregroundStyle(Color.ink3) }
         }
     }
 }
@@ -497,6 +600,7 @@ struct ChatsView: View {
     @EnvironmentObject var store: Store
     @State private var q = ""
     @State private var filter = "All"
+    @State private var stopping: ChatRow?
     var accounts: [String] { Array(Set(store.chats.map(\.account))).sorted() }
     var filtered: [ChatRow] {
         let s = q.lowercased()
@@ -520,9 +624,9 @@ struct ChatsView: View {
                 ForEach(filtered) { c in
                     NavigationLink(value: c) { ChatRowView(c: c).padding(.vertical, 2) }
                         .listRowBackground(Color.clear)
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if c.state == "working" {
-                                Button(role: .destructive) { Task { await store.act("Stopped") { try await API.shared.stop(c.id) } } } label: { Label("Stop", systemImage: "stop.fill") }
+                                Button { stopping = c } label: { Label("Stop", systemImage: "stop.fill") }.tint(.red)
                             }
                         }
                 }
@@ -535,6 +639,9 @@ struct ChatsView: View {
             .searchable(text: $q, prompt: "Search chats")
             .refreshable { await store.refresh() }
             .navigationTitle("Chats")
+            .confirmationDialog("Stop \(stopping?.title ?? "this chat")?", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible, presenting: stopping) { c in
+                Button("Stop", role: .destructive) { Task { await store.act("Stopped") { try await API.shared.stop(c.id) } } }
+            } message: { _ in Text("The agent stops in the middle of what it's doing. The chat stays.") }
             .navigationDestination(for: ChatRow.self) { ChatDetail(chatId: $0.id) }
             .sensoryFeedback(.selection, trigger: filter)
         }
@@ -545,7 +652,7 @@ struct ChatsView: View {
                 HStack(spacing: 8) {
                     ForEach(["All", "Live"] + accounts, id: \.self) { f in
                         let on = filter == f
-                        let col = store.chats.first { $0.account == f }.map { Color(hex: $0.color) }
+                        let col = store.chats.first { $0.account == f }.map { Color.tint($0.color) }
                         Button { withAnimation(.snappy) { filter = f } } label: {
                             HStack(spacing: 5) {
                                 if let col { Circle().fill(col).frame(width: 7, height: 7) }
@@ -553,7 +660,8 @@ struct ChatsView: View {
                             }
                             .padding(.horizontal, 12).padding(.vertical, 7)
                             .glassEffect(on ? .regular.tint((col ?? .accentC).opacity(0.35)).interactive() : .regular.interactive(), in: Capsule())
-                        }.buttonStyle(.plain)
+                            .tappable()
+                        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
                 .padding(.horizontal, 16)
@@ -573,6 +681,12 @@ struct ChatDetail: View {
     @State private var sent = 0
     @FocusState private var focused: Bool
     @State private var showSummary = false
+    /// Follow new output only while you're at the bottom, so you can read back while the agent works.
+    @State private var atEnd = true
+    /// Output came in while you were reading further up.
+    @State private var unseen = false
+    @State private var failed: String?
+    @State private var tries = 0
     var chat: ChatRow? { store.chats.first { $0.id == chatId } }
 
     var body: some View {
@@ -580,11 +694,13 @@ struct ChatDetail: View {
             ScrollView {
                 VStack(spacing: 10) {
                     if let a = store.approval(for: chatId) { ApprovalCard(a: a) }
-                    if text.isEmpty {
+                    if text.isEmpty, !loaded, let failed {
+                        LoadError(text: failed) { self.failed = nil; tries += 1 }.padding(.top, 100)
+                    } else if text.isEmpty {
                         VStack(spacing: 10) {
-                            if loaded { Image(systemName: "text.bubble").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary) } else { ProgressView() }
+                            if loaded { Image(systemName: "text.bubble").font(.system(size: 34, weight: .light)).foregroundStyle(Color.ink2) } else { ProgressView() }
                             Text(loaded ? "No output yet" : "Loading output…").font(.headline)
-                            if loaded { Text("Send a message and Corral starts this chat on your Mac.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+                            if loaded { Text("Send a message and Corral starts this chat on your Mac.").font(.subheadline).foregroundStyle(Color.ink2).multilineTextAlignment(.center) }
                         }.frame(maxWidth: .infinity).padding(.top, 120).padding(.horizontal, 30)
                     } else {
                         Transcript(text: text)
@@ -594,7 +710,22 @@ struct ChatDetail: View {
                 .padding(.horizontal, 12).padding(.top, 8)
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: text) { _, _ in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
+            .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)
+            .onScrollPhaseChange { _, phase, c in
+                let g = c.geometry
+                atEnd = phase == .idle ? g.visibleRect.maxY >= g.contentSize.height - 60 : phase == .animating && atEnd
+                if atEnd { unseen = false }
+            }
+            .overlay(alignment: .bottom) {
+                if unseen {
+                    Button { atEnd = true; unseen = false; withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("end", anchor: .bottom) } } label: {
+                        Label("New output", systemImage: "arrow.down").font(.footnote.weight(.semibold)).frame(minHeight: 28)
+                    }
+                    .buttonStyle(.glass).padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .onChange(of: text) { _, _ in guard atEnd else { withAnimation(.snappy) { unseen = true }; return }; withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
             .scrollDismissesKeyboard(.interactively)
         }
         .safeAreaInset(edge: .bottom) { composer }
@@ -605,10 +736,10 @@ struct ChatDetail: View {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
                     HStack(spacing: 6) {
-                        if let c = chat { PixelLogo(key: Logo.key(agent: c.agent, provider: c.provider), size: 14, tint: Color(hex: c.color)) }
+                        if let c = chat { PixelLogo(key: Logo.key(agent: c.agent, provider: c.provider), size: 14, tint: Color.tint(c.color)) }
                         Text(chat?.title ?? "Chat").font(.subheadline.weight(.semibold)).lineLimit(1)
                     }
-                    HStack(spacing: 5) { StateDot(state: chat?.state ?? "idle"); Text(label).font(.caption2).foregroundStyle(.secondary) }
+                    HStack(spacing: 5) { StateDot(state: chat?.state ?? "idle"); Text(label).font(.caption2).foregroundStyle(Color.ink2) }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -623,9 +754,14 @@ struct ChatDetail: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .sheet(isPresented: $showSummary) { SummarySheet(chatId: chatId, title: chat?.title ?? "Chat").presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
-        .task(id: chatId) {
+        .task(id: "\(chatId) \(tries)") {
             while !Task.isCancelled {
-                if let r = try? await API.shared.live(chatId, rev: rev) { if r.changed { text = r.text ?? ""; rev = r.rev }; withAnimation { loaded = true } }
+                do {
+                    let r = try await API.shared.live(chatId, rev: rev)
+                    if r.changed { text = r.text ?? ""; rev = r.rev }
+                    failed = nil
+                    withAnimation { loaded = true }
+                } catch { if !Task.isCancelled { failed = error.localizedDescription } }
                 // Live output every 2 s while the agent works, 8 s when it's idle.
                 try? await Task.sleep(for: .seconds(chat?.state == "idle" ? 8 : 2))
             }
@@ -640,7 +776,7 @@ struct ChatDetail: View {
         VStack(spacing: 8) {
             if let q = chat?.queue, !q.isEmpty {
                 Label("\(q.count) prompt\(q.count == 1 ? "" : "s") queued for after this turn", systemImage: "text.badge.plus")
-                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+                    .font(.caption).foregroundStyle(Color.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
             }
             if let a = store.activity.first(where: { $0.chatId == chatId }), !a.changed.isEmpty {
                 ActivityStrip(a: a, expanded: true).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
@@ -654,6 +790,7 @@ struct ChatDetail: View {
                                     .font(.caption.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 7)
                                     .foregroundStyle(.primary)
                                     .glassEffect(.regular.interactive(), in: Capsule())
+                                    .tappable()
                             }
                         }
                     }
@@ -670,8 +807,8 @@ struct ChatDetail: View {
                     let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button { send(queue: chat?.state == "working") } label: {
                         Image(systemName: chat?.state == "working" ? "text.badge.plus" : "arrow.up")
-                            .font(.body.bold()).frame(width: 42, height: 42)
-                            .foregroundStyle(empty ? Color.secondary : Color.black)
+                            .font(.body.bold()).frame(width: 44, height: 44)
+                            .foregroundStyle(empty ? Color.ink2 : Color.onAccent)
                             .glassEffect(empty ? .regular : .regular.tint(Color.accentC).interactive(), in: Circle())
                     }
                     .disabled(empty || sending)
@@ -693,7 +830,7 @@ struct ChatDetail: View {
         sending = true
         Task {
             let ok = await store.act(queue ? "Queued" : "Sent") { try await API.shared.prompt(chatId, t, queue: queue) }
-            if ok { draft = ""; sent += 1 }
+            if ok { draft = ""; sent += 1; atEnd = true; unseen = false }
             sending = false
         }
     }
@@ -706,59 +843,86 @@ struct TasksView: View {
     @State private var adding = false
     @State private var agents: API.AgentsPayload?
     func loadAgents() async { agents = try? await API.shared.agents() }
-    var todo: [TaskRow] { store.tasks.filter { $0.status != "running" } }
+    @ViewBuilder var agentSections: some View {
+        if let a = agents, !a.agents.isEmpty {
+            Section {
+                ForEach(a.agents) { ag in
+                    HStack(spacing: 12) {
+                        PixelLogo(key: Logo.key(agent: ag.agent, provider: nil), size: 16)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ag.name).font(.subheadline)
+                            Text([ag.model, ag.schedule.map { _ in "scheduled" }, ag.folder.map { ($0 as NSString).lastPathComponent }].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(Color.ink2)
+                        }
+                        Spacer()
+                        if ag.folder != nil {
+                            Button { Task { await store.act("Started \(ag.name)") { try await API.shared.runAgent(ag.id) }; await loadAgents() } } label: { Image(systemName: "play.fill").foregroundStyle(Color.accentC).tappable() }
+                                .buttonStyle(.borderless).accessibilityLabel("Run \(ag.name)")
+                        }
+                    }
+                    .listRowBackground(Color.card)
+                }
+            } header: { head("Saved agents") }
+        }
+        if let runs = agents?.runs.prefix(6), !runs.isEmpty {
+            Section {
+                ForEach(Array(runs)) { r in
+                    HStack {
+                        Circle().fill(r.running ? Color.working : (r.outcome?.hasPrefix("skipped") ?? false) ? Color.ink2 : Color.accentC).frame(width: 7, height: 7)
+                        Text(r.name).font(.subheadline)
+                        Spacer()
+                        Text(r.running ? "working…" : r.outcome ?? r.changes ?? "no changes").font(.caption).foregroundStyle(Color.ink2).lineLimit(1)
+                    }
+                    .listRowBackground(Color.card)
+                }
+            } header: { head("Agent results") }
+        }
+    }
+    func head(_ s: String) -> some View { Text(s).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink2).textCase(nil).lineLimit(1) }
+    /// Yours; what chats left undone is listed per chat below.
+    var todo: [TaskRow] { store.tasks.filter { $0.status != "running" && $0.from == nil } }
+    var left: [(id: String, title: String, tasks: [TaskRow])] {
+        var out: [(id: String, title: String, tasks: [TaskRow])] = []
+        for t in store.tasks where t.status != "running" {
+            guard let f = t.from else { continue }
+            if let i = out.firstIndex(where: { $0.id == f }) { out[i].tasks.append(t) } else { out.append((f, t.fromTitle ?? "a chat", [t])) }
+        }
+        return out
+    }
     var running: [TaskRow] { store.tasks.filter { $0.status == "running" } }
     var body: some View {
         NavigationStack {
             List {
                 if store.error != nil { ConnectionBanner().listRowBackground(Color.clear).listRowSeparator(.hidden) }
-                if let a = agents, !a.agents.isEmpty {
-                    Section("Saved agents") {
-                        ForEach(a.agents) { ag in
-                            HStack(spacing: 12) {
-                                PixelLogo(key: Logo.key(agent: ag.agent, provider: nil), size: 16)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(ag.name).font(.subheadline)
-                                    Text([ag.model, ag.schedule.map { _ in "scheduled" }, ag.folder.map { ($0 as NSString).lastPathComponent }].compactMap { $0 }.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if ag.folder != nil {
-                                    Button { Task { await store.act("Started \(ag.name)") { try await API.shared.runAgent(ag.id) }; await loadAgents() } } label: { Image(systemName: "play.fill") }
-                                        .buttonStyle(.glass).controlSize(.small).accessibilityLabel("Run \(ag.name)")
-                                }
-                            }
-                            .listRowBackground(Color.card.opacity(0.6))
-                        }
-                    }
-                }
-                if let runs = agents?.runs.prefix(6), !runs.isEmpty {
-                    Section("Agent results") {
-                        ForEach(Array(runs)) { r in
-                            HStack {
-                                Circle().fill(r.running ? Color.working : (r.outcome?.hasPrefix("skipped") ?? false) ? Color.secondary : Color.accentC).frame(width: 7, height: 7)
-                                Text(r.name).font(.subheadline)
-                                Spacer()
-                                Text(r.running ? "working…" : r.outcome ?? r.changes ?? "no changes").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            .listRowBackground(Color.card.opacity(0.6))
-                        }
-                    }
-                }
                 if !running.isEmpty {
-                    Section("Running") { ForEach(running) { TaskLine(t: $0) } }
+                    Section { ForEach(running) { TaskLine(t: $0) } } header: { head("Running") }
                 }
                 if !todo.isEmpty { Section {
                     ForEach(todo) { TaskLine(t: $0) }
                 } header: {
-                    HStack { Text("To do"); Spacer(); if todo.count > 1 { Button("Start all") { Task { await store.act("Starting \(todo.count) tasks") { try await API.shared.startTask(nil) } } }.font(.caption.bold()).textCase(nil) } }
+                    HStack { head("To do"); Spacer(); if todo.count > 1 { Button("Start all") { Task { await store.act("Starting \(todo.count) tasks") { try await API.shared.startTask(nil) } } }.font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentC).textCase(nil) } }
                 } }
+                ForEach(left, id: \.id) { g in
+                    Section {
+                        ForEach(g.tasks) { TaskLine(t: $0) }
+                    } header: {
+                        HStack {
+                            head("Left in \(g.title)")
+                            Spacer()
+                            let n = g.tasks.filter { $0.yours != true }.count
+                            if n > 1 && store.chats.contains(where: { $0.id == g.id }) {
+                                Button("Continue all") { Task { await store.act("\(g.title) goes on with \(n) things") { try await API.shared.continueLeft(g.id) } } }.font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentC).textCase(nil)
+                            }
+                        }
+                    }
+                }
+                agentSections
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(BackdropView())
             .animation(.snappy, value: store.tasks.map(\.id))
-            .overlay { if store.state != nil && store.tasks.isEmpty && (agents?.agents.isEmpty ?? true) { ContentUnavailableView { Label("No tasks", systemImage: "checklist") } description: { Text("Add a task and an agent will pick it up on your Mac.") } actions: { Button("Add a task") { adding = true }.buttonStyle(.glassProminent) } } }
+            .overlay { if store.state != nil && store.tasks.isEmpty && (agents?.agents.isEmpty ?? true) { ContentUnavailableView { Label("No tasks", systemImage: "checklist") } description: { Text("What your chats leave undone lands here by itself. You can also add a task for an agent to pick up on your Mac.") } actions: { Button("Add a task") { adding = true }.buttonStyle(.glassProminent) } } }
             .navigationTitle("Tasks")
             .toolbar { Button { adding = true } label: { Image(systemName: "plus") }.accessibilityLabel("Add task") }
             .sheet(isPresented: $adding) { AddTask().presentationDetents([.medium, .large]) }
@@ -771,32 +935,52 @@ struct TasksView: View {
 struct TaskLine: View {
     @EnvironmentObject var store: Store
     let t: TaskRow
+    @State private var merging = false
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: t.status == "running" ? "circle.dotted.circle.fill" : "circle").font(.title3)
-                .foregroundStyle(t.status == "running" ? Color.working : .secondary)
+                .foregroundStyle(t.status == "running" ? Color.working : Color.ink2)
                 .symbolEffect(.rotate, isActive: t.status == "running")
             VStack(alignment: .leading, spacing: 3) {
                 Text(t.title).font(.subheadline).lineLimit(2)
                 HStack(spacing: 6) {
-                    PixelLogo(key: Logo.key(agent: t.agent, provider: nil), size: 12)
-                    Text(t.agent == "codex" ? "Codex" : "Claude Code").font(.caption).foregroundStyle(.secondary)
-                    if let n = t.note, !n.isEmpty { Text("· \(n)").font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
+                    if t.yours == true {
+                        Image(systemName: "person.fill").font(.caption2).foregroundStyle(Color.ink2).accessibilityHidden(true)
+                        Text("For you").font(.caption).foregroundStyle(Color.ink2)
+                    } else {
+                        PixelLogo(key: Logo.key(agent: t.agent, provider: nil), size: 12)
+                        Text(t.agent == "codex" ? "Codex" : "Claude Code").font(.caption).foregroundStyle(Color.ink2)
+                    }
+                    if let n = t.note, !n.isEmpty { Text("· \(n)").font(.caption).foregroundStyle(Color.ink3).lineLimit(1) }
                 }
             }
             Spacer()
+            if t.status != "running" && t.yours == true {
+                Button { Task { await store.act("Done") { try await API.shared.doneTask(t.id, merge: false) } } } label: { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Color.accentC).tappable() }
+                    .buttonStyle(.borderless).accessibilityLabel("Mark \(t.title) done")
+            } else if t.status != "running" {
+                Button { Task { await store.act("Started") { try await API.shared.startTask(t.id) } } } label: { Image(systemName: "play.fill").foregroundStyle(Color.accentC).tappable() }
+                    .buttonStyle(.borderless).accessibilityLabel("Start \(t.title)")
+            }
+        }
+        .listRowBackground(Color.card)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if t.status != "running" {
-                Button { Task { await store.act("Started") { try await API.shared.startTask(t.id) } } } label: { Image(systemName: "play.fill") }
-                    .buttonStyle(.glass).controlSize(.small).accessibilityLabel("Start")
-            }
-        }
-        .listRowBackground(Color.card.opacity(0.6))
-        .swipeActions(edge: .trailing) {
-            if t.status == "running" {
+                Button("Remove", role: .destructive) { Task { await store.act("Removed") { try await API.shared.removeTask(t.id) } } }
+            } else {
                 Button("Done") { Task { await store.act("Marked done") { try await API.shared.doneTask(t.id, merge: false) } } }.tint(.accentC)
-                Button("Merge") { Task { await store.act("Merged and done") { try await API.shared.doneTask(t.id, merge: true) } } }.tint(.working)
+                Button("Merge") { merging = true }.tint(.working)
             }
         }
+        .confirmationDialog("Merge \(t.title)?", isPresented: $merging, titleVisibility: .visible) {
+            Button("Merge and mark done") {
+                Task {
+                    // Say what your Mac says happened, not just that it answered.
+                    var said: String?
+                    if await store.act("Merged and done", { said = try await API.shared.doneTask(t.id, merge: true) }), let said { store.show(said) }
+                }
+            }
+        } message: { Text("Its changes go into the branch it started from.") }
     }
 }
 
@@ -819,8 +1003,8 @@ struct AddTask: View {
                     TextField("Describe the task", text: $prompt, axis: .vertical).lineLimit(3...8)
                 }
                 Section("Where") {
-                    if let e = loadError { Text(e).font(.footnote).foregroundStyle(.orange) }
-                    else if folders.isEmpty { Text("Loading your project folders…").foregroundStyle(.secondary) }
+                    if let e = loadError { Text(e).font(.footnote).foregroundStyle(Color.warn) }
+                    else if folders.isEmpty { Text("Loading your project folders…").foregroundStyle(Color.ink2) }
                     Picker("Project", selection: $folder) {
                         ForEach(folders, id: \.self) { f in Text(URL(fileURLWithPath: f).lastPathComponent).tag(f) }
                     }
@@ -835,7 +1019,9 @@ struct AddTask: View {
                     Button("Add", systemImage: "checkmark") {
                         busy = true
                         Task {
-                            let ok = await store.act(startNow ? "Task started" : "Task added") { try await API.shared.addTask(title: title, prompt: prompt, folder: folder, agent: agent, start: startNow) }
+                            var started = true
+                            let ok = await store.act(startNow ? "Task started" : "Task added") { started = try await API.shared.addTask(title: title, prompt: prompt, folder: folder, agent: agent, start: startNow) }
+                            if ok && !started { store.show("Task added, but it didn't start. Try Start in Tasks.", stays: true) }
                             busy = false
                             if ok { dismiss() }
                         }
@@ -852,6 +1038,7 @@ struct AddTask: View {
                 if folder.isEmpty { folder = folders.first ?? "" }
             }
         }
+        .overlay(alignment: .top) { ToastView() }
     }
 }
 
@@ -865,16 +1052,21 @@ struct AccountView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ConnectionBanner()
+                    SectionHeader(title: "Usage")
                     let usage = store.state?.usage ?? []
                     if usage.isEmpty {
                         Label("Usage shows up after an account runs a chat.", systemImage: "gauge.with.dots.needle.0percent")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            .font(.subheadline).foregroundStyle(Color.ink2)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                            .card()
                     } else {
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                            ForEach(usage) { u in usageCard(u) }
+                        VStack(spacing: 0) {
+                            ForEach(Array(usage.enumerated()), id: \.element.id) { i, u in
+                                usageRow(u)
+                                if i < usage.count - 1 { Divider().padding(.leading, 14) }
+                            }
                         }
+                        .card()
                     }
                     let paused = store.chats.filter { ($0.pausedUntil ?? 0) > 0 }
                     if !paused.isEmpty {
@@ -884,10 +1076,15 @@ struct AccountView: View {
                             Button("Continue all now") { Task { await store.act("Continuing paused chats") { try await API.shared.continueAll() } } }
                                 .buttonStyle(.glassProminent).frame(maxWidth: .infinity)
                         }
-                        .padding(12).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                        .padding(12).card()
                     }
                     SectionHeader(title: "Look")
                     LookPicker()
+                    SectionHeader(title: "Alerts")
+                    Label("Corral tells you about new requests while it's open. iOS pauses it in the background, so open it to see what needs you.", systemImage: "bell.badge")
+                        .font(.footnote).foregroundStyle(Color.ink2)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                        .card()
                     SectionHeader(title: "Connection")
                     VStack(spacing: 0) {
                         row("Mac", API.shared.base?.host() ?? "—", icon: "laptopcomputer")
@@ -896,51 +1093,49 @@ struct AccountView: View {
                         Divider().padding(.leading, 44)
                         Button(role: .destructive) { confirmUnpair = true } label: {
                             Label("Unpair this phone", systemImage: "iphone.slash").frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                        }.foregroundStyle(.red)
+                        }.foregroundStyle(Color.bad)
                     }
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                    .card()
                 }
                 .padding(.horizontal, 16).padding(.bottom, 24)
             }
             .background(BackdropView())
-            .navigationTitle("Usage")
+            .navigationTitle("Settings")
             .refreshable { await store.refresh() }
             .confirmationDialog("Unpair this phone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
                 Button("Unpair", role: .destructive) { Task { await store.unpair() } }
             } message: { Text("You'll need a new pairing link from Corral on your Mac.") }
         }
     }
-    func usageCard(_ u: Usage) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Circle().fill(Color(hex: u.color)).frame(width: 8, height: 8)
-                Text(u.account).font(.subheadline.weight(.semibold)).lineLimit(1)
+    func usageRow(_ u: Usage) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(u.account).font(.body.weight(.medium)).lineLimit(1)
+                if let r = u.session?.resetsAt, r > 0 { Text("resets \(relative(r))").font(.caption).foregroundStyle(Color.ink2) }
             }
-            HStack(spacing: 14) {
-                gauge("5h", u.session, Color(hex: u.color))
-                gauge("Week", u.weekly, Color(hex: u.color))
-            }
-            if let r = u.session?.resetsAt, r > 0 { Text("resets \(relative(r))").font(.caption2).foregroundStyle(.tertiary) }
+            Spacer(minLength: 8)
+            gauge("5 hours", "5 hour", u.session, Color.tint(u.color))
+            gauge("Week", "weekly", u.weekly, Color.tint(u.color))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .glassEffect(.regular.tint(Color(hex: u.color).opacity(0.10)), in: RoundedRectangle(cornerRadius: 22))
+        .padding(.horizontal, 14).padding(.vertical, 12)
     }
-    func gauge(_ label: String, _ w: Win?, _ c: Color) -> some View {
+    func gauge(_ label: String, _ said: String, _ w: Win?, _ c: Color) -> some View {
         VStack(spacing: 4) {
             ZStack {
-                Ring(value: (w?.used ?? 0) / 100, color: c, size: 50, line: 6)
-                Text("\(Int(w?.used ?? 0))").font(.caption.weight(.bold).monospacedDigit()).contentTransition(.numericText())
+                Ring(value: (w?.used ?? 0) / 100, color: c, size: 46, line: 5)
+                Text(percent(w)).font(.caption2.weight(.semibold).monospacedDigit()).minimumScaleFactor(0.7).lineLimit(1).frame(maxWidth: 34).contentTransition(.numericText())
             }
-            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(label).font(.caption2).foregroundStyle(Color.ink2)
         }
+        .frame(minWidth: 54)
+        .accessibilityElement(children: .ignore).accessibilityLabel(spoken(said, w))
     }
     func row(_ k: String, _ v: String, icon: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 20)
+            Image(systemName: icon).foregroundStyle(Color.ink2).frame(width: 20)
             Text(k)
             Spacer()
-            Text(v).foregroundStyle(.secondary).monospacedDigit()
+            Text(v).foregroundStyle(Color.ink2).monospacedDigit()
         }.padding(14)
     }
 }
@@ -954,33 +1149,34 @@ struct ActivityStrip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Label((a.project as NSString).lastPathComponent, systemImage: "folder.fill").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Label((a.project as NSString).lastPathComponent, systemImage: "folder.fill").font(.caption.weight(.medium)).foregroundStyle(Color.ink2)
                 if !a.changed.isEmpty {
-                    Text("\(a.changed.count) file\(a.changed.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
-                    Text("+\(a.changed.reduce(0) { $0 + $1.added })").font(.caption.monospacedDigit()).foregroundStyle(.green)
-                    Text("−\(a.changed.reduce(0) { $0 + $1.deleted })").font(.caption.monospacedDigit()).foregroundStyle(.red)
+                    Text("\(a.changed.count) file\(a.changed.count == 1 ? "" : "s")").font(.caption).foregroundStyle(Color.ink2)
+                    Text("+\(a.changed.reduce(0) { $0 + $1.added })").font(.caption.monospacedDigit()).foregroundStyle(Color.working)
+                    Text("−\(a.changed.reduce(0) { $0 + $1.deleted })").font(.caption.monospacedDigit()).foregroundStyle(Color.bad)
                 }
                 Spacer()
                 if expanded && !a.changed.isEmpty {
                     Button { withAnimation(.snappy) { open.toggle() } } label: {
-                        Image(systemName: "chevron.down").rotationEffect(.degrees(open ? 180 : 0))
-                    }.font(.caption).buttonStyle(.plain).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.down").rotationEffect(.degrees(open ? 180 : 0)).tappable()
+                    }.font(.caption).buttonStyle(.plain).foregroundStyle(Color.ink2).padding(.vertical, -12)
+                        .accessibilityLabel(open ? "Hide changed files" : "Show changed files")
                 }
             }
             if !a.action.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkle").font(.caption2).foregroundStyle(Color.working).symbolEffect(.pulse)
                     Text("\(a.tool) · \(a.file.map { ($0 as NSString).lastPathComponent } ?? a.action)")
-                        .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption.monospaced()).foregroundStyle(Color.ink2).lineLimit(1)
                 }
             }
             if open {
                 ForEach(a.changed.prefix(30), id: \.self) { f in
                     HStack(spacing: 6) {
-                        Text(f.status == "??" ? "new" : f.status).font(.caption2.bold()).foregroundStyle(f.status == "M" ? .orange : f.status == "D" ? .red : .green).frame(width: 30, alignment: .leading)
+                        Text(f.status == "??" ? "new" : f.status).font(.caption2.bold()).foregroundStyle(f.status == "M" ? Color.warn : f.status == "D" ? Color.bad : Color.working).frame(width: 30, alignment: .leading)
                         Text(f.path).font(.caption.monospaced()).lineLimit(1).truncationMode(.head)
                         Spacer()
-                        Text("+\(f.added) −\(f.deleted)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("+\(f.added) −\(f.deleted)").font(.caption2.monospacedDigit()).foregroundStyle(Color.ink2)
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -1015,7 +1211,7 @@ struct LookPicker: View {
                             }
                             .frame(width: 84, height: 58)
                             .overlay(RoundedRectangle(cornerRadius: min(l.radius, 10)).stroke(look == l.rawValue ? Color.accentC : Color.line, lineWidth: look == l.rawValue ? 2 : 1))
-                            Text(l.name).font(.caption.weight(.medium)).fontDesign(l.design).foregroundStyle(look == l.rawValue ? .primary : .secondary)
+                            Text(l.name).font(.caption.weight(.medium)).fontDesign(l.design).foregroundStyle(look == l.rawValue ? Color.primary : Color.ink2)
                         }
                     }
                     .buttonStyle(.plain)
@@ -1024,7 +1220,8 @@ struct LookPicker: View {
                 }
             }.padding(12)
         }
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+        .clipShape(RoundedRectangle(cornerRadius: min(20, Look.current.radius), style: .continuous))
+        .card()
     }
 }
 
@@ -1081,6 +1278,7 @@ struct SummarySheet: View {
     @State private var picked: Set<Int> = []
     @State private var openFile: String?
     @State private var busy = false
+    @State private var failed: String?
 
     var body: some View {
         NavigationStack {
@@ -1097,7 +1295,7 @@ struct SummarySheet: View {
                             section("Plan · \(done) of \(s.todos.count)") {
                                 ForEach(s.todos, id: \.self) { t in
                                     Label(t.content, systemImage: t.status == "completed" ? "checkmark.circle.fill" : t.status == "in_progress" ? "circle.dotted" : "circle")
-                                        .font(.callout).foregroundStyle(t.status == "completed" ? .secondary : .primary)
+                                        .font(.callout).foregroundStyle(t.status == "completed" ? Color.ink2 : Color.primary)
                                         .symbolRenderingMode(.hierarchical)
                                 }
                             }
@@ -1108,10 +1306,10 @@ struct SummarySheet: View {
                                     Button { withAnimation(.snappy) { openFile = openFile == f.path ? nil : f.path } } label: {
                                         HStack {
                                             Text((f.path as NSString).lastPathComponent).font(.callout.weight(.medium)).lineLimit(1)
-                                            Text((f.path as NSString).deletingLastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            Text((f.path as NSString).deletingLastPathComponent).font(.caption).foregroundStyle(Color.ink2).lineLimit(1)
                                             Spacer()
                                             Text("+\(f.added)").foregroundStyle(Color.working).font(.caption.monospacedDigit())
-                                            Text("−\(f.deleted)").foregroundStyle(.red).font(.caption.monospacedDigit())
+                                            Text("−\(f.deleted)").foregroundStyle(Color.bad).font(.caption.monospacedDigit())
                                         }
                                     }.buttonStyle(.plain)
                                     if openFile == f.path { diff(for: f.path, in: s.diff) }
@@ -1121,6 +1319,8 @@ struct SummarySheet: View {
                         if let r = s.reply, !r.isEmpty {
                             section("Last reply") { Text(LocalizedStringKey(r)).font(.callout).lineSpacing(3).textSelection(.enabled) }
                         }
+                    } else if let failed {
+                        LoadError(text: failed) { self.failed = nil; Task { await load() } }.padding(.top, 60)
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                     }
@@ -1131,20 +1331,28 @@ struct SummarySheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .refreshable { await load() }
         }
+        .overlay(alignment: .top) { ToastView() }
+        .inked()
         .task {
             while !Task.isCancelled { await load(); try? await Task.sleep(for: .seconds(4)) }
         }
     }
 
-    func load() async { if let x = try? await API.shared.summary(chatId) { withAnimation(.snappy) { s = x } } }
+    func load() async {
+        let x: API.Summary
+        do { x = try await API.shared.summary(chatId); failed = nil } catch { if !Task.isCancelled { failed = error.localizedDescription }; return }
+        // Picks belong to the question they were made on.
+        if x.question?.question != s?.question?.question || x.question?.options != s?.question?.options { picked = [] }
+        withAnimation(.snappy) { s = x }
+    }
 
     @ViewBuilder func section<C: View>(_ title: String, @ViewBuilder _ c: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink2)
             VStack(alignment: .leading, spacing: 8) { c() }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
+                .card(18)
         }
     }
 
@@ -1154,10 +1362,10 @@ struct SummarySheet: View {
         let mine = parts.first { $0.contains(" b/\(path)") } ?? ""
         let lines = mine.components(separatedBy: "\n").filter { ($0.hasPrefix("+") || $0.hasPrefix("-")) && !$0.hasPrefix("+++") && !$0.hasPrefix("---") }.prefix(60)
         return VStack(alignment: .leading, spacing: 1) {
-            if lines.isEmpty { Text("No preview for this file.").font(.caption).foregroundStyle(.secondary) }
+            if lines.isEmpty { Text("No preview for this file.").font(.caption).foregroundStyle(Color.ink2) }
             ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                Text(l).font(.system(size: 11, design: .monospaced)).lineLimit(2)
-                    .foregroundStyle(l.hasPrefix("+") ? Color.working : Color.red)
+                Text(l).font(.caption2.monospaced()).lineLimit(4)
+                    .foregroundStyle(l.hasPrefix("+") ? Color.working : Color.bad)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -1169,18 +1377,18 @@ struct SummarySheet: View {
         let multi = q.multiSelect == true
         return section(q.header ?? "Claude is asking") {
             Text(q.question).font(.body.weight(.semibold))
-            if multi { Text("Pick any that apply").font(.caption).foregroundStyle(.secondary) }
+            if multi { Text("Pick any that apply").font(.caption).foregroundStyle(Color.ink2) }
             ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
                 Button {
                     if multi { if picked.contains(i) { picked.remove(i) } else { picked.insert(i) } }
-                    else { send(["\(i + 1)"]) }
+                    else { send(["\(i + 1)"], q) }
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: multi ? (picked.contains(i) ? "checkmark.square.fill" : "square") : "\(i + 1).circle.fill")
                             .foregroundStyle(Color.accentC).font(.title3)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(o.label).font(.callout.weight(.medium))
-                            if let d = o.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary) }
+                            if let d = o.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(Color.ink2) }
                         }
                         Spacer(minLength: 0)
                     }
@@ -1189,7 +1397,7 @@ struct SummarySheet: View {
                 }.buttonStyle(.plain).disabled(busy)
             }
             if multi {
-                Button { send(picked.sorted().map { "\($0 + 1)" } + ["right", "enter"]) } label: {
+                Button { send(picked.sorted().map { "\($0 + 1)" } + ["right", "enter"], q) } label: {
                     Text(picked.isEmpty ? "Pick at least one" : "Send \(picked.count) answer\(picked.count == 1 ? "" : "s")").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent).disabled(picked.isEmpty || busy)
@@ -1197,10 +1405,10 @@ struct SummarySheet: View {
         }
     }
 
-    func send(_ keys: [String]) {
+    func send(_ keys: [String], _ q: API.Summary.Question) {
         busy = true
         Task {
-            if await store.act("Answered", { try await API.shared.answer(chatId, keys: keys) }) { picked = [] }
+            if await store.act("Answered", { try await API.shared.answer(chatId, keys: keys, since: q.since) }) { picked = [] }
             try? await Task.sleep(for: .seconds(1)); await load(); busy = false
         }
     }

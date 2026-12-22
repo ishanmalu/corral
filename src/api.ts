@@ -221,7 +221,15 @@ export interface NewProfile {
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed"; activeForm: string };
 export const api = {
   chatOptions: (id: string, opts: { model?: string; mode?: string }) => invoke<void>("chat_options", { id, model: opts.model ?? null, mode: opts.mode ?? null }),
+  artifacts: () => invoke<Artifact[]>("artifacts_list"),
+  artifactOpen: (url: string, profileId: string) => invoke<void>("artifact_open", { url, profileId }),
   chatTodos: (id: string) => invoke<Todo[]>("chat_todos", { id }),
+  /** A web link, in your browser. */
+  /** The licences of the open source parts Corral is built from. */
+  openNotices: () => invoke<void>("open_notices"),
+  openExternal: (url: string) => invoke<void>("open_external", { url }),
+  /** Writes a .md file at a path you picked in the save dialog. */
+  reportSave: (path: string, text: string) => invoke<void>("report_save", { path, text }),
   openFile: (cwd: string, path: string, line?: number, col?: number) => invoke<string>("open_file", { cwd, path, line: line ?? null, col: col ?? null }),
   state: () => invoke<Snapshot>("get_state"),
   addProfile: (input: NewProfile) => invoke<Profile>("add_profile", { input }),
@@ -239,7 +247,6 @@ export const api = {
   notify: (title: string, body: string, chat?: string) => invoke<void>("notify", { title, body, chat }),
   rename: (id: string, title: string) => invoke<void>("rename_chat", { id, title }),
   buffer: (id: string) => invoke<{ data: string; end: number }>("chat_buffer", { id }),
-  suggest: (profileId: string) => invoke<string[]>("suggest_folders", { profileId }),
   models: (provider: string) => invoke<ModelInfo[]>("list_models", { provider }),
   providers: () => invoke<Record<string, boolean>>("provider_status"),
   setKey: (provider: string, key: string) => invoke<void>("set_key", { provider, key }),
@@ -255,8 +262,6 @@ export const api = {
   changes: (id: string) => invoke<Changes>("chat_changes", { id }),
   commit: (id: string, message: string) => invoke<string>("chat_commit", { id, message }),
   merge: (id: string) => invoke<string>("chat_merge", { id }),
-  pr: (id: string) => invoke<string>("chat_pr", { id }),
-  search: (query: string) => invoke<{ chatId: string; title: string; snippet: string; source: string }[]>("search", { query }),
   mcpSave: (server: McpServer, secrets: Record<string, string>) => invoke<McpServer>("mcp_save", { server, secrets }),
   mcpDelete: (id: string) => invoke<void>("mcp_delete", { id }),
   mcpToggle: (id: string, profileId: string, on: boolean) => invoke<void>("mcp_toggle", { id, profileId, on }),
@@ -311,7 +316,8 @@ export const api = {
   reviewNotes: (id: string) => invoke<ReviewNotes | null>("review_notes", { id }),
   planStatus: () => invoke<Record<string, PlanStatus>>("plan_status"),
   chatContext: (ids: string[]) => invoke<Record<string, { used: number; window: number; model: string }>>("chat_context", { ids }),
-  answerApproval: (id: string, allow: boolean) => invoke<void>("answer_approval", { id, allow }),
+  /** `since`: the request you were shown, so a newer one isn't answered by mistake. */
+  answerApproval: (id: string, allow: boolean, since: number | null = null) => invoke<void>("answer_approval", { id, allow, since }),
 };
 
 export const onDelta = (cb: (id: string, text: string) => void) =>
@@ -347,3 +353,6 @@ export const onUsage = (cb: (profileId: string, json: string) => void) =>
 export function shortPath(p: string, home: string): string {
   return home && p.startsWith(home) ? "~" + p.slice(home.length) : p;
 }
+
+/** A Claude artifact one of your chats made or linked to. */
+export interface Artifact { url: string; title: string; chatId: string; profileId: string; chat: string }

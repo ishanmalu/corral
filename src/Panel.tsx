@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState }
 import { SwitchHint, useForecasts, type Forecast } from "./usageSmarts";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { blank } from "./approval";
 import { api, onAgent, onUsage, type Approval, type Chat, type Profile, type Sample, type Snapshot } from "./api";
 import { logoFor, PixelLogo } from "./Logo";
 import { ago, clockTime, eta, evenMark, parseUsage, SESSION_MS, STALE_MS, until, WEEK_MS, type Usage, type Window } from "./usage";
@@ -60,6 +61,7 @@ export function Panel() {
   const last = useRef(0);
   const timer = useRef<number | null>(null);
   const throttled = useCallback(() => {
+    if (document.hidden) return; // opening the panel loads everything
     const wait = 1000 - (Date.now() - last.current);
     if (wait <= 0) {
       last.current = Date.now();
@@ -98,7 +100,7 @@ export function Panel() {
     };
     window.addEventListener("keydown", keys);
     // Countdowns and "updated" times stay current while the panel is open.
-    const clock = window.setInterval(() => tick((n) => n + 1), 30_000);
+    const clock = window.setInterval(() => !document.hidden && tick((n) => n + 1), 30_000);
     return () => {
       subs.forEach((s) => s.then((f) => f()));
       window.removeEventListener("keydown", keys);
@@ -136,9 +138,9 @@ export function Panel() {
       history={history}
       chats={snap.chats}
       approvals={approvals}
-      onAnswer={(id, allow) => {
-        setApprovals((a) => a.filter((x) => x.chatId !== id));
-        api.answerApproval(id, allow).catch(() => {}).finally(load);
+      onAnswer={(a, allow) => {
+        setApprovals((l) => l.filter((x) => x !== a));
+        api.answerApproval(a.chatId, allow, a.since).catch(() => {}).finally(load);
       }}
     />
   );
@@ -155,7 +157,7 @@ interface ViewProps {
   history?: Record<string, Sample[]>;
   chats?: Chat[];
   approvals?: Approval[];
-  onAnswer?: (chatId: string, allow: boolean) => void;
+  onAnswer?: (a: Approval, allow: boolean) => void;
 }
 
 /** Pure layout, so it can be previewed without the app around it. */
@@ -187,7 +189,7 @@ export const PanelView = forwardRef<HTMLDivElement, ViewProps>(function PanelVie
             Needs permission <span className="dim">· {approvals.length}</span>
           </div>
           {approvals.map((a) => (
-            <div key={a.chatId} className="pn-ask">
+            <div key={`${a.chatId}:${a.since}`} className="pn-ask">
               <div className="pn-ask-who">
                 <span className="pn-dot" style={{ background: a.color || "var(--t3)" }} />
                 <span className="pn-ask-t">{a.title}</span>
@@ -198,10 +200,10 @@ export const PanelView = forwardRef<HTMLDivElement, ViewProps>(function PanelVie
                 {a.tool && <span className="pn-tool">{a.tool}</span>}
                 <span className="dim">{a.tool ? "" : a.message}</span>
               </div>
-              {a.detail && <pre className="pn-code">{a.detail}</pre>}
+              {blank(a.detail) ? <div className="dim small">Corral can't tell what this one is for. Open the chat to answer it.</div> : <pre className="pn-code">{a.detail}</pre>}
               <div className="pn-ask-btns">
-                <button className="pn-btn primary" onClick={() => onAnswer?.(a.chatId, true)} title="Allow this once">Allow</button>
-                <button className="pn-btn" onClick={() => onAnswer?.(a.chatId, false)}>Deny</button>
+                {!blank(a.detail) && <button className="pn-btn primary" onClick={() => onAnswer?.(a, true)} title="Allow this once">Allow</button>}
+                <button className="pn-btn" onClick={() => onAnswer?.(a, false)}>Deny</button>
                 <button className="pn-btn" onClick={() => api.panelOpen(a.chatId)} title="Open the chat in Corral">Open</button>
               </div>
             </div>

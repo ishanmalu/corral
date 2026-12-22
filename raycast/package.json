@@ -6,7 +6,7 @@
   "icon": "icon.png",
   "author": "ishanmalu",
   "categories": ["Developer Tools"],
-  "license": "UNLICENSED",
+  "license": "MIT",
   "commands": [
     { "name": "limits", "title": "Corral: Limits", "description": "Usage and reset times for every account", "mode": "view" },
     { "name": "continue-all", "title": "Corral: Continue All", "description": "Continue every chat paused for a limit", "mode": "no-view" },
@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "@types/node": "20.8.10",
-    "@types/react": "18.3.3",
+    "@types/react": "19.0.10",
     "typescript": "^5.4.5"
   },
   "scripts": {

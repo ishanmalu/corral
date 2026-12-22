@@ -41,14 +41,14 @@ impl Core {
             .tasks
             .iter()
             .filter(|t| t.status == crate::tasks::TODO || t.status == crate::tasks::RUNNING)
-            .map(|t| json!({ "id": t.id, "title": t.title, "status": t.status, "agent": t.agent, "note": t.note, "chatId": t.chat_id }))
+            .map(|t| json!({ "id": t.id, "title": t.title, "status": t.status, "agent": t.agent, "note": t.note, "chatId": t.chat_id, "from": t.from, "fromTitle": t.from_title, "yours": t.yours }))
             .collect();
         json!({ "tasks": tasks })
     }
 
-    /// Starts every To do task (up to `max`). Returns how many started and the errors.
+    /// Starts every To do task you added (up to `max`), not what chats left undone. Returns how many started and the errors.
     pub fn start_queued_tasks(&self, max: usize) -> (usize, Vec<String>) {
-        let todo: Vec<(String, String)> = self.task_board().tasks.iter().filter(|t| t.status == crate::tasks::TODO).map(|t| (t.id.clone(), t.title.clone())).collect();
+        let todo: Vec<(String, String)> = self.task_board().tasks.iter().filter(|t| t.status == crate::tasks::TODO && t.from.is_none()).map(|t| (t.id.clone(), t.title.clone())).collect();
         let mut n = 0;
         let mut errs = vec![];
         for (id, title) in todo.into_iter().take(max) {

@@ -118,6 +118,13 @@ fn prune(repo: &Path, chat: &str) {
     }
 }
 
+/// Drops all of a chat's snapshots (the chat was deleted for good).
+pub(crate) fn forget(repo: &Path, chat: &str) {
+    for (r, _, _) in refs(repo, chat) {
+        let _ = git(repo, None, &["update-ref", "-d", &r], None);
+    }
+}
+
 fn changed(repo: &Path, a: &str, b: &str) -> Vec<String> {
     git(repo, None, &["diff-tree", "-r", "--name-only", "--no-renames", a, b], None).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
 }
@@ -286,6 +293,9 @@ mod tests {
             create(&d, "chat1", "x").unwrap();
         }
         assert_eq!(refs(&d, "chat1").len(), KEEP);
+        create(&d, "chat2", "x").unwrap();
+        forget(&d, "chat1");
+        assert_eq!((refs(&d, "chat1").len(), refs(&d, "chat2").len()), (0, 1));
         assert!(repo_root(&std::env::temp_dir().join("surely-not-a-repo-corral")).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }

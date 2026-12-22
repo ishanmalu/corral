@@ -67,11 +67,17 @@ fn file(dir: &Path) -> PathBuf {
 }
 
 fn load(dir: &Path) -> Vec<Race> {
-    std::fs::read_to_string(file(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    store::read_json(&file(dir))
 }
 
-fn save(dir: &Path, races: &[Race]) -> Result<(), String> {
-    store::write_private(&file(dir), &serde_json::to_string_pretty(races).map_err(|e| e.to_string())?)
+/// Changes the saved list as it is now (checks and merges take minutes; you may have decided meanwhile).
+fn edit<T>(dir: &Path, f: impl FnOnce(&mut Vec<Race>) -> T) -> Result<T, String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut all = load(dir);
+    let r = f(&mut all);
+    store::write_private(&file(dir), &serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?)?;
+    Ok(r)
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -166,9 +172,7 @@ impl Core {
             lanes.push(Lane { chat_id: chat.id, profile_id: p.clone(), check: None });
         }
         let race = Race { id: crate::new_id(), task: task.into(), check: check.trim().into(), created_at: now(), lanes, kept: None };
-        let mut all = load(&self.data_dir);
-        all.push(race.clone());
-        save(&self.data_dir, &all)?;
+        edit(&self.data_dir, |all| all.push(race.clone()))?;
         for l in &race.lanes {
             // Fails only before the app's ready; the chat opens and you send it yourself.
             let _ = self.send_prompt(&l.chat_id, task);
@@ -181,34 +185,40 @@ impl Core {
         load(&self.data_dir).into_iter().find(|r| r.id == id).ok_or("Race not found.".into())
     }
 
-    fn put_race(&self, race: &Race) -> Result<(), String> {
-        let mut all = load(&self.data_dir);
-        match all.iter_mut().find(|r| r.id == race.id) {
-            Some(r) => *r = race.clone(),
-            None => all.push(race.clone()),
-        }
-        save(&self.data_dir, &all)
+    /// Saves a change to one race and returns it. An error when it was forgotten meanwhile.
+    fn edit_race(&self, id: &str, f: impl FnOnce(&mut Race)) -> Result<Race, String> {
+        edit(&self.data_dir, |all| {
+            let r = all.iter_mut().find(|r| r.id == id)?;
+            f(r);
+            Some(r.clone())
+        })?
+        .ok_or("Race not found.".into())
     }
 
     /// Runs the race's check in each lane's worktree. Blocks (up to 10 min per lane).
     pub fn race_check(&self, id: &str) -> Result<RaceView, String> {
-        let mut race = self.race(id)?;
+        let race = self.race(id)?;
         if race.check.is_empty() {
             return Err("This race has no check command.".into());
         }
-        for l in race.lanes.iter_mut() {
+        let mut done = vec![];
+        for l in &race.lanes {
             let (dir, _) = self.chat_dir(&l.chat_id)?;
             let (ok, out) = crate::automation::run_check(&race.check, &dir, Duration::from_secs(600));
-            l.check = Some((ok, crate::automation::tail_lines(&out, 12)));
+            done.push((ok, crate::automation::tail_lines(&out, 12)));
         }
-        self.put_race(&race)?;
+        let race = self.edit_race(id, |r| {
+            for (l, c) in r.lanes.iter_mut().zip(done) {
+                l.check = Some(c);
+            }
+        })?;
         Ok(self.race_view(&race))
     }
 
     /// Keeps lane `keep`: commits its work, merges its branch into the branch the
     /// race started from, then throws the other lane's worktree and branch away.
     pub fn race_keep(&self, id: &str, keep: usize) -> Result<String, String> {
-        let mut race = self.race(id)?;
+        let race = self.race(id)?;
         if race.kept.is_some() {
             return Err("This race is already decided.".into());
         }
@@ -229,8 +239,7 @@ impl Core {
                 self.discard_lane(l);
             }
         }
-        race.kept = Some(keep);
-        self.put_race(&race)?;
+        self.edit_race(id, |r| r.kept = Some(keep))?;
         Ok(merged)
     }
 
@@ -238,6 +247,10 @@ impl Core {
     fn discard_lane(&self, l: &Lane) {
         let Ok((dir, chat)) = self.chat_dir(&l.chat_id) else { return };
         let _ = self.archive_chat(&l.chat_id);
+        // A chat that picked this lane's work up still needs the folder.
+        if crate::in_use(&self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &chat.id, &chat.cwd) {
+            return;
+        }
         if let (Some(o), Some(b)) = (&chat.origin, &chat.branch) {
             let root = Path::new(o);
             let _ = git(root, &["worktree", "remove", "--force", &dir.to_string_lossy()]);
@@ -252,9 +265,7 @@ impl Core {
     /// Drops a race from the list; both chats stay as they are.
     pub fn race_forget(&self, id: &str) -> Result<(), String> {
         safe_id(id)?;
-        let mut all = load(&self.data_dir);
-        all.retain(|r| r.id != id);
-        save(&self.data_dir, &all)
+        edit(&self.data_dir, |all| all.retain(|r| r.id != id))
     }
 }
 
@@ -297,6 +308,22 @@ mod tests {
         assert_eq!(v.lanes[1].check.as_ref().map(|c| c.0), Some(false));
         assert_eq!(v.lanes[0].files, 1);
         assert_eq!(v.lanes[0].tokens, None, "shell lanes have no token logs");
+
+        // Keep and Forget pressed while a check runs: the check saves only its own result.
+        let slow = Race { id: "slow1".into(), check: "sleep 1".into(), lanes: r.lanes.iter().map(|l| Lane { chat_id: l.chat_id.clone(), ..Default::default() }).collect(), ..Default::default() };
+        edit(&core.data_dir, |all| all.push(slow)).unwrap();
+        std::thread::scope(|s| {
+            let check = s.spawn(|| core.race_check("slow1"));
+            std::thread::sleep(Duration::from_millis(300));
+            core.edit_race("slow1", |r| r.kept = Some(1)).unwrap();
+            let v = check.join().unwrap().unwrap();
+            assert!(v.kept == Some(1) && v.lanes[0].check.is_some());
+            let check = s.spawn(|| core.race_check("slow1"));
+            std::thread::sleep(Duration::from_millis(300));
+            core.race_forget("slow1").unwrap();
+            assert!(check.join().unwrap().is_err());
+        });
+        assert_eq!(core.races().len(), 1, "a forgotten race stays forgotten");
 
         let loser_branch = v.lanes[1].branch.clone().unwrap();
         for d in &dirs {

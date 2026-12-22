@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Chat, Profile } from "./api";
 import type { Hooked } from "./Sidebar";
 import { clockTime, cost, dollars, short } from "./usage";
+import { useArm } from "./useArm";
 import "./usageSmarts.css";
 
 type Tok = { input: number; output: number; cacheWrite: number; cacheRead: number };
@@ -18,7 +19,6 @@ export const smartsApi = {
   forecasts: () => invoke<Record<string, Forecast>>("limit_forecasts"),
   smartRouting: () => invoke<boolean>("smart_routing"),
   setSmartRouting: (on: boolean) => invoke<void>("set_smart_routing", { on }),
-  handoffSummary: (id: string) => invoke<string>("handoff_summary", { id }),
   handoffChat: (id: string, to: string | null = null) => invoke<Chat>("handoff_chat", { id, to }),
 };
 
@@ -198,11 +198,9 @@ export function cacheLeft(chatId: string, p: Profile | undefined, now = Date.now
   return Math.max(0, Math.round((at + cacheWindowMs(p) - now) / 60_000));
 }
 
-/** Asks before an action that throws away a warm cache. True to go ahead. */
-export function confirmCacheLoss(chatId: string, p: Profile | undefined, what: string): boolean {
-  const left = cacheLeft(chatId, p);
-  if (!left) return true;
-  return window.confirm(`This chat's prompt cache is warm (~${left} min left).\n${what} starts a cold cache, so the next reply re-reads the whole conversation at full price and counts more against limits.\n\nGo ahead?`);
+/** What the button says before an action throws away a warm cache (it takes a second click). Undefined: nothing to lose. */
+export function cacheWarning(chatId: string, p: Profile | undefined): string | undefined {
+  return cacheLeft(chatId, p) ? "Cache is warm, next reply costs more. Move?" : undefined;
 }
 
 // ---- the strip under the chat header ---------------------------------------------
@@ -233,8 +231,11 @@ export function SmartsBar(props: {
   const fc = props.forecast;
   const soon = fc?.first && fc.first - Date.now() < 90 * 60_000 ? fc.first : null;
 
+  const [armed, arm] = useArm(4000);
+  const [handing, setHanding] = useState(false);
   const handoff = async (to: string | null) => {
-    if (to && !confirmCacheLoss(chat.id, profile, "Moving to another account")) return;
+    if (handing || (to && cacheWarning(chat.id, profile) && !arm(to))) return;
+    setHanding(true);
     try {
       const c = await smartsApi.handoffChat(chat.id, to);
       await props.refresh();
@@ -242,6 +243,8 @@ export function SmartsBar(props: {
       props.say(`Fresh chat${to ? ` on ${props.profiles.find((p) => p.id === to)?.name}` : ""} · handoff summary sent`);
     } catch (e) {
       props.say(String(e));
+    } finally {
+      setHanding(false);
     }
   };
 
@@ -268,7 +271,7 @@ export function SmartsBar(props: {
           {profile.name} runs out ~{clockTime(soon!)} at this pace
           {fc?.switchTo && claude && (
             <>
-              <button onClick={() => handoff(fc.switchTo![0])} title="Fresh chat on that account, seeded with a summary of this one">Continue on {fc.switchTo[1]}</button>
+              <button disabled={handing} onClick={() => handoff(fc.switchTo![0])} title="Fresh chat on that account, seeded with a summary of this one">{armed === fc.switchTo[0] ? cacheWarning(chat.id, profile) ?? "Move?" : `Continue on ${fc.switchTo[1]}`}</button>
             </>
           )}
           <button className="x" aria-label="Dismiss" onClick={() => setHid("lim")}>×</button>
@@ -278,7 +281,7 @@ export function SmartsBar(props: {
         <span className="us-warn">
           Context {pct}% full
           <button disabled={!props.idle} title={props.idle ? "Summarise the conversation in place" : "Wait for the turn to end"} onClick={() => props.send("/compact")}>/compact</button>
-          <button title="New chat in this folder, seeded with a summary of this one" onClick={() => handoff(null)}>Fresh chat with handoff</button>
+          <button disabled={handing} title="New chat in this folder, seeded with a summary of this one" onClick={() => handoff(null)}>Fresh chat with handoff</button>
           <button className="x" aria-label="Dismiss" onClick={() => setHid("ctx")}>×</button>
         </span>
       )}

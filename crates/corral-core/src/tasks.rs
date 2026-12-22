@@ -4,8 +4,7 @@
 //! the task moves to Review (after its optional done-check command runs).
 use crate::{new_id, now, safe_id, Core};
 use serde::{Deserialize, Serialize};
-use std::os::unix::process::CommandExt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const TODO: &str = "todo";
 pub const RUNNING: &str = "running";
@@ -38,6 +37,20 @@ pub struct Task {
     pub order: i64,
     pub created_at: u64,
     pub updated_at: u64,
+    /// The chat that left this undone (leftovers.rs). None: you added it.
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub from_title: Option<String>,
+    /// The step as the agent worded it, to find it again when a turn ends.
+    #[serde(default)]
+    pub left: Option<String>,
+    /// plan | reply
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Only you can do it.
+    #[serde(default)]
+    pub yours: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -59,6 +72,16 @@ pub struct Board {
     pub auto_dispatch: bool,
     #[serde(default = "two")]
     pub max_running: u32,
+    /// Put what chats leave undone in To do.
+    #[serde(default = "yes")]
+    pub collect_left: bool,
+    /// Collected steps you deleted ("chat|step").
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn two() -> u32 {
@@ -67,7 +90,7 @@ fn two() -> u32 {
 
 impl Default for Board {
     fn default() -> Self {
-        Self { tasks: vec![], auto_dispatch: false, max_running: 2 }
+        Self { tasks: vec![], auto_dispatch: false, max_running: 2, collect_left: true, hidden: vec![] }
     }
 }
 
@@ -87,51 +110,6 @@ pub struct TaskInput {
 /// One line: typed into a terminal, a newline would send the prompt early.
 fn one_line(p: &str) -> String {
     p.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Runs `cmd` in `dir` through the shell, killed after `limit`. (passed, output tail)
-pub fn run_check(dir: &str, cmd: &str, limit: Duration) -> (bool, String) {
-    let child = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("{cmd} 2>&1"))
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .process_group(0)
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => return (false, format!("couldn't run: {e}")),
-    };
-    let mut out = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(o) = out.as_mut() {
-            let _ = std::io::Read::read_to_string(o, &mut s);
-        }
-        s
-    });
-    let start = Instant::now();
-    let mut timed_out = false;
-    let ok = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st.success(),
-            Ok(None) if start.elapsed() > limit => {
-                timed_out = true;
-                // The whole group, so a grandchild can't keep the pipe open.
-                let _ = std::process::Command::new("kill").args(["-9", &format!("-{}", child.id())]).status();
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => break false,
-        }
-    };
-    let text = reader.join().unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    let tail = lines[lines.len().saturating_sub(30)..].join("\n");
-    (ok, if timed_out { format!("{tail}\n(timed out)").trim().to_string() } else { tail })
 }
 
 impl Core {
@@ -186,7 +164,7 @@ impl Core {
                 }
                 None => {
                     let order = db.tasks.tasks.iter().filter(|t| t.status == TODO).map(|t| t.order).max().unwrap_or(0) + 1;
-                    let t = Task { id: new_id(), title, prompt, folder, agent: input.agent, check, status: TODO.into(), chat_id: None, check_result: None, note: None, order, created_at: now(), updated_at: now() };
+                    let t = Task { id: new_id(), title, prompt, folder, agent: input.agent, check, status: TODO.into(), chat_id: None, check_result: None, note: None, order, created_at: now(), updated_at: now(), from: None, from_title: None, left: None, source: None, yours: false };
                     db.tasks.tasks.push(t.clone());
                     t
                 }
@@ -200,6 +178,7 @@ impl Core {
 
     pub fn task_delete(&self, id: &str) -> Result<(), String> {
         let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::leftovers::hide(&mut db.tasks, id);
         db.tasks.tasks.retain(|t| t.id != id);
         self.store.save(&db)
     }
@@ -265,9 +244,23 @@ impl Core {
     /// `profile`: this account instead of the roomiest (task chains).
     pub(crate) fn task_start_on(&self, id: &str, profile: Option<&str>) -> Result<Task, String> {
         let t = self.task(id)?;
-        if t.status == RUNNING {
-            return Ok(t);
+        // Left by a chat: that chat goes on with it.
+        if let Some(r) = t.from.as_deref().filter(|_| profile.is_none()).and_then(|c| self.continue_left(c, &[id.to_string()])) {
+            r?;
+            return self.task(id);
         }
+        // Taken before the chat is made, so two starts at once can't both go.
+        let mine = self.edit_task(id, |x| {
+            let free = x.status != RUNNING;
+            if free {
+                (x.status, x.chat_id, x.note) = (RUNNING.into(), None, None);
+            }
+            free
+        })?;
+        if !mine {
+            return self.task(id);
+        }
+        let mut opened = false;
         let result = (|| {
             let (pid, name) = match profile {
                 Some(p) => self.chat_profile_by_id(p).ok_or("That account is gone.")?,
@@ -280,8 +273,8 @@ impl Core {
                 Err(e) => return Err(e),
             };
             let _ = self.rename_chat(&chat.id, &t.title);
+            opened = true;
             self.edit_task(id, |x| {
-                x.status = RUNNING.into();
                 x.chat_id = Some(chat.id.clone());
                 x.note = Some(format!("on {name}"));
                 x.check_result = None;
@@ -290,8 +283,8 @@ impl Core {
         })();
         if let Err(e) = result {
             let _ = self.edit_task(id, |x| {
-                if x.status != RUNNING {
-                    x.status = TODO.into();
+                if !opened {
+                    (x.status, x.chat_id) = (TODO.into(), t.chat_id.clone());
                 }
                 x.note = Some(e.clone());
             });
@@ -340,18 +333,23 @@ impl Core {
         if safe_id(chat_id).is_err() {
             return;
         }
-        let found = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.tasks.iter().find(|t| t.status == RUNNING && t.chat_id.as_deref() == Some(chat_id)).cloned();
-        let Some(t) = found else { return };
-        let result = t.check.as_ref().map(|cmd| {
-            let dir = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == chat_id).map(|c| c.cwd.clone()).unwrap_or(t.folder.clone());
-            let (ok, output) = run_check(&dir, cmd, CHECK_TIMEOUT);
-            CheckResult { ok, output, at: now() }
-        });
-        let _ = self.edit_task(&t.id, |x| {
-            x.status = REVIEW.into();
-            x.check_result = result;
-        });
-        self.task_finished(&t.id);
+        let found: Vec<Task> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.tasks.iter().filter(|t| t.status == RUNNING && t.chat_id.as_deref() == Some(chat_id)).cloned().collect();
+        if found.is_empty() {
+            return;
+        }
+        // More than one when a chat went on with several things it had left.
+        for t in found {
+            let result = t.check.as_ref().map(|cmd| {
+                let dir = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == chat_id).map(|c| c.cwd.clone()).unwrap_or(t.folder.clone());
+                let (ok, out) = crate::automation::run_check(cmd, std::path::Path::new(&dir), CHECK_TIMEOUT);
+                CheckResult { ok, output: crate::automation::tail_lines(&out, 30), at: now() }
+            });
+            let _ = self.edit_task(&t.id, |x| {
+                x.status = REVIEW.into();
+                x.check_result = result;
+            });
+            self.task_finished(&t.id);
+        }
         self.task_auto_dispatch();
     }
 
@@ -365,8 +363,8 @@ impl Core {
                 if !b.auto_dispatch || running >= b.max_running {
                     return;
                 }
-                // Skip ones that failed to start; they wait for you.
-                let mut todo: Vec<&Task> = b.tasks.iter().filter(|t| t.status == TODO && t.note.is_none()).collect();
+                // Skip ones that failed to start and ones a chat left (an agent's words): they wait for you.
+                let mut todo: Vec<&Task> = b.tasks.iter().filter(|t| t.status == TODO && t.note.is_none() && t.from.is_none()).collect();
                 todo.sort_by_key(|t| t.order);
                 match todo.first() {
                     Some(t) => t.id.clone(),
@@ -385,17 +383,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn check_command_passes_and_fails() {
-        let dir = std::env::temp_dir();
-        let d = dir.to_str().unwrap();
-        let (ok, out) = run_check(d, "echo hi", Duration::from_secs(5));
-        assert!(ok);
-        assert_eq!(out, "hi");
-        assert!(!run_check(d, "exit 3", Duration::from_secs(5)).0);
-        assert!(!run_check(d, "sleep 5", Duration::from_millis(300)).0);
-    }
-
-    #[test]
     fn old_db_without_tasks_loads() {
         let b: Board = serde_json::from_str("{}").unwrap();
         assert_eq!(b.max_running, 2);
@@ -410,6 +397,7 @@ mod tests {
         use crate::NewProfile;
         use std::os::unix::fs::PermissionsExt;
         use std::sync::Arc;
+        use std::time::Instant;
         let _bin = crate::env::TEST_BIN_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("corral-tasks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -477,7 +465,11 @@ while IFS= read -r line; do handle "$line"; done
         // To do → Running: a worktree chat on the roomy account, prompt sent.
         let t = core.task_save(input("Say hello", "say hello")).unwrap();
         assert_eq!(t.status, TODO);
-        let t = core.task_start(&t.id).unwrap();
+        // Pressed twice at once: one chat.
+        let before = core.db.lock().unwrap().chats.len();
+        std::thread::scope(|s| (0..4).for_each(|_| { s.spawn(|| core.task_start(&t.id).unwrap()); }));
+        assert_eq!(core.db.lock().unwrap().chats.len(), before + 1);
+        let t = core.task(&t.id).unwrap();
         assert_eq!(t.status, RUNNING);
         let chat = core.db.lock().unwrap().chats.iter().find(|c| Some(&c.id) == t.chat_id.as_ref()).cloned().unwrap();
         assert_eq!(chat.profile_id, roomy.id);

@@ -36,9 +36,7 @@ key, which is separate from the Apple certificate.
    bun tauri signer generate -w ~/.tauri/corral.key
    ```
 2. Add `tauri-plugin-updater`, put the **public** key and an endpoint (for example
-   `https://getcorral.vercel.app/latest.json`) in `src-tauri/tauri.conf.json` under `plugins.updater`, and set
+   `https://corral.ishanmalu.dev/latest.json`) in `src-tauri/tauri.conf.json` under `plugins.updater`, and set
    `bundle.createUpdaterArtifacts` to `true`.
 3. Release with `TAURI_SIGNING_PRIVATE_KEY` (and its password) set, then upload the `.app.tar.gz`, its `.sig` and
    `latest.json` next to the DMG.
-
-Ask Claude to wire step 2 once the key exists; it's a small change but needs your public key.

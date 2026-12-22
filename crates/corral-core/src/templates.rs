@@ -372,6 +372,12 @@ fn gh(dir: &str, args: &[&str]) -> Option<serde_json::Value> {
     serde_json::from_slice(&o.stdout).ok()
 }
 
+/// A run of the repo's own code. A stranger's pull request comes from a fork, and its log is theirs to write.
+fn own_run(r: &serde_json::Value) -> bool {
+    let (head, repo) = (r.pointer("/head_repository/full_name").and_then(|x| x.as_str()), r.pointer("/repository/full_name").and_then(|x| x.as_str()));
+    head.is_some() && head == repo
+}
+
 /// Newest trusted event for `on` in `dir`: (marker, text handed to the agent).
 fn newest_event(dir: &str, on: &str) -> Option<(String, String)> {
     match on {
@@ -384,10 +390,10 @@ fn newest_event(dir: &str, on: &str) -> Option<(String, String)> {
             Some((n.to_string(), format!("GitHub issue #{n}: {}\n\n{body}", i["title"].as_str().unwrap_or(""))))
         }
         "ci" => {
-            let v = gh(dir, &["run", "list", "--limit", "5", "--json", "databaseId,conclusion,headBranch,workflowName"])?;
-            let r = v.as_array()?.iter().find(|r| r["conclusion"].as_str() == Some("failure"))?;
-            let id = r["databaseId"].as_u64()?;
-            Some((id.to_string(), format!("CI failed: “{}” on branch {} (run {id}). See why with `gh run view {id} --log-failed`, then fix it.", r["workflowName"].as_str().unwrap_or("workflow"), r["headBranch"].as_str().unwrap_or("?"))))
+            let v = gh(dir, &["api", "repos/{owner}/{repo}/actions/runs?status=failure&per_page=20"])?;
+            let r = v["workflow_runs"].as_array()?.iter().find(|r| own_run(r))?;
+            let id = r["id"].as_u64()?;
+            Some((id.to_string(), format!("CI failed: “{}” on branch {} (run {id}). See why with `gh run view {id} --log-failed`, then fix it.", r["name"].as_str().unwrap_or("workflow"), r["head_branch"].as_str().unwrap_or("?"))))
         }
         _ => None,
     }
@@ -449,5 +455,15 @@ impl Core {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         std::fs::write(p, text).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    #[test]
+    fn ci_runs_from_forks_dont_count() {
+        let r = |head: serde_json::Value| serde_json::json!({ "head_repository": head, "repository": { "full_name": "me/app" } });
+        assert!(super::own_run(&r(serde_json::json!({ "full_name": "me/app" }))));
+        assert!(!super::own_run(&r(serde_json::json!({ "full_name": "them/app" }))) && !super::own_run(&r(serde_json::Value::Null)));
     }
 }

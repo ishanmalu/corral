@@ -3,7 +3,7 @@
 // The engine is in corral-core (lean.rs, commands.rs).
 import { useCallback, useEffect, useState } from "react";
 import { api, type Chat, type Profile, type Snapshot } from "./api";
-import { BUILTIN } from "./slash";
+import { BUILTIN, parseBudget } from "./slash";
 import { chatLean, LEAN_DEFAULTS, leanApi, leanOf, modelLabel, type Commands, type LeanPlugin, type LeanSettings, type MdCheck, type UserCommand } from "./leanApi";
 import { parseRun } from "./autopilot";
 
@@ -50,18 +50,23 @@ const Toggle = ({ on, set, label, note }: { on: boolean; set: (v: boolean) => vo
   </label>
 );
 
-export function LeanSettingsCard({ snap, onChange }: { snap: Snapshot; onChange: () => void }) {
+export function LeanSettingsCard({ snap, onChange, say }: { snap: Snapshot; onChange: () => void; say?: (m: string) => void }) {
   const claude = snap.profiles.filter((p) => p.agent === "claude");
   const [pid, setPid] = useState(claude[0]?.id ?? "");
   const [s, setS] = useState<LeanSettings>(LEAN_DEFAULTS);
+  /** The account `s` belongs to: nothing can be saved until its own settings are in. */
+  const [got, setGot] = useState("");
   useEffect(() => {
-    if (pid) leanApi.get(pid).then((x) => setS({ ...LEAN_DEFAULTS, ...x })).catch(() => {});
+    let live = true;
+    if (pid) leanApi.get(pid).then((x) => { if (live) { setS({ ...LEAN_DEFAULTS, ...x }); setGot(pid); } }).catch((e) => live && say?.(`Couldn't read lean mode: ${e}`));
+    return () => { live = false; };
   }, [pid]);
   if (!claude.length) return null;
   const save = (patch: Partial<LeanSettings>) => {
+    if (got !== pid) return;
     const next = { ...s, ...patch };
     setS(next);
-    leanApi.set(pid, next).then(onChange).catch(() => {});
+    leanApi.set(pid, next).then(onChange).catch((e) => say?.(`Couldn't save: ${e}`));
   };
   const setPlugin = (i: number, patch: Partial<LeanPlugin>) => save({ plugins: s.plugins.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
   return (
@@ -72,7 +77,7 @@ export function LeanSettingsCard({ snap, onChange }: { snap: Snapshot; onChange:
           {claude.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </div>
-      <div className="form" style={{ border: 0, padding: 0 }}>
+      <fieldset className="form" disabled={got !== pid} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <Toggle on={s.enabled} set={(v) => save({ enabled: v })} label="Lean mode for this account's chats" note="a chat can override it (/lean)" />
         <div style={{ opacity: s.enabled ? 1 : 0.55 }}>
           <Toggle on={s.routineModels} set={(v) => save({ routineModels: v })} label="Cheaper model per job" note="queued, check, commit → Sonnet · schedules → Haiku · planning → Opus (unless set in Automation)" />
@@ -107,12 +112,12 @@ export function LeanSettingsCard({ snap, onChange }: { snap: Snapshot; onChange:
                 onBlur={(e) => setPlugin(i, { env: Object.fromEntries(e.target.value.split(",").map((kv) => kv.trim().split("=")).filter((x) => x[0] && x.length > 1).map(([k, ...v]) => [k.trim(), v.join("=").trim()])) })}
               />
               <input type="checkbox" title="On" checked={p.enabled} onChange={(e) => setPlugin(i, { enabled: e.target.checked })} />
-              <button onClick={() => save({ plugins: s.plugins.filter((_, j) => j !== i) })}>✕</button>
+              <button aria-label="Remove plug-in" title="Remove" onClick={() => save({ plugins: s.plugins.filter((_, j) => j !== i) })}>✕</button>
             </div>
           ))}
-          <button className="btn" onClick={() => save({ plugins: [...s.plugins, { id: "", name: "", enabled: false, env: {}, pathPrepend: null }] })}>+ Add plug-in</button>
+          <button className="btn" onClick={() => save({ plugins: [...s.plugins, { id: crypto.randomUUID(), name: "", enabled: false, env: {}, pathPrepend: null }] })}>+ Add plug-in</button>
         </div>
-      </div>
+      </fieldset>
     </div>
   );
 }
@@ -273,9 +278,9 @@ export function runSlash(d: SlashDeps, name: string, args: string, user?: UserCo
         const [w, ...rest] = args.split(/\s+/);
         if (w === "budget") {
           const v = rest.join(" ").trim();
-          const pct = v.endsWith("%") ? Number(v.slice(0, -1)) : null;
-          const tokens = !pct && v ? Number(v.replace(/k$/i, "000").replace(/m$/i, "000000")) : null;
-          return done(leanApi.budget(ch.id, v ? { tokens: tokens || null, pct: pct || null } : null), v ? `Budget: ${v}` : "Budget cleared");
+          const b = parseBudget(v);
+          if (v && !b) return d.say(`“${v}” isn't a budget. Try 200k, 1.5m or 5%`);
+          return done(leanApi.budget(ch.id, b), v ? `Budget: ${v}` : "Budget cleared");
         }
         const cur = leanOf(ch, d.snap) != null;
         const on = w === "on" ? true : w === "off" ? false : w === "auto" ? null : !cur;

@@ -138,6 +138,9 @@ export function eta(
   return w.resetsAt && at >= w.resetsAt ? null : at;
 }
 
+/** "2026-01-31" where you are (toISOString would say what day it is in London). */
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 export const clockTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 /** "12.3k", "1.2M". */

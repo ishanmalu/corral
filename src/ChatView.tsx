@@ -1,34 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { api, type Chat, type Msg, type Profile } from "./api";
+import { Markdown } from "./Markdown";
+import { useKept } from "./useKept";
 
-// Plain text with ``` fenced code and `inline code`. React escapes everything,
-// so model output can never inject markup.
-function Body({ text }: { text: string }) {
-  const parts = text.split(/```/);
-  return (
-    <>
-      {parts.map((p, i) => {
-        if (i % 2 === 1) {
-          const nl = p.indexOf("\n");
-          const lang = nl > 0 ? p.slice(0, nl).trim() : "";
-          const code = nl >= 0 ? p.slice(nl + 1) : p;
-          return (
-            <pre key={i} className="m-code" data-lang={lang || undefined}>
-              <code>{code.replace(/\n$/, "")}</code>
-            </pre>
-          );
-        }
-        return (
-          <span key={i} className="m-text">
-            {p.split(/(`[^`\n]+`)/).map((s, j) =>
-              s.length > 2 && s.startsWith("`") && s.endsWith("`") ? <code key={j}>{s.slice(1, -1)}</code> : s,
-            )}
-          </span>
-        );
-      })}
-    </>
-  );
-}
+const Body = memo(Markdown);
 
 export function ChatView(props: {
   chat: Chat;
@@ -40,9 +16,19 @@ export function ChatView(props: {
 }) {
   const { chat, streaming, live } = props;
   const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useKept("chat:" + chat.id, "");
   const [pending, setPending] = useState<Msg | null>(null);
-  const [images, setImages] = useState<string[]>([]);
+  const [images, setImages] = useKept<string[]>("images:" + chat.id, []);
+  // Pictures dropped from the Finder arrive as paths (see Input.tsx).
+  useEffect(() => {
+    const drop = async (e: Event) => {
+      for (const path of (e as CustomEvent<string[]>).detail.slice(0, 4)) {
+        try { const src = await invoke<string>("canvas_picture", { path }); setImages((im) => (im.length >= 4 ? im : [...im, src])); } catch (x) { props.onError(String(x)); }
+      }
+    };
+    window.addEventListener("corral-pictures", drop);
+    return () => window.removeEventListener("corral-pictures", drop);
+  }, [chat.id]);
 
   // Paste or drop images: read them as data URIs (max 4, 5 MB each).
   const addFiles = (files: FileList | File[]) => {
@@ -67,7 +53,7 @@ export function ChatView(props: {
       if (!alive) return;
       setMsgs(m);
       setPending(null);
-    });
+    }).catch((e) => props.onError(`Couldn't read this chat: ${e}`));
     return () => {
       alive = false;
     };
@@ -148,7 +134,7 @@ export function ChatView(props: {
           {images.map((src, i) => (
             <span key={i} className="m-thumb">
               <img src={src} alt="" />
-              <button title="Remove" onClick={() => setImages((im) => im.filter((_, j) => j !== i))}>×</button>
+              <button title="Remove" aria-label="Remove picture" onClick={() => setImages((im) => im.filter((_, j) => j !== i))}>×</button>
             </span>
           ))}
         </div>
@@ -172,6 +158,8 @@ export function ChatView(props: {
           ref={input}
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}
           value={draft}
+          data-draft={"chat:" + chat.id}
+          aria-label={`Message ${short}`}
           placeholder={`Message ${short}… (paste or drop images)`}
           spellCheck={false}
           onChange={(e) => setDraft(e.target.value)}

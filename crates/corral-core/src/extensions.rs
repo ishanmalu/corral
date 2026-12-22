@@ -31,26 +31,32 @@ fn off_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn load_off(data_dir: &Path) -> Off {
-    std::fs::read_to_string(off_path(data_dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::store::read_json(&off_path(data_dir))
 }
 
 /// The `description:` (and `name:`) from a SKILL.md front matter.
-fn front(text: &str) -> (Option<String>, String) {
+pub(crate) fn front(text: &str) -> (Option<String>, String) {
     let mut name = None;
     let mut desc = String::new();
-    let mut lines = text.lines();
+    let mut lines = text.lines().peekable();
     if lines.next().map(str::trim) != Some("---") {
         return (None, desc);
     }
-    for l in lines {
+    while let Some(l) = lines.next() {
         if l.trim() == "---" {
             break;
         }
-        if let Some(v) = l.strip_prefix("name:") {
-            name = Some(v.trim().trim_matches('"').to_string());
-        } else if let Some(v) = l.strip_prefix("description:") {
-            desc = v.trim().trim_matches('"').to_string();
+        let Some((key, v)) = l.split_once(':').filter(|(k, _)| matches!(*k, "name" | "description")) else { continue };
+        // The value can go on in the indented lines below it, with or without a ">" or "|" first.
+        let v = v.trim();
+        let block = v.starts_with(['>', '|']) && v[1..].chars().all(|c| matches!(c, '+' | '-' | '1'..='9'));
+        let mut parts = vec![if block { "" } else { v }];
+        while let Some(more) = lines.next_if(|n| n.starts_with([' ', '\t']) || n.trim().is_empty()) {
+            parts.push(more.trim());
         }
+        parts.retain(|p| !p.is_empty());
+        let v = parts.join(" ").trim_matches('"').to_string();
+        if key == "name" { name = Some(v) } else { desc = v }
     }
     (name, desc)
 }
@@ -115,7 +121,7 @@ pub fn set(data_dir: &Path, kind: &str, name: &str, on: bool) -> Result<Off, Str
         list.sort();
     }
     let t = serde_json::to_string_pretty(&off).map_err(|e| e.to_string())?;
-    std::fs::write(off_path(data_dir), t).map_err(|e| e.to_string())?;
+    crate::store::write_private(&off_path(data_dir), &t)?;
     Ok(off)
 }
 
@@ -134,6 +140,18 @@ pub fn apply(settings: &mut serde_json::Value, off: &Off) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_descriptions_over_several_lines() {
+        let d = |v: &str| front(&format!("---\nname: pdf\ndescription: {v}\nmodel: x\n---\nbody: no")).1;
+        assert_eq!(d(">\n  Read PDFs\n  and forms.\n\n  Also scans."), "Read PDFs and forms. Also scans.");
+        assert_eq!(d("|-\n  Read PDFs"), "Read PDFs");
+        assert_eq!(d("Read PDFs\n  and forms"), "Read PDFs and forms");
+        assert_eq!(d("\"Read: PDFs\""), "Read: PDFs");
+        assert_eq!(d("> 5 pages"), "> 5 pages");
+        assert_eq!(front("---\ndescription: >\n  A\nname: b\n---"), (Some("b".into()), "A".into()));
+    }
+
     #[test]
     fn lists_and_switches_off() {
         let dir = std::env::temp_dir().join(format!("corral-ext-{}", std::process::id()));

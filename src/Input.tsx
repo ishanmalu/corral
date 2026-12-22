@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import * as T from "./terms";
+import { addToKept } from "./useKept";
 
 export type VoiceKey = "alt-space" | "ctrl-space" | "fn" | "off";
 export const VOICE_KEYS: [VoiceKey, string][] = [["alt-space", "Hold ⌥Space"], ["ctrl-space", "Hold ⌃Space"], ["fn", "Hold Fn"], ["off", "Off"]];
@@ -46,25 +47,27 @@ function composer(): HTMLTextAreaElement | HTMLInputElement | null {
 export function insertIntoChat(text: string): boolean {
   if (!text) return false;
   const box = composer();
-  if (box) {
-    const start = box.selectionStart ?? box.value.length;
-    const end = box.selectionEnd ?? start;
-    const before = box.value.slice(0, start);
-    const add = (before && !/\s$/.test(before) ? " " : "") + text;
-    // React tracks the value itself: go through the native setter, then fire input.
-    const proto = box instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(box, before + add + box.value.slice(end));
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-    box.focus();
-    box.setSelectionRange(start + add.length, start + add.length);
-    return true;
-  }
+  if (box) return insertInto(box, text);
   const id = T.shownChat();
   if (id) {
     T.insertText(id, text);
     return true;
   }
   return false;
+}
+
+function insertInto(box: HTMLTextAreaElement | HTMLInputElement, text: string): true {
+  const start = box.selectionStart ?? box.value.length;
+  const end = box.selectionEnd ?? start;
+  const before = box.value.slice(0, start);
+  const add = (before && !/\s$/.test(before) ? " " : "") + text;
+  // React tracks the value itself: go through the native setter, then fire input.
+  const proto = box instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(box, before + add + box.value.slice(end));
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  box.focus();
+  box.setSelectionRange(start + add.length, start + add.length);
+  return true;
 }
 
 function matches(k: VoiceKey, e: KeyboardEvent): boolean {
@@ -85,9 +88,11 @@ type Phase = { state: "idle" } | { state: "listening" | "finishing"; text: strin
 
 export function InputLayer({ onToast }: { onToast?: (msg: string) => void }) {
   const [phase, setPhase] = useState<Phase>({ state: "idle" });
-  const [hover, setHover] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; w: number; h: number; what: string } | null>(null);
   const keyRef = useRef<VoiceKey>(loadVoiceKey());
   const holding = useRef(false);
+  /** Where you were when you started talking: that's where the words go, even if you've moved on. */
+  const into = useRef<{ box: HTMLTextAreaElement | HTMLInputElement | null; id: string | null }>({ box: null, id: null });
   const toast = useRef(onToast);
   toast.current = onToast;
 
@@ -96,7 +101,7 @@ export function InputLayer({ onToast }: { onToast?: (msg: string) => void }) {
     T.onPasteImage(async (id, file) => {
       try {
         const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
-        const path = await invoke<string>("save_paste", { data: await blobB64(file), ext });
+        const path = await invoke<string>("save_paste", { id, data: await blobB64(file), ext });
         T.insertText(id, shellQuote(path) + " ");
       } catch (e) {
         toast.current?.(`Couldn't paste the image: ${e}`);
@@ -110,21 +115,27 @@ export function InputLayer({ onToast }: { onToast?: (msg: string) => void }) {
     let gone = false;
     const at = (p: { x: number; y: number }) => {
       const r = window.devicePixelRatio || 1;
-      const el = document.elementFromPoint(p.x / r, p.y / r)?.closest(".term") as HTMLElement | null;
-      return { el, id: T.chatAt(p.x / r, p.y / r) };
+      const hit = document.elementFromPoint(p.x / r, p.y / r);
+      const el = hit?.closest<HTMLElement>(".term, .mchat") ?? null;
+      return { el, id: T.chatAt(p.x / r, p.y / r), chat: el?.classList.contains("mchat") ? el : null };
     };
     try {
       getCurrentWebview()
         .onDragDropEvent((ev) => {
           const p = ev.payload;
           if (p.type === "over" || p.type === "enter") {
-            const { el, id } = at(p.position);
-            const b = id ? el?.getBoundingClientRect() : undefined;
-            setHover(b ? { x: b.left, y: b.top, w: b.width, h: b.height } : null);
+            const { el, id, chat } = at(p.position);
+            const b = id || chat ? el?.getBoundingClientRect() : undefined;
+            setHover(b ? { x: b.left, y: b.top, w: b.width, h: b.height, what: chat && !chat.classList.contains("st") ? "Drop to attach the picture" : "Drop to insert the path" } : null);
           } else if (p.type === "drop") {
             setHover(null);
-            const { id } = at(p.position);
-            if (id && p.paths.length) T.insertText(id, p.paths.map(shellQuote).join(" ") + " ");
+            const { id, chat } = at(p.position);
+            if (!p.paths.length) return;
+            const typed = p.paths.map(shellQuote).join(" ") + " ";
+            const box = chat?.querySelector("textarea");
+            if (id) T.insertText(id, typed);
+            else if (chat?.classList.contains("st")) box && insertInto(box, typed);
+            else if (chat) window.dispatchEvent(new CustomEvent("corral-pictures", { detail: p.paths }));
           } else setHover(null);
         })
         .then((f) => (gone ? f() : (un = f)))
@@ -145,7 +156,14 @@ export function InputLayer({ onToast }: { onToast?: (msg: string) => void }) {
       if (kind === "partial" || kind === "ready") setPhase((p) => (p.state === "listening" || p.state === "finishing" ? { ...p, text: text || p.text } : p));
       else if (kind === "final") {
         setPhase({ state: "idle" });
-        if (text.trim() && !insertIntoChat(text.trim())) toast.current?.("Open a chat to dictate into it.");
+        const t = text.trim();
+        if (!t) return;
+        const { box, id } = into.current;
+        if (box?.isConnected) insertInto(box, t);
+        else if (box?.dataset.draft) { addToKept(box.dataset.draft, t); toast.current?.("Added to the chat you were in"); }
+        else if (box) toast.current?.(`That box closed before you finished: “${t}”`);
+        else if (id) T.insertText(id, t);
+        else if (!insertIntoChat(t)) toast.current?.("Open a chat to dictate into it.");
       } else if (kind === "error") {
         holding.current = false;
         setPhase({ state: "error", text });
@@ -155,6 +173,8 @@ export function InputLayer({ onToast }: { onToast?: (msg: string) => void }) {
     const onKey = (e: Event) => (keyRef.current = (e as CustomEvent<VoiceKey>).detail);
     const begin = () => {
       holding.current = true;
+      const box = composer();
+      into.current = { box, id: box ? null : T.shownChat() };
       setPhase({ state: "listening", text: "" });
       invoke("voice_start", { locale: navigator.language || null }).catch((err) => {
         holding.current = false;
@@ -201,7 +221,7 @@ export function InputLayer({ onToast }: { onToast?: (msg: string) => void }) {
     <>
       {hover && (
         <div className="drop-hint" style={{ left: hover.x, top: hover.y, width: hover.w, height: hover.h }}>
-          <span>Drop to insert the path</span>
+          <span>{hover.what}</span>
         </div>
       )}
       {phase.state !== "idle" && (

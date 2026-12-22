@@ -1,4 +1,5 @@
 #!/bin/sh
+# Maintainer only.
 # Builds the universal app + DMG and deploys the download page to Vercel.
 # Usage: scripts/publish-site.sh          (preview deploy)
 #        scripts/publish-site.sh --prod   (production)

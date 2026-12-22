@@ -52,6 +52,10 @@ pub fn check(db: &Db, profile: &Profile, cwd: &str) -> Result<PathBuf, String> {
         }
         return Ok(dir);
     }
+    // Your own shell isn't an account: the walls are there to keep AI accounts apart.
+    if profile.agent == crate::agents::SHELL {
+        return Ok(dir);
+    }
     for other in &db.profiles {
         if other.id != profile.id
             && other.group != profile.group
@@ -105,6 +109,8 @@ mod tests {
         assert!(check(&db, &p, work.to_str().unwrap()).is_err());
         assert!(check(&db, &p, mine.to_str().unwrap()).is_ok());
         assert!(check(&db, &p2, mine.to_str().unwrap()).is_ok());
+        let shell = Profile { agent: crate::agents::SHELL.into(), ..prof("term", "Tools", &[]) };
+        assert!(check(&db, &shell, work.to_str().unwrap()).is_ok(), "a terminal opens in any folder");
     }
 }
 

@@ -293,33 +293,89 @@ pub struct Todo {
     pub active_form: String,
 }
 
-/// The newest TodoWrite list in a transcript (Claude's log or a structured chat's stream).
-pub fn last_todos(text: &str) -> Vec<Todo> {
-    for line in text.lines().rev() {
-        if !line.contains("TodoWrite") {
+/// The plan in a whole transcript (Claude's log or a structured chat's stream).
+#[cfg(test)]
+fn last_todos(text: &str) -> Vec<Todo> {
+    follow_plan(text, vec![])
+}
+
+/// Steps taken off the plan keep their place (TaskUpdate goes by number), but aren't shown.
+const DROPPED: &str = "deleted";
+
+fn shown(plan: Vec<Todo>) -> Vec<Todo> {
+    plan.into_iter().filter(|t| t.status != DROPPED).collect()
+}
+
+/// The plan after what `text` adds to it: a TodoWrite is the whole list again; a TaskCreate adds
+/// one step and a TaskUpdate changes one, by number.
+fn follow_plan(text: &str, mut plan: Vec<Todo>) -> Vec<Todo> {
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    for line in text.lines() {
+        if !["TodoWrite", "TaskCreate", "TaskUpdate"].iter().any(|n| line.contains(n)) {
             continue;
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let Some(content) = v.pointer("/message/content").and_then(|c| c.as_array()) else { continue };
-        for part in content.iter().rev() {
-            if part.get("type").and_then(|t| t.as_str()) == Some("tool_use") && part.get("name").and_then(|n| n.as_str()) == Some("TodoWrite") {
-                let todos = part.pointer("/input/todos").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-                return todos
-                    .iter()
-                    .map(|t| Todo {
-                        content: t.get("content").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                        status: t.get("status").and_then(|x| x.as_str()).unwrap_or("pending").to_string(),
-                        active_form: t.get("activeForm").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                    })
-                    .filter(|t| !t.content.is_empty())
-                    .collect();
+        for part in v.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
+            if part.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
+                continue;
+            }
+            let Some(input) = part.get("input") else { continue };
+            match part.get("name").and_then(|n| n.as_str()) {
+                Some("TodoWrite") => {
+                    let todos = input.get("todos").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+                    let status = |t: &serde_json::Value| Some(s(t, "status")).filter(|x| !x.is_empty()).unwrap_or_else(|| "pending".into());
+                    plan = todos.iter().map(|t| Todo { content: s(t, "content"), status: status(t), active_form: s(t, "activeForm") }).filter(|t| !t.content.is_empty()).collect();
+                }
+                Some("TaskCreate") => plan.push(Todo { content: s(input, "subject"), status: "pending".into(), active_form: s(input, "activeForm") }),
+                Some("TaskUpdate") => {
+                    let at = s(input, "taskId").parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                    let Some(t) = at.and_then(|i| plan.get_mut(i)) else { continue };
+                    if !s(input, "status").is_empty() {
+                        t.status = s(input, "status");
+                    }
+                    if !s(input, "subject").is_empty() {
+                        t.content = s(input, "subject");
+                    }
+                }
+                _ => {}
             }
         }
     }
-    vec![]
+    plan
 }
 
-type TodoCache = std::collections::HashMap<PathBuf, (std::time::SystemTime, Vec<Todo>)>;
+/// A log from byte `from` to its end.
+fn read_from(path: &Path, from: u64) -> Option<Vec<u8>> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = vec![];
+    f.read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// The last `max` bytes of a log as text. Can start inside a letter or a line: that first line just won't parse.
+pub(crate) fn tail(path: &Path, max: u64) -> Option<String> {
+    let b = read_from(path, std::fs::metadata(path).ok()?.len().saturating_sub(max))?;
+    Some(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// How far back a first look for the plan goes; after that only what was added is read.
+const TODO_TAIL: u64 = 16 * 1024 * 1024;
+
+/// The plan in a log, given the last look at it: (bytes read so far, its plan).
+fn todos_since(path: &Path, seen: Option<(u64, Vec<Todo>)>) -> (u64, Vec<Todo>) {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    // Shorter than before: rewritten, so start over.
+    let (from, old) = seen.filter(|(end, _)| *end <= len).unwrap_or((len.saturating_sub(TODO_TAIL), vec![]));
+    let Some(bytes) = read_from(path, from) else { return (from, old) };
+    // A line still being written is read again next time.
+    let whole = bytes.iter().rposition(|b| *b == b'\n').map(|i| i as u64 + 1).unwrap_or(0);
+    (from + whole, follow_plan(&String::from_utf8_lossy(&bytes[..whole as usize]), old))
+}
+
+/// Per log: when it last changed, bytes read, the plan.
+type TodoCache = std::collections::HashMap<PathBuf, (std::time::SystemTime, u64, Vec<Todo>)>;
 static TODO_CACHE: std::sync::Mutex<Option<TodoCache>> = std::sync::Mutex::new(None);
 
 impl Core {
@@ -341,16 +397,14 @@ impl Core {
         let path = if structured.is_file() { Some(structured) } else { chat.agent_session.as_deref().and_then(|s| find_log(&prof, s)) };
         let Some(path) = path else { return vec![] };
         let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return vec![] };
-        let mut cache = TODO_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let map = cache.get_or_insert_with(Default::default);
-        if let Some((t, todos)) = map.get(&path) {
-            if *t == mtime {
-                return todos.clone();
-            }
-        }
-        let todos = std::fs::read_to_string(&path).map(|t| last_todos(&t)).unwrap_or_default();
-        map.insert(path, (mtime, todos.clone()));
-        todos
+        let seen = TODO_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(&path)).cloned();
+        let seen = match seen {
+            Some((t, _, todos)) if t == mtime => return shown(todos),
+            s => s.map(|(_, end, todos)| (end, todos)),
+        };
+        let (end, todos) = todos_since(&path, seen);
+        TODO_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(path, (mtime, end, todos.clone()));
+        shown(todos)
     }
 }
 
@@ -366,5 +420,181 @@ mod todo_tests {
         assert_eq!(t[1].status, "in_progress");
         assert_eq!(t[1].active_form, "Fixing bug");
         assert!(last_todos("nothing here").is_empty());
+    }
+
+    #[test]
+    fn follows_steps_added_one_by_one() {
+        let call = |name: &str, input: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{name}","input":{input}}}]}}}}"#);
+        let log = [
+            call("TaskCreate", r#"{"subject":"Read code","description":"d"}"#),
+            call("TaskCreate", r#"{"subject":"Fix bug","description":"d","activeForm":"Fixing bug"}"#),
+            call("TaskCreate", r#"{"subject":"Old idea","description":"d"}"#),
+            call("TaskUpdate", r#"{"taskId":"1","status":"completed"}"#),
+            call("TaskUpdate", r#"{"taskId":"3","status":"deleted"}"#),
+            call("TaskUpdate", r#"{"taskId":"9","status":"completed"}"#),
+        ];
+        let half = follow_plan(&log[..2].join("\n"), vec![]);
+        let t = shown(follow_plan(&log[2..].join("\n"), half));
+        assert_eq!(t.iter().map(|t| (t.content.as_str(), t.status.as_str())).collect::<Vec<_>>(), [("Read code", "completed"), ("Fix bug", "pending")]);
+        assert_eq!(t[1].active_form, "Fixing bug");
+    }
+
+    #[test]
+    fn reads_only_what_was_added() {
+        use std::io::Write;
+        let p = std::env::temp_dir().join(format!("corral-todo-{}.jsonl", crate::new_id()));
+        let line = |c: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"TodoWrite","input":{{"todos":[{{"content":"{c}","status":"pending","activeForm":"x"}}]}}}}]}}}}"#);
+        std::fs::write(&p, line("One") + "\n").unwrap();
+        let add = |t: &str| write!(std::fs::OpenOptions::new().append(true).open(&p).unwrap(), "{t}").unwrap();
+        let (end, t) = todos_since(&p, None);
+        assert_eq!((end, t[0].content.as_str()), (std::fs::metadata(&p).unwrap().len(), "One"));
+        // New lines without a plan keep the old one; the first part isn't read again.
+        add("{\"type\":\"user\"}\n");
+        let kept = vec![Todo { content: "Kept".into(), status: "pending".into(), active_form: String::new() }];
+        let (end2, t) = todos_since(&p, Some((end, kept.clone())));
+        assert!(end2 > end && t == kept);
+        // Half a line now, the rest later.
+        let two = line("Two");
+        add(&two[..40]);
+        let (end3, t) = todos_since(&p, Some((end2, t)));
+        assert!(end3 == end2 && t == kept);
+        add(&format!("{}\n", &two[40..]));
+        assert_eq!(todos_since(&p, Some((end3, t))).1[0].content, "Two");
+        // Rewritten and shorter: starts over.
+        std::fs::write(&p, "{}\n").unwrap();
+        assert!(todos_since(&p, Some((end3, kept))).1.is_empty());
+        assert_eq!(tail(&p, 2).unwrap(), "}\n");
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+/// A Claude artifact a chat published or linked to.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    pub url: String,
+    pub title: String,
+    pub chat_id: String,
+    pub profile_id: String,
+    pub chat: String,
+}
+
+const ARTIFACT_PATHS: [&str; 4] = ["https://claude.ai/artifact/", "https://claude.ai/code/artifact/", "https://claude.ai/public/artifacts/", "https://claude.ai/artifacts/"];
+
+/// Artifact links in a text, with the markdown link text before each when there is one.
+fn artifact_links(text: &str) -> Vec<(String, Option<String>)> {
+    let mut out = vec![];
+    for (at, _) in text.match_indices("https://claude.ai/") {
+        let rest = &text[at..];
+        let Some(pre) = ARTIFACT_PATHS.iter().find(|p| rest.starts_with(**p)) else { continue };
+        // The id, and any deeper path to a published version.
+        let tail: String = rest[pre.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/')).collect();
+        let tail = tail.trim_end_matches('/');
+        if tail.len() < 8 {
+            continue; // "…/artifact/<id>" in docs, not a real link
+        }
+        let title = text[..at].strip_suffix("](").and_then(|b| b.rfind('[').map(|i| b[i + 1..].trim().to_string())).filter(|t| !t.is_empty() && t.len() < 160 && !t.contains('\n') && !t.starts_with("http"));
+        out.push((format!("{pre}{tail}"), title));
+    }
+    out
+}
+
+/// Artifacts in one Claude log, newest first: those it published, and those its replies link to.
+/// Listings and pages an agent only read are left out.
+pub fn log_artifacts(text: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, Option<String>)> = vec![];
+    let mut uses: std::collections::HashMap<String, Option<String>> = Default::default();
+    let mut add = |url: String, title: Option<String>| {
+        let old = found.iter().position(|(u, _)| *u == url).map(|i| found.remove(i));
+        found.push((url, title.or_else(|| old.and_then(|(_, t)| t))));
+    };
+    for line in text.lines() {
+        if !line.contains("rtifact") && (uses.is_empty() || !line.contains("tool_result")) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let assistant = v.get("type").and_then(|t| t.as_str()) == Some("assistant");
+        for part in v.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
+            let get = |k: &str| part.get(k).and_then(|x| x.as_str());
+            match get("type") {
+                Some("text") if assistant => artifact_links(get("text").unwrap_or("")).into_iter().for_each(|(u, t)| add(u, t)),
+                Some("tool_use") => {
+                    let name = get("name").unwrap_or("");
+                    let input = |k: &str| part.pointer(&format!("/input/{k}")).and_then(|x| x.as_str());
+                    let publishes = (name == "Artifact" && matches!(input("action"), None | Some("publish" | "create" | "update")))
+                        || (name.contains("rtifact") && ["publish_files", "publish_version", "edit_version", "create_from_type"].iter().any(|t| name.ends_with(t)));
+                    if publishes {
+                        let title = input("title").map(str::to_string).or_else(|| Path::new(input("file_path")?).file_stem().map(|f| f.to_string_lossy().into_owned()));
+                        uses.insert(get("id").unwrap_or("").to_string(), title);
+                    }
+                }
+                Some("tool_result") if part.get("is_error").and_then(|e| e.as_bool()) != Some(true) => {
+                    let Some(title) = uses.remove(get("tool_use_id").unwrap_or("")) else { continue };
+                    let body = match part.get("content") {
+                        Some(serde_json::Value::String(s)) => s.clone(),
+                        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|b| b.get("text")?.as_str()).collect::<Vec<_>>().join("\n"),
+                        _ => continue,
+                    };
+                    if let Some((u, _)) = artifact_links(&body).into_iter().next() {
+                        add(u, title);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found.into_iter().rev().map(|(u, t)| (u, t.unwrap_or_else(|| "Untitled artifact".into()))).collect()
+}
+
+type ArtifactCache = std::collections::HashMap<PathBuf, (std::time::SystemTime, Vec<(String, String)>)>;
+static ARTIFACT_CACHE: std::sync::Mutex<Option<ArtifactCache>> = std::sync::Mutex::new(None);
+
+impl Core {
+    /// Artifacts from every open Claude chat, most recently used chat first, each link once.
+    pub fn artifacts(&self) -> Vec<Artifact> {
+        let mut chats: Vec<(crate::Chat, crate::Profile)> = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            db.chats.iter().filter(|c| !c.archived).filter_map(|c| Some((c.clone(), db.profiles.iter().find(|p| p.id == c.profile_id && p.agent == "claude")?.clone()))).collect()
+        };
+        chats.sort_by_key(|(c, _)| std::cmp::Reverse(c.last_active));
+        let mut out: Vec<Artifact> = vec![];
+        for (chat, prof) in chats {
+            let structured = self.data_dir.join("structured").join(format!("{}.jsonl", chat.id));
+            let path = if structured.is_file() { Some(structured) } else { chat.agent_session.as_deref().and_then(|s| find_log(&prof, s)) };
+            let Some(path) = path else { continue };
+            let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
+            let hit = ARTIFACT_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(&path)).filter(|(t, _)| *t == mtime).map(|(_, l)| l.clone());
+            let list = hit.unwrap_or_else(|| {
+                let l = std::fs::read(&path).map(|b| log_artifacts(&String::from_utf8_lossy(&b))).unwrap_or_default();
+                ARTIFACT_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(path, (mtime, l.clone()));
+                l
+            });
+            for (url, title) in list {
+                if !out.iter().any(|a| a.url == url) {
+                    out.push(Artifact { url, title, chat_id: chat.id.clone(), profile_id: prof.id.clone(), chat: chat.title.clone() });
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+
+    #[test]
+    fn finds_published_and_linked_only() {
+        let log = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Artifact","input":{"action":"list"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"- Someone else https://claude.ai/artifact/LISTED12345"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Artifact","input":{"file_path":"/tmp/sales-report.html"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"Published at https://claude.ai/artifact/PUBLISHED123"}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Here: [Launch plan](https://claude.ai/code/artifact/11111111-2222-3333-4444-555555555555). Format: https://claude.ai/artifact/<id>"}]}}
+{"type":"user","message":{"content":[{"type":"text","text":"see https://claude.ai/artifact/USERPASTED99"}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Updated https://claude.ai/artifact/PUBLISHED123."}]}}"#;
+        assert_eq!(log_artifacts(log), vec![
+            ("https://claude.ai/artifact/PUBLISHED123".to_string(), "sales-report".to_string()),
+            ("https://claude.ai/code/artifact/11111111-2222-3333-4444-555555555555".to_string(), "Launch plan".to_string()),
+        ]);
     }
 }

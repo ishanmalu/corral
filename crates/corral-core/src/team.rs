@@ -71,6 +71,8 @@ pub struct TeamPreview {
     /// Claude accounts whose lean settings change.
     pub lean_accounts: Vec<String>,
     pub conventions: bool,
+    /// What each command would do, in full: you decide on this, not on its name.
+    pub details: Vec<String>,
     /// What was left out and why.
     pub skipped: Vec<String>,
     pub applied: bool,
@@ -170,13 +172,21 @@ impl Core {
                     pv.skipped.push(format!("/{name}: unknown action /{head}"));
                     continue;
                 }
+                // These take a shell command or start work on their own: never from someone else's file.
+                if matches!(head, "until" | "keepgoing" | "schedule") && a.split_whitespace().nth(1).is_some() {
+                    pv.skipped.push(format!("/{name}: “{}” can run commands by itself, so make this one yourself if you want it", a.trim()));
+                    continue;
+                }
             }
+            let does = format!("/{name}: {}", c.action.as_deref().filter(|a| !a.trim().is_empty()).map(|a| format!("runs /{}", a.trim().trim_start_matches('/'))).or(c.prompt.clone()).unwrap_or_default());
             match have.iter().find(|h| h.name == name) {
                 None => {
+                    pv.details.push(does);
                     pv.add_commands.push(name.clone());
                     cmds.push(UserCommand { id: String::new(), name, description: c.description, prompt: c.prompt, action: c.action });
                 }
                 Some(h) if h.description != c.description || h.prompt != c.prompt || h.action != c.action => {
+                    pv.details.push(does);
                     pv.change_commands.push(name.clone());
                     cmds.push(UserCommand { id: h.id.clone(), name, description: c.description, prompt: c.prompt, action: c.action });
                 }

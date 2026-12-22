@@ -2,7 +2,7 @@
 // daily, compare, inbox), sidebar chips, settings and the usage history chart.
 // The engine itself runs in corral-core (autopilot.rs); this only drives it.
 // Split out of App.tsx; App passes in what it needs as `AutoDeps`.
-import { confirmCacheLoss, smartsApi } from "./usageSmarts";
+import { cacheWarning, smartsApi } from "./usageSmarts";
 import { useEffect, useState } from "react";
 import { api, type Chat, type Profile, type Sample, type Snapshot } from "./api";
 import type { PaletteItem } from "./Palette";
@@ -36,6 +36,8 @@ export interface AutoDeps {
   close: () => void;
   answer: (c: Chat, yes: boolean) => void;
   canAnswer: (c: Chat) => boolean;
+  /** What it wants to do; "" when Corral can't tell, and then Allow isn't offered. */
+  asking: (c: Chat) => string;
   showGrid: (ids: string[]) => void;
   openReview: (id: string) => void;
   saveTemplate?: (c: Chat) => void;
@@ -100,18 +102,18 @@ export function autoMenu(d: AutoDeps, c: Chat, agent: string): MenuItem[] {
       const l = leftOf(d.usage[o.id]);
       const me = d.profiles.find((x) => x.id === c.profileId);
       return [{
+        confirm: cacheWarning(c.id, me),
         label: `Move to ${o.name}${l != null ? ` · ${l}% left` : ""}`,
         run: () =>
-          confirmCacheLoss(c.id, me, "Moving to another account") &&
           wrap(
             d,
             api.moveChat(c.id, o.id).then(() => d.openChat(c.id, "view")),
             a?.resumeAt ? `Moved to ${o.name} · continuing there` : `Moved to ${o.name} · same conversation`,
           ),
       }, {
+        confirm: cacheWarning(c.id, me),
         label: `Fresh chat on ${o.name} with handoff`,
         run: () =>
-          confirmCacheLoss(c.id, me, "Moving to another account") &&
           wrap(d, smartsApi.handoffChat(c.id, o.id).then((n) => d.openChat(n.id, "view")), `Fresh chat on ${o.name} · handoff summary sent`),
       }];
     }),
@@ -240,10 +242,11 @@ function inbox(d: AutoDeps): PaletteSpec {
   const items: PaletteItem[] = [];
   const paused = chats.filter((c) => c.auto?.resumeAt);
   for (const c of chats.filter((c) => d.statusOf(c) === "waiting")) {
-    const msg = d.waitingMessage(c.id) || "needs you";
+    const what = d.asking(c);
+    const msg = what || d.waitingMessage(c.id) || "needs you";
     items.push({ id: "w" + c.id, label: `◍ ${c.title}`, hint: msg, run: () => d.openChat(c.id) });
     if (d.canAnswer(c)) {
-      items.push({ id: "y" + c.id, label: `   Allow · ${c.title}`, hint: msg, run: () => { d.answer(c, true); d.close(); } });
+      if (what) items.push({ id: "y" + c.id, label: `   Allow · ${c.title}`, hint: msg, run: () => { d.answer(c, true); d.close(); } });
       items.push({ id: "n" + c.id, label: `   Deny · ${c.title}`, hint: msg, run: () => { d.answer(c, false); d.close(); } });
     }
   }
@@ -251,7 +254,7 @@ function inbox(d: AutoDeps): PaletteSpec {
   if (paused.length)
     items.push({
       id: "__all",
-      label: `Continue all ${paused.length} paused`,
+      label: paused.length === 1 ? "Continue the paused chat" : `Continue all ${paused.length} paused chats`,
       hint: "now, or on the account with most room",
       run: () => {
         d.close();

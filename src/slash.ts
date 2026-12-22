@@ -59,3 +59,13 @@ export function slashItems(
     run: () => run(r.name, r.name === p.name ? p.args : "", r.user),
   }));
 }
+
+/** "200k", "1.5m", "5%" or a plain number. null = not a budget. */
+export function parseBudget(text: string): { tokens: number | null; pct: number | null } | null {
+  const m = text.trim().replace(/[,_]/g, "").match(/^(\d+(?:\.\d+)?)\s*(k|m|%)?$/i);
+  const n = m ? Number(m[1]) : 0;
+  if (!m || !n) return null;
+  const unit = m[2]?.toLowerCase();
+  if (unit === "%") return n <= 100 ? { tokens: null, pct: n } : null;
+  return { tokens: Math.round(n * (unit === "k" ? 1e3 : unit === "m" ? 1e6 : 1)), pct: null };
+}

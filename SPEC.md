@@ -1,5 +1,7 @@
 # Corral — spec
 
+> Early design notes, kept for history. The README and the code are the current truth.
+
 One Mac app to run every coding agent and chat model I use — Claude Code (several
 accounts), Codex, Gemini — side by side, with usage always visible. Replaces opening
 Claude Code / Codex apps separately. Look: herdr-clean. Shape: T3 Code-ish shell.
@@ -21,13 +23,13 @@ Claude Code / Codex apps separately. Look: herdr-clean. Shape: T3 Code-ish shell
 
 ## Layout
 ```
-┌ workspace ▾ ─────────┬ kulku · claude · Personal·Main   ⎇ chat/kulku  ◎97 ✳63 ┐
+┌ workspace ▾ ─────────┬ ferry · claude · Personal·Main   ⎇ chat/ferry  ◎97 ✳63 ┐
 │ Home ⌘1  Inbox ⌘2    │                                                      │
 │ PERSONAL·MAIN        │   live agent pane                                    │
-│  ◉ kulku             │                                                      │
-│  ◍ seedscape  wait   │                                                      │
+│  ◉ ferry             │                                                      │
+│  ◍ meadow     wait   │                                                      │
 │ WORK·ACME            ├──────────────────────────────────────────────────────┤
-│  ○ api               │ ⚠ seedscape: npm install three   [a]llow [d]eny [o]pen│
+│  ○ api               │ ⚠ meadow: npm install three      [a]llow [d]eny [o]pen│
 │ ● daemon · local     │                                                      │
 │ ⚙ Settings ⌘,        │ 3 working · 1 waiting · ⌘K                           │
 └──────────────────────┴──────────────────────────────────────────────────────┘

@@ -12,6 +12,7 @@ labels: bug
 1.
 
 **Corral version / macOS version / Mac (Apple Silicon or Intel)**
+<!-- The Mac app's version: menu bar › Corral › About Corral. For an iPhone problem, give that one and your iOS version. -->
 
 **Agent involved** (Claude Code, Codex, shell, model chat)
 

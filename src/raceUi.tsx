@@ -1,8 +1,11 @@
 // "Agents together": race mode sheet, team file card, cross-agent second opinion.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { api, type Chat, type Profile, type Snapshot } from "./api";
 import type { MenuItem } from "./autopilotUi";
+import { useArm } from "./useArm";
+import { useKept } from "./useKept";
+import { usePage } from "./usePage";
 import "./raceUi.css";
 
 export interface LaneView {
@@ -13,6 +16,34 @@ export interface RaceView { id: string; task: string; check: string; createdAt: 
 export interface TeamPreview {
   addCommands: string[]; changeCommands: string[]; addTemplates: string[]; changeTemplates: string[];
   leanAccounts: string[]; conventions: boolean; skipped: string[]; applied: boolean;
+  /** What each added or changed command does, in full. */
+  details?: string[];
+}
+
+export const teamEmpty = (pv: TeamPreview) => ![pv.addCommands, pv.changeCommands, pv.addTemplates, pv.changeTemplates, pv.leanAccounts].some((l) => l.length) && !pv.conventions;
+
+/** What a team file would change, before you import it. */
+export function TeamChanges({ pv }: { pv: TeamPreview }) {
+  const line = (label: string, l: string[]) => l.length > 0 && <li><b>{label}</b> {l.join(", ")}</li>;
+  return (
+    <div className="share-pv small">
+      {teamEmpty(pv) ? <p className="dim">Nothing to change: you already match that file.</p> : (
+        <ul>
+          {line("Add commands:", pv.addCommands.map((c) => "/" + c))}
+          {line("Update commands:", pv.changeCommands.map((c) => "/" + c))}
+          {line("Add templates:", pv.addTemplates)}
+          {line("Update templates:", pv.changeTemplates)}
+          {line("Lean settings for:", pv.leanAccounts)}
+          {pv.conventions && <li><b>Replace project conventions</b></li>}
+        </ul>
+      )}
+      {!!pv.details?.length && <div className="share-cmds"><b>What the commands do. Import only if you trust them:</b>{pv.details.map((d, i) => <pre key={i} className="share-full">{d}</pre>)}</div>}
+      {!pv.details?.length && pv.addCommands.length + pv.changeCommands.length > 0 && <div className="share-cmds"><b>Open the file and read its commands first:</b> Corral couldn't show what they do.</div>}
+      {pv.skipped.length > 0 && (
+        <div className="share-cmds"><b>Left out, for safety:</b><ul>{pv.skipped.map((s) => <li key={s}>{s}</li>)}</ul></div>
+      )}
+    </div>
+  );
 }
 
 export const togetherApi = {
@@ -57,9 +88,13 @@ export function RacePanel(props: { snap: Snapshot; folder?: string; onClose: () 
   const accts = props.snap.profiles.filter((p: Profile) => !["web", "chat", "shell", "ssh"].includes(p.agent));
   const pick = (agent: string, not?: string) => accts.find((p) => p.agent === agent && p.id !== not)?.id ?? accts.find((p) => p.id !== not)?.id ?? "";
   const [lanes, setLanes] = useState<string[]>(() => { const a = pick("claude"); return [a, pick("codex", a)]; });
-  const [cwd, setCwd] = useState(props.folder ?? "");
-  const [task, setTask] = useState("");
-  const [check, setCheck] = useState("");
+  // What you typed waits here when you close this with Esc.
+  const [cwd, setCwd] = useKept("race:cwd:" + (props.folder ?? ""), props.folder ?? "");
+  const [task, setTask] = useKept("race:task", "");
+  const [check, setCheck] = useKept("race:check", "");
+  const [armed, arm] = useArm(4000);
+  const page = useRef<HTMLDivElement>(null);
+  usePage(page);
   const [races, setRaces] = useState<RaceView[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const load = () => togetherApi.races().then(setRaces).catch((e) => props.onToast(String(e)));
@@ -83,7 +118,7 @@ export function RacePanel(props: { snap: Snapshot; folder?: string; onClose: () 
       setBusy(null);
     }
   };
-  const start = () => act("start", async () => { await togetherApi.start(lanes, cwd, task, check); setTask(""); }, `Compare started: ${lanes.length} lanes got the task`);
+  const start = () => act("start", async () => { await togetherApi.start(lanes, cwd, task, check); setTask(""); }, `Compare started: ${lanes.length} agents got the task`);
   const acctSel = (v: string, set: (s: string) => void, label: string) => (
     <label className="rc-f">
       <span className="dim small">{label}</span>
@@ -94,10 +129,10 @@ export function RacePanel(props: { snap: Snapshot; folder?: string; onClose: () 
   );
   return (
     <div className="ins-scrim" onMouseDown={props.onClose}>
-      <div className="ins-sheet rc" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Race mode">
+      <div className="ins-sheet rc" onMouseDown={(e) => e.stopPropagation()} ref={page} role="dialog" aria-modal="true" aria-label="Compare agents">
         <div className="c-head">
           <span>Compare</span>
-          <span className="dim small">same task on 2–4 agents, each in its own worktree · keep the best diff</span>
+          <span className="dim small">same task on 2–4 agents, each in its own worktree · keep the best result</span>
           <span className="grow" />
           <button className="c-x" title="Close (esc)" onClick={props.onClose}>×</button>
         </div>
@@ -106,21 +141,21 @@ export function RacePanel(props: { snap: Snapshot; folder?: string; onClose: () 
             <div className="rc-row">
               {lanes.map((v, i) => (
                 <span key={i} className="rc-pick">
-                  {acctSel(v, (s) => setLanes(lanes.map((x, j) => (j === i ? s : x))), `Lane ${"ABCD"[i]}`)}
-                  {lanes.length > 2 && <button className="c-x" title="Remove lane" onClick={() => setLanes(lanes.filter((_, j) => j !== i))}>×</button>}
+                  {acctSel(v, (s) => setLanes(lanes.map((x, j) => (j === i ? s : x))), `Agent ${"ABCD"[i]}`)}
+                  {lanes.length > 2 && <button className="c-x" title="Remove" aria-label={`Remove agent ${"ABCD"[i]}`} onClick={() => setLanes(lanes.filter((_, j) => j !== i))}>×</button>}
                 </span>
               ))}
-              {lanes.length < 4 && <button className="btn" onClick={() => setLanes([...lanes, accts.find((p) => !lanes.includes(p.id))?.id ?? accts[0]?.id ?? ""])}>+ lane</button>}
+              {lanes.length < 4 && <button className="btn" onClick={() => setLanes([...lanes, accts.find((p) => !lanes.includes(p.id))?.id ?? accts[0]?.id ?? ""])}>+ agent</button>}
               <label className="rc-f grow"><span className="dim small">Repo folder</span><input value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~/code/app" /></label>
             </div>
-            <textarea rows={3} value={task} onChange={(e) => setTask(e.target.value)} placeholder="The task both agents get…" aria-label="Task" />
+            <textarea rows={3} value={task} onChange={(e) => setTask(e.target.value)} placeholder="The task every agent gets…" aria-label="Task" />
             <div className="rc-row">
               <label className="rc-f grow"><span className="dim small">Check (optional) · decides “tests passed”</span><input value={check} onChange={(e) => setCheck(e.target.value)} placeholder="bun test" /></label>
               <button className="btn primary" disabled={lanes.some((l) => !l) || !task.trim() || !cwd.trim() || busy === "start"} onClick={start}>{busy === "start" ? "Starting…" : `Compare ${lanes.length}`}</button>
             </div>
             {accts.length < 2 && <p className="dim small">Add a second coding account (Claude, Codex, Gemini…) to compare.</p>}
           </div>
-          {races.length === 0 && <p className="dim small rc-empty">No races yet.</p>}
+          {races.length === 0 && <p className="dim small rc-empty">Nothing compared yet.</p>}
           {races.map((r) => {
             const sizes = r.lanes.map((l) => l.added + l.deleted);
             const smaller = sizes.indexOf(Math.min(...sizes));
@@ -143,7 +178,7 @@ export function RacePanel(props: { snap: Snapshot; folder?: string; onClose: () 
                         {r.kept == null ? (
                           <>
                             <button className="btn" onClick={() => { props.onOpen(l.chatId); props.onClose(); }}>Open chat</button>
-                            <button className="btn primary" disabled={!!busy} onClick={() => act(`keep${r.id}`, () => togetherApi.keep(r.id, i))}>Keep this</button>
+                            <button className="btn primary" disabled={!!busy} title="Merges this one, then deletes the other worktrees and branches" onClick={() => { if (arm(`${r.id}:${i}`)) act(`keep${r.id}`, () => togetherApi.keep(r.id, i)); }}>{armed === `${r.id}:${i}` ? `Merge ${l.branch ?? l.account} and delete ${r.lanes.filter((_, j) => j !== i).map((x) => x.branch ?? x.account).join(", ")}?` : "Keep this"}</button>
                           </>
                         ) : r.kept === i ? <span className="add small">kept · merged</span> : <span className="dim small">discarded</span>}
                       </div>
@@ -151,8 +186,8 @@ export function RacePanel(props: { snap: Snapshot; folder?: string; onClose: () 
                   ))}
                 </div>
                 <div className="rc-foot">
-                  {r.kept == null && r.check && <button className="btn" disabled={!!busy} onClick={() => act(`check${r.id}`, () => togetherApi.check(r.id), "Check finished in both lanes")}>{busy === `check${r.id}` ? "Running check…" : `Run check · ${r.check}`}</button>}
-                  {r.kept == null && <span className="dim small">Keep merges that lane into the branch the race started from, then deletes the other lane’s worktree and branch.</span>}
+                  {r.kept == null && r.check && <button className="btn" disabled={!!busy} onClick={() => act(`check${r.id}`, () => togetherApi.check(r.id), "Check finished")}>{busy === `check${r.id}` ? "Running check…" : `Run check · ${r.check}`}</button>}
+                  {r.kept == null && <span className="dim small">Keep this merges it into the branch you started from, then deletes the other worktrees and branches.</span>}
                   <span className="grow" />
                   <button className="btn" onClick={() => act(`f${r.id}`, () => togetherApi.forget(r.id))}>Remove from list</button>
                 </div>
@@ -201,8 +236,7 @@ export function TeamCard({ onChange, onError }: { onChange: () => Promise<unknow
     await onChange();
   });
   const pv = pending?.pv;
-  const empty = pv && ![pv.addCommands, pv.changeCommands, pv.addTemplates, pv.changeTemplates, pv.leanAccounts].some((l) => l.length) && !pv.conventions;
-  const line = (label: string, l: string[]) => l.length > 0 && <li><b>{label}</b> {l.join(", ")}</li>;
+  const empty = pv && teamEmpty(pv);
   return (
     <div className="card">
       <div className="card-h"><span>Team setup</span></div>
@@ -210,23 +244,7 @@ export function TeamCard({ onChange, onError }: { onChange: () => Promise<unknow
         One file for the team: custom / commands, chat templates, lean settings and project conventions. Never keys, folders, accounts,
         MCP servers or permission settings. Importing shows what changes first, adds and updates, and never removes anything.
       </p>
-      {pv && (
-        <div className="share-pv small">
-          {empty ? <p className="dim">Nothing to change: you already match that file.</p> : (
-            <ul>
-              {line("Add commands:", pv.addCommands.map((c) => "/" + c))}
-              {line("Update commands:", pv.changeCommands.map((c) => "/" + c))}
-              {line("Add templates:", pv.addTemplates)}
-              {line("Update templates:", pv.changeTemplates)}
-              {line("Lean settings for:", pv.leanAccounts)}
-              {pv.conventions && <li><b>Replace project conventions</b></li>}
-            </ul>
-          )}
-          {pv.skipped.length > 0 && (
-            <div className="share-cmds"><b>Left out, for safety:</b><ul>{pv.skipped.map((s) => <li key={s}>{s}</li>)}</ul></div>
-          )}
-        </div>
-      )}
+      {pv && <TeamChanges pv={pv} />}
       <div className="rc-row">
         {pending ? (
           <>
@@ -276,7 +294,7 @@ export function togetherMock(cmd: string, a: any): unknown {
     case "team_conventions": return m.conv ?? "Use bun. Small commits.";
     case "team_conventions_set": m.conv = a.text; return null;
     case "team_export": return null;
-    case "team_import": return { addCommands: ["ship"], changeCommands: [], addTemplates: ["Bugfix"], changeTemplates: [], leanAccounts: ["This Mac"], conventions: true, skipped: ["template Yolo: permission mode \"bypassPermissions\" not imported (uses your default)"], applied: !a.preview };
+    case "team_import": return { addCommands: ["ship"], changeCommands: [], addTemplates: ["Bugfix"], changeTemplates: [], leanAccounts: ["This Mac"], conventions: true, details: ["/ship does: /until release the app until: bun test && ./scripts/release.sh --publish"], skipped: ["template Yolo: permission mode \"bypassPermissions\" not imported (uses your default)"], applied: !a.preview };
   }
   return undefined;
 }

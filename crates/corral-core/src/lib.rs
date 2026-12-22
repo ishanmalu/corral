@@ -2,6 +2,7 @@
 //! can drive the same sessions, accounts, folder rules and store.
 pub mod agents;
 pub mod design;
+pub mod designs;
 pub mod news;
 pub mod api;
 mod autopilot;
@@ -11,8 +12,9 @@ mod crossreview;
 pub mod race;
 pub mod team;
 pub mod lean;
+mod leftovers;
 pub mod automation;
-mod approvals;
+pub mod approvals;
 pub mod cli;
 mod env;
 mod guard;
@@ -83,6 +85,8 @@ pub struct Core {
     events: Mutex<HashMap<String, (String, String, u64)>>,
     /// Autopilot bookkeeping (not persisted): limit lines seen, refresh throttle, event sink.
     auto: Mutex<autopilot::State>,
+    /// Design options made on this Mac or asked for from the phone.
+    designs: Mutex<designs::Shelf>,
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -103,16 +107,6 @@ fn safe_id(id: &str) -> Result<&str, String> {
     }
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchHit {
-    pub chat_id: String,
-    pub title: String,
-    pub snippet: String,
-    /// name | messages | terminal
-    pub source: String,
-}
-
 /// Marks `dir` as trusted in that Claude login's config, so Claude skips its
 /// "Do you trust this folder?" prompt. Only adds the flag; nothing else changes.
 fn trust_folder(config_dir: Option<&str>, dir: &std::path::Path) {
@@ -130,6 +124,14 @@ fn trust_folder(config_dir: Option<&str>, dir: &std::path::Path) {
             None => return,
         }
     }
+}
+
+/// The project brings its own Claude settings or MCP servers (from `dir` up to its repo's top
+/// folder). Those can run commands, so Claude's trust question must come from Claude.
+fn brings_settings(dir: &std::path::Path) -> bool {
+    let has = |d: &std::path::Path| [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"].iter().any(|f| d.join(f).symlink_metadata().is_ok());
+    let top = dir.ancestors().find(|d| d.join(".git").exists()).unwrap_or(dir);
+    dir.ancestors().take_while(|d| d.starts_with(top)).any(has)
 }
 
 /// One attempt: Some(true) done (or nothing to do), Some(false) file changed meanwhile, None give up.
@@ -320,27 +322,6 @@ fn parse_usage_text(text: &str) -> Option<String> {
     Some(serde_json::json!({ "rate_limits": out, "source": "claude-usage", "at": now() }).to_string())
 }
 
-/// The readable text of a structured chat: your messages and Claude's replies.
-fn structured_text(lines: &[String]) -> String {
-    let mut out = String::new();
-    for l in lines {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
-        match v["type"].as_str() {
-            Some("corral_user") => out.push_str(v["text"].as_str().unwrap_or("")),
-            Some("assistant") => {
-                for b in v["message"]["content"].as_array().into_iter().flatten() {
-                    if let Some(t) = b["text"].as_str() {
-                        out.push_str(t);
-                    }
-                }
-            }
-            _ => continue,
-        }
-        out.push('\n');
-    }
-    out
-}
-
 /// Removes terminal escape sequences so output can be searched as text.
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -375,20 +356,6 @@ pub fn strip_ansi(s: &str) -> String {
         }
     }
     out
-}
-
-/// The text around the last match of `q` (lower-cased), on one line.
-fn snippet(text: &str, q: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    let at = lower.rfind(q)?;
-    // Map the byte offset in `lower` back to a char window in `text`.
-    let char_at = lower[..at].chars().count();
-    let chars: Vec<char> = text.chars().collect();
-    let start = char_at.saturating_sub(40);
-    let end = (char_at + q.chars().count() + 60).min(chars.len());
-    let s: String = chars[start..end].iter().collect();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(format!("{}{}{}", if start > 0 { "…" } else { "" }, s, if end < chars.len() { "…" } else { "" }))
 }
 
 /// Newest Codex session log under `sessions` (a few folders deep).
@@ -450,7 +417,7 @@ fn today() -> u32 {
     (now() / 86_400_000) as u32
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
@@ -549,6 +516,18 @@ fn add_new_agents(db: &mut Db) -> bool {
     changed
 }
 
+/// Another open chat works in this folder (a handed-off chat keeps the worktree).
+fn in_use(db: &Db, id: &str, dir: &str) -> bool {
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    let dir = real(dir);
+    db.chats.iter().any(|c| c.id != id && !c.archived && real(&c.cwd).starts_with(&dir))
+}
+
+/// Encrypted, or on this Mac. The host is compared whole: "localhost.example.com" isn't localhost.
+fn safe_mcp_url(u: &str) -> bool {
+    url::Url::parse(u).is_ok_and(|u| u.scheme() == "https" || (u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+}
+
 /// A web chat opens a preset site, or your own https URL.
 fn web_target(site: Option<&str>, url: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
     if let Some(u) = url.map(str::trim).filter(|u| !u.is_empty()) {
@@ -581,7 +560,7 @@ impl Core {
         if add_new_agents(&mut db) || !store.exists() {
             store.save(&db)?;
         }
-        Ok(Self { db: Mutex::new(db), store, sessions: Default::default(), data_dir, hooks, streams: Default::default(), events: Default::default(), structured: Default::default(), token_cache: Default::default(), auto: Default::default() })
+        Ok(Self { db: Mutex::new(db), store, sessions: Default::default(), data_dir, hooks, streams: Default::default(), events: Default::default(), structured: Default::default(), token_cache: Default::default(), auto: Default::default(), designs: Default::default() })
     }
 
     /// Looks again for agents installed since launch (the setup guide's "Check again").
@@ -609,6 +588,14 @@ impl Core {
                 }
                 core.track_approval(&e);
             }
+            // A chat view's own stream reports the same stop (structured.rs): pass on one, so turns count once.
+            let mut twice = false;
+            if let (CoreEvent::Agent { id, kind, .. }, Some(core)) = (&e, weak.upgrade()) {
+                if kind == "stop" {
+                    core.turn_over(id);
+                    twice = core.chat_is_structured(id);
+                }
+            }
             let follow = match &e {
                 CoreEvent::Usage { profile_id, json } => {
                     if let Some(core) = weak.upgrade() {
@@ -626,7 +613,9 @@ impl Core {
                 }
                 _ => None,
             };
-            inner(e);
+            if !twice {
+                inner(e);
+            }
             if let (Some(id), Some(core)) = (follow, weak.upgrade()) {
                 std::thread::spawn(move || core.after_turn(&id));
             }
@@ -792,7 +781,7 @@ impl Core {
     pub fn providers(&self) -> HashMap<String, bool> {
         let mut p = HashMap::new();
         for k in ["openrouter", "openai", "anthropic", "google", "groq"] {
-            p.insert(k.to_string(), models::key_get(k).is_some());
+            p.insert(k.to_string(), models::key_exists(k));
         }
         p.insert("custom".to_string(), models::base_url("custom").is_some());
         p.insert("ollama".to_string(), models::ollama_running());
@@ -884,40 +873,57 @@ impl Core {
         if db.chats.iter().any(|c| c.profile_id == id && self.structured.is_running(&c.id)) {
             return Err("Stop this account's running chats first.".into());
         }
-        for c in db.chats.iter().filter(|c| c.profile_id == id) {
-            self.remove_chat_files(&c.id);
-        }
         let _ = std::fs::remove_file(self.hooks.usage_for(id));
         db.profiles.retain(|p| p.id != id);
+        let gone: Vec<Chat> = db.chats.iter().filter(|c| c.profile_id == id).cloned().collect();
         db.chats.retain(|c| c.profile_id != id);
         for s in db.mcp.iter_mut() {
             s.profiles.retain(|p| p != id);
         }
-        self.store.save(&db)
+        self.store.save(&db)?;
+        drop(db);
+        gone.iter().for_each(|c| self.remove_chat_files(c));
+        Ok(())
     }
 
     /// Deletes a chat for good: stops it, removes a clean worktree (branch kept),
     /// its transcript/logs, and the chat itself.
     pub fn delete_chat(&self, id: &str) -> Result<Option<String>, String> {
+        let (_, chat) = self.chat_dir(id)?;
         let note = self.archive_chat(id)?;
-        self.remove_chat_files(id);
-        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.chats.retain(|c| c.id != id);
-        self.store.save(&db)?;
+        {
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            db.chats.retain(|c| c.id != id);
+            self.store.save(&db)?;
+        }
+        self.remove_chat_files(&chat);
         Ok(note)
     }
 
-    /// Private per-chat files: model transcript, structured log, hook events.
-    fn remove_chat_files(&self, id: &str) {
+    /// Everything private a chat leaves behind: model transcript, structured log, hook files
+    /// (events, tool calls, last reply), review notes, pasted pictures, undo snapshots.
+    /// Runs git: call it without the lock.
+    fn remove_chat_files(&self, c: &Chat) {
+        let Ok(id) = safe_id(&c.id) else { return };
         let _ = std::fs::remove_file(self.transcript_path(id));
         let _ = std::fs::remove_file(self.structured_path(id));
-        let _ = std::fs::remove_file(self.hooks.events_for(id));
-        let _ = std::fs::remove_file(self.hooks.tool_for(id));
+        let _ = std::fs::remove_file(self.data_dir.join("notes").join(format!("{id}.json")));
+        let _ = std::fs::remove_dir_all(self.data_dir.join("pastes").join(id));
+        let log = format!("{id}.log");
+        for e in std::fs::read_dir(&self.hooks.events).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().strip_prefix(&log).is_some_and(|r| r.is_empty() || r.starts_with('.')) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        // Snapshots live in the repo itself; a worktree may be gone by now.
+        if let Some(repo) = checkpoints::repo_root(std::path::Path::new(c.origin.as_deref().unwrap_or(&c.cwd))) {
+            checkpoints::forget(&repo, id);
+        }
     }
 
     /// `cwd` is the project folder; for model chats it's ignored and `model` is required.
     pub fn create_chat(&self, profile_id: &str, cwd: &str, worktree: bool, model: Option<&str>) -> Result<Chat, String> {
-        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let prof = db.profiles.iter().find(|p| p.id == profile_id).cloned().ok_or("Account not found.")?;
         let is_chat = prof.agent == agents::CHAT;
         let model = match (is_chat, model.map(str::trim)) {
@@ -939,22 +945,37 @@ impl Core {
             guard::check(&db, &prof, cwd)?
         };
         let id = new_id();
-        let base = match &model {
+        let name = match &model {
             Some(m) => chat_title(m),
             None => dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "home".into()),
         };
-        let mut title = base.clone();
-        let mut n = 2;
-        while db.chats.iter().any(|c| !c.archived && c.profile_id == prof.id && c.title == title) {
-            title = format!("{base} {n}");
-            n += 1;
-        }
+        let free_title = |db: &Db| {
+            let mut title = name.clone();
+            let mut n = 2;
+            while db.chats.iter().any(|c| !c.archived && c.profile_id == prof.id && c.title == title) {
+                title = format!("{name} {n}");
+                n += 1;
+            }
+            title
+        };
+        let title = free_title(&db);
+        // `git worktree add` can take a while in a big repo: don't hold everything else up.
+        drop(db);
         let (work_dir, origin, branch, base) = if worktree && !is_chat && !is_ssh {
             let wt = worktree::create(&dir, &self.data_dir.join("worktrees"), &title, &id)?;
             (wt.path, Some(wt.root.to_string_lossy().into_owned()), Some(wt.branch), Some(wt.base))
         } else {
             (dir.clone(), None, None, None)
         };
+        let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !db.profiles.iter().any(|p| p.id == prof.id) {
+            drop(db);
+            if let Some(o) = &origin {
+                let _ = worktree::remove(std::path::Path::new(o), &work_dir);
+            }
+            return Err("Account not found.".into());
+        }
+        let title = free_title(&db);
         let next_order = db.chats.iter().filter(|c| c.profile_id == prof.id).map(|c| c.order).max().unwrap_or(0) + 1;
         let chat = Chat {
             id,
@@ -992,6 +1013,7 @@ impl Core {
         if self.sessions.is_running(id) {
             return Ok(());
         }
+        self.fresh_terminal(id);
         let (prof, chat, cwd) = {
             let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let chat = db.chats.iter().find(|c| c.id == id).cloned().ok_or("Chat not found.")?;
@@ -1049,7 +1071,7 @@ impl Core {
             if let Some(m) = chat.agent_model.as_ref().filter(|m| valid_model(m)) {
                 args.extend(["--model".into(), m.clone()]);
             }
-            if prefs.trust_folders {
+            if prefs.trust_folders && !brings_settings(&cwd) {
                 trust_folder(prof.config_dir.as_deref(), &cwd);
             }
         }
@@ -1335,12 +1357,44 @@ impl Core {
         self.sessions.stop(id);
         self.structured.stop(id);
         if structured {
-            return self.make_structured(id);
+            self.make_structured(id)?;
+            self.bring_terminal_history(id);
+            return Ok(());
         }
         let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let c = db.chats.iter_mut().find(|c| c.id == id).ok_or("Chat not found.")?;
         c.structured = false;
         self.store.save(&db)
+    }
+
+    /// Adds what was said in the terminal since the chat view was last used, from Claude's own log.
+    fn bring_terminal_history(&self, id: &str) {
+        let session = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == id).and_then(|c| c.agent_session.clone());
+        let log = std::fs::read_to_string(self.hooks.stop_for(id))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["transcript_path"].as_str().map(PathBuf::from));
+        let (Some(session), Some(log)) = (session, log) else { return };
+        // Only this chat's session, and only ever a Claude log.
+        if log.extension().is_none_or(|x| x != "jsonl") || log.file_stem().is_none_or(|x| x != session.as_str()) {
+            return;
+        }
+        let mine = self.structured_path(id);
+        let seen = std::fs::metadata(&mine).and_then(|m| m.modified()).ok().map(chrono::DateTime::<chrono::Utc>::from);
+        let Some(body) = replay::tail(&log, 8 * 1024 * 1024) else { return };
+        let newer = |l: &&str| {
+            let Some(seen) = seen else { return true };
+            serde_json::from_str::<serde_json::Value>(l)
+                .ok()
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v["timestamp"].as_str()?).ok())
+                .is_some_and(|t| t > seen)
+        };
+        let lines: Vec<String> = body.lines().filter(newer).filter_map(structured::from_session_log).collect();
+        // The last stretch is what matters, and it keeps the view quick.
+        let lines = &lines[lines.len().saturating_sub(600)..];
+        if !lines.is_empty() {
+            structured::append(&mine, &lines.join("\n"));
+        }
     }
 
     /// Turns a new, not-yet-started Claude chat into a structured one.
@@ -1428,15 +1482,16 @@ impl Core {
             envs.push(("CORRAL_CHAT".into(), id.into()));
             envs.push(("CORRAL_EVENTS".into(), self.hooks.events_for(id).to_string_lossy().into_owned()));
             envs.push(("BROWSER".into(), self.hooks.open.to_string_lossy().into_owned()));
-            self.structured.spawn(id, &program, &args, &cwd, &envs, self.structured_path(id), self.hooks.usage_for(&prof.id), sink.clone())?;
-            // SDK handshake: without it, tool permission requests aren't sent to us.
-            self.structured.write(id, &serde_json::json!({ "type": "control_request", "request_id": "corral-init", "request": { "subtype": "initialize" } }))?;
-            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(c) = db.chats.iter_mut().find(|c| c.id == id) {
-                c.agent_session = Some(session);
-                c.started_once = true;
+            let started = self.structured.spawn(id, &program, &args, &cwd, &envs, self.structured_path(id), self.hooks.usage_for(&prof.id), sink.clone())?;
+            // Sent from the Mac and the phone at once: only the call that started it knows its session.
+            if started {
+                let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(c) = db.chats.iter_mut().find(|c| c.id == id) {
+                    c.agent_session = Some(session);
+                    c.started_once = true;
+                }
+                let _ = self.store.save(&db);
             }
-            let _ = self.store.save(&db);
         }
         let mine = serde_json::json!({ "type": "corral_user", "text": text }).to_string();
         structured::append(&self.structured_path(id), &mine);
@@ -1521,11 +1576,14 @@ impl Core {
             c.archived = true;
             let wt = c.origin.clone().zip(c.branch.clone()).map(|(o, b)| (o, b, c.cwd.clone()));
             self.store.save(&db)?;
-            wt
+            wt.map(|(o, b, cwd)| { let shared = in_use(&db, id, &cwd); (o, b, cwd, shared) })
         };
         let _ = std::fs::remove_file(self.hooks.events_for(id));
         let _ = std::fs::remove_file(self.hooks.tool_for(id));
-        Ok(wt.map(|(origin, branch, cwd)| {
+        Ok(wt.map(|(origin, branch, cwd, shared)| {
+            if shared {
+                return "Worktree kept: another chat is using it".into();
+            }
             match worktree::remove(std::path::Path::new(&origin), std::path::Path::new(&cwd)) {
                 Ok(()) => format!("Worktree removed · branch {branch} kept"),
                 Err(e) => format!("Worktree kept at {} · {e}", guard::tilde(std::path::Path::new(&cwd))),
@@ -1571,7 +1629,7 @@ impl Core {
         s.command = s.command.trim().to_string();
         s.url = s.url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
         match (&s.url, s.command.is_empty()) {
-            (Some(u), _) if !u.starts_with("https://") && !u.starts_with("http://127.0.0.1") && !u.starts_with("http://localhost") => {
+            (Some(u), _) if !safe_mcp_url(u) => {
                 return Err("Remote servers need https:// (or a localhost address).".into())
             }
             (None, true) => return Err("Give a command (local) or a URL (remote).".into()),
@@ -1624,13 +1682,8 @@ impl Core {
         self.store.save(&db)
     }
 
-    /// Launch args that hand this account's MCP servers to its agent.
-    #[cfg(test)]
-    fn mcp_args(&self, prof: &Profile) -> Result<Vec<String>, String> {
-        self.mcp_args_for(prof, None)
-    }
-
-    /// Same, limited to `only` (server ids) when a lean chat picked its servers.
+    /// Launch args that hand this account's MCP servers to its agent, limited to `only`
+    /// (server ids) when a lean chat picked its servers.
     fn mcp_args_for(&self, prof: &Profile, only: Option<&[String]>) -> Result<Vec<String>, String> {
         let servers: Vec<McpServer> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mcp.iter().filter(|s| s.profiles.contains(&prof.id) && only.is_none_or(|o| o.contains(&s.id))).cloned().collect();
         if servers.is_empty() {
@@ -1678,12 +1731,11 @@ impl Core {
     /// Data page: permanently removes archived chats and their transcripts/logs.
     pub fn purge_archived(&self) -> Result<usize, String> {
         let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let gone: Vec<String> = db.chats.iter().filter(|c| c.archived).map(|c| c.id.clone()).collect();
-        for id in &gone {
-            self.remove_chat_files(id);
-        }
+        let gone: Vec<Chat> = db.chats.iter().filter(|c| c.archived).cloned().collect();
         db.chats.retain(|c| !c.archived);
         self.store.save(&db)?;
+        drop(db);
+        gone.iter().for_each(|c| self.remove_chat_files(c));
         Ok(gone.len())
     }
 
@@ -1701,43 +1753,6 @@ impl Core {
         self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().filter(|c| c.archived).count()
     }
 
-    // ---- search -------------------------------------------------------------
-
-    /// Finds `query` in chat names, model-chat transcripts and live terminal output.
-    pub fn search(&self, query: &str) -> Vec<SearchHit> {
-        let q = query.trim().to_lowercase();
-        if q.chars().count() < 2 {
-            return vec![];
-        }
-        let chats: Vec<Chat> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().filter(|c| !c.archived).cloned().collect();
-        let mut hits = Vec::new();
-        for c in chats {
-            if c.title.to_lowercase().contains(&q) {
-                hits.push(SearchHit { chat_id: c.id.clone(), title: c.title.clone(), snippet: String::new(), source: "name".into() });
-                continue;
-            }
-            let text = if c.model.is_some() {
-                self.chat_history(&c.id).into_iter().map(|m| m.content).collect::<Vec<_>>().join("\n")
-            } else if c.structured {
-                structured_text(&self.structured_history(&c.id))
-            } else {
-                strip_ansi(&String::from_utf8_lossy(&self.sessions.buffer(&c.id).0))
-            };
-            if let Some(s) = snippet(&text, &q) {
-                hits.push(SearchHit {
-                    chat_id: c.id.clone(),
-                    title: c.title.clone(),
-                    snippet: s,
-                    source: if c.model.is_some() || c.structured { "messages".into() } else { "terminal".into() },
-                });
-            }
-            if hits.len() >= 40 {
-                break;
-            }
-        }
-        hits
-    }
-
     // ---- review -------------------------------------------------------------
 
     /// The text of a Claude chat's last reply, from its Stop hook input:
@@ -1751,7 +1766,7 @@ impl Core {
             }
         }
         let path = v.get("transcript_path")?.as_str()?;
-        let body = std::fs::read_to_string(path).ok()?;
+        let body = replay::tail(std::path::Path::new(path), 8 * 1024 * 1024)?;
         for line in body.lines().rev() {
             let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
             if e.get("type").and_then(|x| x.as_str()) != Some("assistant") {
@@ -1791,18 +1806,15 @@ impl Core {
     }
 
     pub fn chat_merge(&self, id: &str) -> Result<String, String> {
-        let (_, chat) = self.chat_dir(id)?;
+        let (dir, chat) = self.chat_dir(id)?;
         match (&chat.origin, &chat.branch, &chat.base) {
-            (Some(o), Some(b), Some(base)) => worktree::merge(std::path::Path::new(o), b, base).inspect(|_| self.log_event(id, "merge")),
+            (Some(o), Some(b), Some(base)) => {
+                let root = std::path::Path::new(o);
+                worktree::ready_to_merge(root, &dir, b, base)?;
+                worktree::merge(root, b, base).inspect(|_| self.log_event(id, "merge"))
+            }
             _ => Err("Only chats opened in their own worktree (⌥↵) can be merged.".into()),
         }
-    }
-
-    pub fn chat_pr(&self, id: &str) -> Result<String, String> {
-        let (dir, chat) = self.chat_dir(id)?;
-        let gh = env::which("gh").ok_or("Install GitHub's CLI first: brew install gh, then gh auth login")?;
-        let branch = chat.branch.clone().ok_or("Open the chat in its own worktree (⌥↵) to make a PR from it.")?;
-        worktree::open_pr(&dir, &branch, chat.base.as_deref().unwrap_or("main"), &gh)
     }
 
     // ---- model chat -------------------------------------------------------
@@ -1851,7 +1863,7 @@ impl Core {
                 .and_then(|p| p.provider.clone())
         };
         if let Some(p) = provider.as_deref().filter(|p| !matches!(*p, "ollama" | "custom")) {
-            if models::key_get(p).is_none() {
+            if !models::key_exists(p) {
                 return Err(format!("Add your {} key in Settings → Models first.", models::label(p)));
             }
         }
@@ -1967,9 +1979,42 @@ impl Core {
     }
 }
 
+/// Model names a chat may start with: Claude aliases or full ids, letters, digits, dots and dashes only.
+pub fn valid_model(m: &str) -> bool {
+    !m.is_empty() && m.len() <= 64 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '[' | ']' | '_'))
+}
+
+impl Core {
+    /// Skills and plugins across every Claude account, with Corral's on/off choice.
+    pub fn extensions(&self) -> Vec<extensions::Extension> {
+        let roots: Vec<(String, PathBuf)> = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let home = dirs::home_dir().unwrap_or_default().join(".claude");
+            let mut r: Vec<(String, PathBuf)> = db.profiles.iter().filter(|p| p.agent == "claude").map(|p| (p.name.clone(), p.config_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| home.clone()))).collect();
+            if r.is_empty() { r.push(("Claude".into(), home)); }
+            r
+        };
+        extensions::list(&roots, &extensions::load_off(&self.data_dir))
+    }
+    /// Turns one on or off for chats started from now on.
+    pub fn set_extension(&self, kind: &str, name: &str, on: bool) -> Result<(), String> {
+        // One at a time, from reading the list to writing the settings made from it.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _g = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        extensions::set(&self.data_dir, kind, name, on)?;
+        hooks::install(&self.data_dir).map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_servers_are_encrypted_or_local() {
+        assert!(["https://x.dev/mcp", "http://localhost:3000/mcp", "http://127.0.0.1/", "http://[::1]:9/"].iter().all(|u| safe_mcp_url(u)));
+        assert!(["http://localhost.evil.dev/", "http://127.0.0.1@evil.dev/", "http://x.dev", "ftp://localhost", "x"].iter().all(|u| !safe_mcp_url(u)));
+    }
 
     #[test]
     fn mcp_servers_reach_only_their_accounts() {
@@ -1986,13 +2031,13 @@ mod tests {
         let s = core
             .mcp_save(McpServer { name: "files".into(), command: "npx".into(), args: vec!["-y".into(), "srv".into()], ..Default::default() }, HashMap::new())
             .unwrap();
-        assert!(core.mcp_args(&claude).unwrap().is_empty(), "off by default");
+        assert!(core.mcp_args_for(&claude, None).unwrap().is_empty(), "off by default");
         core.mcp_toggle(&s.id, &claude.id, true).unwrap();
-        let args = core.mcp_args(&claude).unwrap();
+        let args = core.mcp_args_for(&claude, None).unwrap();
         assert_eq!(args[0], "--mcp-config");
         let cfg = std::fs::read_to_string(&args[1]).unwrap();
         assert!(cfg.contains("\"files\"") && cfg.contains("\"npx\""));
-        assert!(core.mcp_args(&other).unwrap().is_empty(), "other account untouched");
+        assert!(core.mcp_args_for(&other, None).unwrap().is_empty(), "other account untouched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2076,24 +2121,9 @@ mod tests {
     }
 
     #[test]
-    fn structured_chats_are_searchable() {
-        let lines = vec![
-            r#"{"type":"corral_user","text":"find the second bug"}"#.to_string(),
-            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"Fixed it."}]}}"#.to_string(),
-            r#"{"type":"result","subtype":"success"}"#.to_string(),
-        ];
-        let t = structured_text(&lines);
-        assert!(t.contains("second bug") && t.contains("Fixed it."));
-        assert!(!t.contains("thinking"));
-    }
-
-    #[test]
-    fn strips_terminal_codes_and_finds_snippets() {
+    fn strips_terminal_codes() {
         let raw = "\u{1b}[1;32mhello\u{1b}[0m world\r\n\u{1b}]0;title\u{7}done";
         assert_eq!(strip_ansi(raw), "hello world\ndone");
-        let s = snippet("first line\nthe Kimi K3 model is here\nend", "kimi k3").unwrap();
-        assert!(s.contains("Kimi K3 model"), "{s}");
-        assert!(snippet("nothing", "absent").is_none());
     }
 
     #[test]
@@ -2128,6 +2158,209 @@ mod tests {
     }
 
     #[test]
+    fn projects_with_their_own_settings_are_never_trusted_for_you() {
+        let top = std::env::temp_dir().join(format!("corral-brings-{}", new_id()));
+        let sub = top.join("repo/app");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(top.join("repo/.git")).unwrap();
+        // Outside the repo: not this project's.
+        std::fs::write(top.join(".mcp.json"), "{}").unwrap();
+        assert!(!brings_settings(&sub));
+        for f in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
+            for d in [sub.clone(), top.join("repo")] {
+                let p = d.join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, "{}").unwrap();
+                assert!(brings_settings(&sub), "{}", p.display());
+                std::fs::remove_file(&p).unwrap();
+            }
+        }
+        assert!(!brings_settings(&sub));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    fn claude_account(core: &Core, name: &str, folders: Vec<String>) -> Profile {
+        core.add_profile(NewProfile { name: name.into(), group: "T".into(), agent: "claude".into(), color: String::new(), isolated: true, allowed_folders: folders, provider: None, url: None, host: None, remote_command: None }).unwrap()
+    }
+
+    /// A handed-off chat shares the worktree: archiving the old chat leaves it alone, and deleting
+    /// a chat for good takes everything private with it.
+    #[test]
+    fn handed_off_worktrees_stay_and_deleted_chats_leave_nothing() {
+        let dir = std::env::temp_dir().join(format!("corral-hand-{}", new_id()));
+        let repo = dir.join("code/app");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "git {args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        let core = Core::open(dir.join("data")).unwrap();
+        // Only allowed in this repo: its worktree (in Corral's folder) still counts as that.
+        let p = claude_account(&core, "A", vec![repo.to_string_lossy().into_owned()]);
+        let old = core.create_chat(&p.id, repo.to_str().unwrap(), true, None).unwrap();
+        // Not watching yet, so the summary itself can't be sent; the chat is there.
+        assert!(core.handoff_chat(&old.id, None).is_err());
+        let new = core.db.lock().unwrap().chats.last().cloned().unwrap();
+        assert_ne!(new.id, old.id);
+        assert_eq!((&new.cwd, &new.origin, &new.branch, &new.base), (&old.cwd, &old.origin, &old.branch, &old.base));
+
+        let wt = PathBuf::from(&old.cwd);
+        checkpoints::create(&wt, &old.id, "x").unwrap();
+        checkpoints::create(&wt, &new.id, "x").unwrap();
+        let refs = |id: &str| core.chat_checkpoints(id).unwrap().len();
+        let paste = core.data_dir.join("pastes").join(&old.id);
+        std::fs::create_dir_all(&paste).unwrap();
+        std::fs::write(paste.join("p.png"), "x").unwrap();
+        let notes = core.data_dir.join("notes").join(format!("{}.json", old.id));
+        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        for f in [notes.clone(), core.hooks.events_for(&old.id), core.hooks.tool_for(&old.id), core.hooks.stop_for(&old.id), core.hooks.stop_for(&new.id)] {
+            std::fs::write(f, "x").unwrap();
+        }
+
+        assert!(core.delete_chat(&old.id).unwrap().unwrap().contains("another chat is using it"));
+        assert!(wt.is_dir(), "the new chat still works there");
+        let left: Vec<String> = std::fs::read_dir(&core.hooks.events).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!left.iter().any(|f| f.starts_with(&old.id)), "{left:?}");
+        assert!(core.hooks.stop_for(&new.id).exists() && !notes.exists() && !paste.exists());
+        assert_eq!(refs(&new.id), 1);
+        assert_eq!(checkpoints::list(&repo, &old.id).len(), 0);
+
+        assert!(core.archive_chat(&new.id).unwrap().unwrap().contains("removed"));
+        assert!(!wt.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn making_a_worktree_holds_nothing_up() {
+        let dir = std::env::temp_dir().join(format!("corral-slowwt-{}", new_id()));
+        let repo = dir.join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "git {args:?}");
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        // Stands in for a big repository: `git worktree add` runs this hook.
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nsleep 2\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let core = Core::open(dir.join("data")).unwrap();
+        let p = claude_account(&core, "A", vec![]);
+        std::thread::scope(|s| {
+            let make = || core.create_chat(&p.id, repo.to_str().unwrap(), true, None).unwrap();
+            let (a, b) = (s.spawn(make), s.spawn(make));
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            assert_eq!(core.archived_count(), 0);
+            assert!(!a.is_finished(), "answered while git was still at it");
+            let (a, b) = (a.join().unwrap(), b.join().unwrap());
+            assert!(a.title != b.title && a.cwd != b.cwd, "two at once still get their own names");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Switching a chat to the chat view shows what was said in the terminal, once, and only its own.
+    #[test]
+    fn chat_view_shows_the_terminal_conversation() {
+        let dir = std::env::temp_dir().join(format!("corral-carry-{}", new_id()));
+        let work = dir.join("proj");
+        std::fs::create_dir_all(&work).unwrap();
+        let core = Core::open(dir.join("data")).unwrap();
+        let p = claude_account(&core, "A", vec![]);
+        let c = core.create_chat(&p.id, work.to_str().unwrap(), false, None).unwrap();
+        let log = dir.join("projects/x/sess-1.jsonl");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let say = |at: &str, kind: &str, content: serde_json::Value| serde_json::json!({ "type": kind, "timestamp": at, "message": { "content": content } }).to_string();
+        let old = "2020-01-01T00:00:00Z";
+        let first = [
+            say(old, "user", "Fix the login".into()),
+            say(old, "user", "<command-name>/clear</command-name>".into()),
+            say(old, "assistant", serde_json::json!([{ "type": "thinking", "thinking": "hm" }])),
+            say(old, "assistant", serde_json::json!([{ "type": "text", "text": "On it" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" } }])),
+            say(old, "user", serde_json::json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "x".repeat(20_000) }])),
+            r#"{"type":"permission-mode"}"#.to_string(),
+        ];
+        std::fs::write(&log, first.join("\n") + "\n").unwrap();
+        let stop = core.hooks.stop_for(&c.id);
+        std::fs::create_dir_all(stop.parent().unwrap()).unwrap();
+        std::fs::write(&stop, serde_json::json!({ "transcript_path": log }).to_string()).unwrap();
+
+        core.db.lock().unwrap().chats.iter_mut().find(|x| x.id == c.id).unwrap().agent_session = Some("another".into());
+        core.set_view(&c.id, true).unwrap();
+        assert!(core.structured_history(&c.id).is_empty(), "never another session's words");
+
+        core.db.lock().unwrap().chats.iter_mut().find(|x| x.id == c.id).unwrap().agent_session = Some("sess-1".into());
+        core.set_view(&c.id, true).unwrap();
+        let h = core.structured_history(&c.id);
+        assert_eq!(h.len(), 3, "{h:?}");
+        assert!(h[0].contains("corral_user") && h[0].contains("Fix the login"));
+        assert!(h[2].len() < 7000, "long output is cut");
+
+        // Back to the terminal and over again: nothing twice, only what's new.
+        core.set_view(&c.id, false).unwrap();
+        core.set_view(&c.id, true).unwrap();
+        assert_eq!(core.structured_history(&c.id).len(), 3);
+        structured::append(&log, &say("2999-01-01T00:00:00Z", "user", "One more thing".into()));
+        core.set_view(&c.id, true).unwrap();
+        let h = core.structured_history(&c.id);
+        assert!(h.len() == 4 && h[3].contains("One more thing"), "{h:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Chat view: started from two places at once it keeps the session that really runs, and a
+    /// finished turn is reported once (Claude's Stop hook says it too).
+    #[test]
+    fn chat_view_starts_once_and_counts_once() {
+        let _bin = env::TEST_BIN_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("corral-once-{}", new_id()));
+        let (bin, work) = (dir.join("bin"), dir.join("proj"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let fake = bin.join("claude");
+        std::fs::write(&fake, r#"#!/bin/sh
+case "$*" in *stream-json*) ;; *) exit 1 ;; esac
+prev=""
+for a in "$@"; do [ "$prev" = "--session-id" ] && echo "$a" >> sessions.txt; prev="$a"; done
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> stdin.txt
+  case "$line" in *finish*) printf 'stop\t\n' >> "$CORRAL_EVENTS"; echo '{"type":"result","subtype":"success"}' ;; esac
+done
+"#).unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        *env::TEST_BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bin.clone());
+
+        let core = Arc::new(Core::open(dir.join("data")).unwrap());
+        let p = claude_account(&core, "A", vec![]);
+        let stops = Arc::new(Mutex::new(0));
+        let count = stops.clone();
+        let sink: Sink = Arc::new(move |e| {
+            if matches!(&e, CoreEvent::Agent { kind, .. } if kind == "stop") {
+                *count.lock().unwrap() += 1;
+            }
+        });
+        core.watch(sink.clone());
+        let c = core.create_chat(&p.id, work.to_str().unwrap(), false, None).unwrap();
+        core.make_structured(&c.id).unwrap();
+        std::thread::scope(|s| (0..6).for_each(|i| { let (core, c, sink) = (&core, &c, sink.clone()); s.spawn(move || core.structured_send(&c.id, &format!("hi {i}"), sink).unwrap()); }));
+        let read = |f: &str| std::fs::read_to_string(work.join(f)).unwrap_or_default();
+        let wait = |ok: &dyn Fn() -> bool| {
+            let t = std::time::Instant::now();
+            while !ok() {
+                assert!(t.elapsed().as_secs() < 15, "{} / {}", read("sessions.txt"), read("stdin.txt"));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        wait(&|| read("stdin.txt").lines().count() == 7);
+        assert!(read("stdin.txt").lines().next().unwrap().contains("initialize"), "the handshake goes first");
+        assert_eq!(read("sessions.txt").trim(), core.chat_dir(&c.id).unwrap().1.agent_session.unwrap());
+
+        core.structured_send(&c.id, "finish", sink).unwrap();
+        wait(&|| *stops.lock().unwrap() > 0);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(*stops.lock().unwrap(), 1);
+        core.structured_stop(&c.id);
+        *env::TEST_BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ids_cannot_escape_the_data_folder() {
         assert!(safe_id("a1b2c3d4e5f6").is_ok());
         assert!(safe_id("e179e0fe-3eab-48b5-897e-da3b5d27b11e").is_ok());
@@ -2144,29 +2377,5 @@ mod tests {
         assert!(web_target(None, Some("javascript:alert(1)")).is_err());
         assert!(web_target(Some("nope"), None).is_err());
         assert!(web_target(None, None).is_err());
-    }
-}
-
-/// Model names a chat may start with: Claude aliases or full ids, letters, digits, dots and dashes only.
-pub fn valid_model(m: &str) -> bool {
-    !m.is_empty() && m.len() <= 64 && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '[' | ']' | '_'))
-}
-
-impl Core {
-    /// Skills and plugins across every Claude account, with Corral's on/off choice.
-    pub fn extensions(&self) -> Vec<extensions::Extension> {
-        let roots: Vec<(String, PathBuf)> = {
-            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let home = dirs::home_dir().unwrap_or_default().join(".claude");
-            let mut r: Vec<(String, PathBuf)> = db.profiles.iter().filter(|p| p.agent == "claude").map(|p| (p.name.clone(), p.config_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| home.clone()))).collect();
-            if r.is_empty() { r.push(("Claude".into(), home)); }
-            r
-        };
-        extensions::list(&roots, &extensions::load_off(&self.data_dir))
-    }
-    /// Turns one on or off for chats started from now on.
-    pub fn set_extension(&self, kind: &str, name: &str, on: bool) -> Result<(), String> {
-        extensions::set(&self.data_dir, kind, name, on)?;
-        hooks::install(&self.data_dir).map(|_| ())
     }
 }

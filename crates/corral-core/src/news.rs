@@ -5,6 +5,9 @@
 //! - Lab and community feeds (RSS/Atom): OpenAI, Google DeepMind, Hugging Face,
 //!   Simon Willison; and Hacker News stories about models with 100+ points.
 //!
+//! - Posts on X from AI labs and researchers: free from AINews (Latent Space's weekday recap,
+//!   which links the posts), or straight from X's own API if you add an X API key.
+//!
 //! Results are cached in `news.json`; callers refresh at most every 30 minutes.
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +21,7 @@ pub struct Item {
     pub source: String,
     /// Unix seconds.
     pub at: i64,
-    /// "model" for a new model, "post" for an article.
+    /// "model" for a new model, "post" for an article, "x" for a post on X.
     pub kind: String,
     pub summary: String,
 }
@@ -28,7 +31,34 @@ pub struct News {
     pub at: i64,
     pub items: Vec<Item>,
     pub failed: Vec<String>,
+    /// An X key is set and the last read worked.
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub x_error: Option<String>,
+    /// Newest post read from X, so only newer ones are asked (and paid) for. One for all
+    /// queries in older files; `x_sinces` replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_since: Option<String>,
+    /// The same per query (x_queries), so one that was skipped or failed picks up where it was.
+    #[serde(default)]
+    pub x_sinces: Vec<Option<String>>,
+    /// Posts read from X on `x_day`, against X_DAILY.
+    #[serde(default)]
+    pub x_day: i64,
+    #[serde(default)]
+    pub x_used: usize,
 }
+
+/// The biggest AI accounts: labs first, then the people who run and explain them.
+const X_ACCOUNTS: [&str; 30] = [
+    "OpenAI", "AnthropicAI", "claudeai", "GoogleDeepMind", "GoogleAI", "xai", "AIatMeta", "MistralAI", "deepseek_ai", "Alibaba_Qwen", "Kimi_Moonshot", "huggingface", "nvidia", "perplexity_ai", "cursor_ai",
+    "OpenAIDevs", "ClaudeDevs", "GeminiApp", "cohere", "sama", "DarioAmodei", "demishassabis", "karpathy", "ylecun", "sundarpichai", "alexandr_wang", "ArtificialAnlys", "arena", "AndrewYNg", "simonw",
+];
+/// X bills for each post read, so stop here each day.
+const X_DAILY: usize = 100;
+const X_DAYS: i64 = 5;
+const X_MAX: usize = 300;
 
 const FEEDS: &[(&str, &str)] = &[
     ("OpenAI", "https://openai.com/news/rss.xml"),
@@ -50,28 +80,67 @@ fn agent() -> ureq::Agent {
 
 /// Cached news if fresh enough, else fetched again (and cached).
 pub fn get(dir: &Path, force: bool) -> News {
+    // One fetch at a time: the Mac and the phone asking together would both pay for the same posts.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let path = dir.join("news.json");
-    let cached: Option<News> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok());
-    if let Some(c) = &cached {
-        if !force && now() - c.at < REFRESH_SECS {
-            return c.clone();
-        }
+    let read = || std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<News>(&s).ok());
+    let asked = now();
+    let good = |c: &News| if force { c.at > asked } else { now() - c.at < REFRESH_SECS };
+    if let Some(c) = read().filter(good) {
+        return c;
     }
-    let fresh = fetch();
+    let _g = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Someone else may have fetched it while this waited.
+    let cached = read();
+    if let Some(c) = cached.as_ref().filter(|c| good(c)) {
+        return c.clone();
+    }
+    let mut fresh = fetch();
+    if let Some(c) = &cached {
+        keep_failed(&mut fresh, c);
+    }
+    live_posts(&mut fresh, cached.as_ref());
     if fresh.items.is_empty() {
         if let Some(c) = cached {
             return c;
         }
     }
     if let Ok(s) = serde_json::to_string(&fresh) {
-        let _ = std::fs::write(&path, s);
+        let _ = crate::store::write_private(&path, &s);
     }
     fresh
 }
 
+/// A source that couldn't be reached keeps what it had, instead of going missing until the next try.
+fn keep_failed(n: &mut News, old: &News) {
+    let failed = |i: &Item| {
+        n.failed.iter().any(|f| match f.as_str() {
+            "OpenRouter" => i.kind == "model",
+            RECAP => i.kind == "x",
+            f => i.kind == "post" && i.source == f,
+        })
+    };
+    let kept: Vec<Item> = old.items.iter().filter(|i| failed(i)).cloned().collect();
+    let (mut posts, mut rest): (Vec<Item>, Vec<Item>) = std::mem::take(&mut n.items).into_iter().chain(kept).partition(|i| i.kind == "x");
+    tidy_rest(&mut rest);
+    rest.append(&mut posts);
+    n.items = rest;
+    tidy_posts(&mut n.items);
+}
+
+/// Everything but posts on X: recent, newest first, each link once.
+fn tidy_rest(items: &mut Vec<Item>) {
+    let cutoff = now() - MAX_AGE_DAYS * 86_400;
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|i| i.at >= cutoff && !i.title.is_empty() && seen.insert(i.url.clone()));
+    items.sort_by_key(|x| std::cmp::Reverse(x.at));
+    items.truncate(150);
+}
+
+const RECAP: &str = "AINews (posts on X)";
+
 pub fn fetch() -> News {
     let a = agent();
-    let cutoff = now() - MAX_AGE_DAYS * 86_400;
     let mut items = Vec::new();
     let mut failed = Vec::new();
     let handles: Vec<_> = FEEDS
@@ -85,11 +154,13 @@ pub fn fetch() -> News {
             })
         })
         .collect();
+    let recap = { let a = a.clone(); std::thread::spawn(move || a.get("https://www.latent.space/feed").call().ok().and_then(|r| r.into_string().ok()).map(|b| recap_posts(&b))) };
+    let list = { let a = a.clone(); std::thread::spawn(move || models(&a)) };
     match hacker_news(&a) {
         Some(m) => items.extend(m),
         None => failed.push("Hacker News".into()),
     }
-    match models(&a) {
+    match list.join().ok().flatten() {
         Some(m) => items.extend(m),
         None => failed.push("OpenRouter".into()),
     }
@@ -101,11 +172,178 @@ pub fn fetch() -> News {
             }
         }
     }
-    items.retain(|i| i.at >= cutoff && !i.title.is_empty());
+    tidy_rest(&mut items);
+    match recap.join().ok().flatten() {
+        Some(v) if !v.is_empty() => items.extend(v),
+        _ => failed.push(RECAP.into()),
+    }
+    tidy_posts(&mut items);
+    News { at: now(), items, failed, ..Default::default() }
+}
+
+/// Newest first, one entry per post on X, recent ones only.
+fn tidy_posts(items: &mut Vec<Item>) {
+    let cutoff = now() - X_DAYS * 86_400;
+    let mut seen = std::collections::HashSet::new();
+    let mut n = 0;
     items.sort_by_key(|x| std::cmp::Reverse(x.at));
-    items.dedup_by(|a, b| a.url == b.url);
-    items.truncate(150);
-    News { at: now(), items, failed }
+    items.retain(|i| i.kind != "x" || (i.at >= cutoff && seen.insert(i.url.rsplit('/').next().unwrap_or_default().to_string()) && { n += 1; n <= X_MAX }));
+}
+
+fn handle_ok(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 15 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// When a post was made: X puts the time in the top bits of its ID.
+fn post_time(id: &str) -> Option<i64> {
+    id.parse::<u64>().ok().filter(|i| *i > 1 << 40).map(|i| (((i >> 22) + 1_288_834_974_657) / 1000) as i64)
+}
+
+/// Every post on X linked in "https://x.com/<name>/status/<id>" form: (name, id).
+fn post_links(html: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for host in ["https://x.com/", "https://twitter.com/"] {
+        for (i, _) in html.match_indices(host) {
+            let rest = &html[i + host.len()..];
+            let Some((name, tail)) = rest.split_once("/status/") else { continue };
+            let id: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            if handle_ok(name) && post_time(&id).is_some() && !out.iter().any(|(_, x)| *x == id) {
+                out.push((name.into(), id));
+            }
+        }
+    }
+    out
+}
+
+/// Posts from AINews recaps. Each point there is one or two lines with links to the posts behind it:
+/// it becomes one entry under its biggest account, plus one for every other big account it links.
+pub fn recap_posts(feed: &str) -> Vec<Item> {
+    let rank = |h: &str| X_ACCOUNTS.iter().position(|x| x.eq_ignore_ascii_case(h)).unwrap_or(usize::MAX);
+    let mut out = vec![];
+    for block in feed.split("<item").skip(1) {
+        if !tag(block, "title").is_some_and(|t| t.contains("AINews")) {
+            continue;
+        }
+        let html = tag(block, "content:encoded").unwrap_or_default();
+        for li in html.split("<li").skip(1) {
+            let li = li.split_once('>').map(|x| x.1).unwrap_or_default();
+            let li = li.split("</li>").next().unwrap_or_default();
+            let mut links = post_links(li);
+            links.sort_by_key(|(h, _)| rank(h));
+            if links.is_empty() {
+                continue;
+            }
+            // Links read "@name" and mean nothing without the link, so leave them out.
+            let mut plain = String::new();
+            for (i, part) in li.split("<a ").enumerate() {
+                let part = if i == 0 { part } else {
+                    let (a, after) = part.split_once("</a>").unwrap_or((part, ""));
+                    let label = a.split_once('>').map(|x| x.1).unwrap_or_default();
+                    if !label.trim_start().starts_with('@') { plain.push_str(label); }
+                    after
+                };
+                plain.push_str(part);
+            }
+            let clean = |s: &str| {
+                let s = strip_html(&text(s)).replace(" ,", ",").replace(" .", ".");
+                let mut s = s.replace(",,", ",").replace(",.", ".").replace("()", "");
+                while s.contains(",,") { s = s.replace(",,", ","); }
+                s.replace(",.", ".").trim_matches([' ', ',', ':']).to_string()
+            };
+            let bold = plain.split_once("<b>").or_else(|| plain.split_once("<strong>")).and_then(|(_, r)| r.split_once("</b>").or_else(|| r.split_once("</strong>"))).map(|(b, r)| (clean(b), clean(r)));
+            let (title, summary) = match bold {
+                Some((b, r)) if !b.is_empty() => (b, r),
+                _ => (clean(&plain), String::new()),
+            };
+            for (i, (name, id)) in links.iter().enumerate() {
+                if i > 0 && rank(name) == usize::MAX {
+                    break;
+                }
+                out.push(Item { title: clip(&title, 200), url: format!("https://x.com/{name}/status/{id}"), source: format!("@{name}"), at: post_time(id).unwrap_or(0), kind: "x".into(), summary: clip(&summary, 280) });
+            }
+        }
+    }
+    out.retain(|i| !i.title.is_empty());
+    out
+}
+
+/// Search for new posts by X_ACCOUNTS, without replies and reposts. X limits a query to 512 characters.
+fn x_queries() -> Vec<String> {
+    X_ACCOUNTS.chunks(15).map(|c| format!("({}) -is:reply -is:retweet", c.iter().map(|h| format!("from:{h}")).collect::<Vec<_>>().join(" OR "))).collect()
+}
+
+/// Where each query left off. Files from before had one mark for all of them.
+fn sinces(old: Option<&News>, n: usize) -> Vec<Option<String>> {
+    match old {
+        Some(o) if o.x_sinces.len() == n => o.x_sinces.clone(),
+        o => vec![o.and_then(|o| o.x_since.clone()); n],
+    }
+}
+
+/// The newest post ID of these and the one from before.
+fn newest(since: Option<String>, got: &[Item]) -> Option<String> {
+    let num = |s: &String| s.parse::<u64>().unwrap_or(0);
+    got.iter().filter_map(|i| i.url.rsplit('/').next().map(str::to_string)).chain(since).max_by_key(num)
+}
+
+/// Adds posts straight from X when a key is set, and carries over the ones already paid for.
+fn live_posts(n: &mut News, old: Option<&News>) {
+    let Some(key) = crate::models::key_get("x") else { return };
+    let today = now() / 86_400;
+    let old_live = old.filter(|o| o.x_since.is_some() || o.x_sinces.iter().any(Option::is_some));
+    n.x_day = today;
+    n.x_used = old.filter(|o| o.x_day == today).map_or(0, |o| o.x_used);
+    n.x_sinces = sinces(old, x_queries().len());
+    let kept: Vec<Item> = old_live.map(|o| o.items.iter().filter(|i| i.kind == "x").cloned().collect()).unwrap_or_default();
+    let mut mine: Vec<Item> = vec![];
+    let a = agent();
+    n.live = true;
+    for (i, q) in x_queries().into_iter().enumerate() {
+        let room = X_DAILY.saturating_sub(n.x_used).min(50);
+        if room < 10 {
+            break;
+        }
+        let mut r = a.get("https://api.x.com/2/tweets/search/recent").set("Authorization", &format!("Bearer {key}"))
+            .query("query", &q).query("max_results", &room.to_string()).query("tweet.fields", "created_at,author_id").query("expansions", "author_id").query("user.fields", "username");
+        // X refuses an ID older than its seven-day window.
+        if let Some(s) = n.x_sinces[i].as_deref().filter(|s| post_time(s).is_some_and(|t| t > now() - 6 * 86_400)) {
+            r = r.query("since_id", s);
+        }
+        match r.call() {
+            Ok(res) => {
+                let Ok(v) = res.into_json::<serde_json::Value>() else { continue };
+                let got = x_items(&v);
+                n.x_used += got.len();
+                n.x_sinces[i] = newest(n.x_sinces[i].take(), &got);
+                mine.extend(got);
+            }
+            Err(e) => {
+                n.live = false;
+                n.x_error = Some(match e {
+                    ureq::Error::Status(401 | 403, _) => "X didn't accept the key.".into(),
+                    ureq::Error::Status(402, _) => "Your X developer account is out of credit.".into(),
+                    ureq::Error::Status(429, _) => "X is limiting requests. Trying again later.".into(),
+                    ureq::Error::Status(c, _) => format!("X answered with error {c}."),
+                    _ => "Couldn't reach X.".into(),
+                });
+                break;
+            }
+        }
+    }
+    // Posts in the author's own words win over the recap's wording of the same post.
+    mine.extend(kept);
+    mine.append(&mut n.items);
+    n.items = mine;
+    tidy_posts(&mut n.items);
+}
+
+pub fn x_items(v: &serde_json::Value) -> Vec<Item> {
+    let names: std::collections::HashMap<&str, &str> = v.pointer("/includes/users").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|u| Some((u.get("id")?.as_str()?, u.get("username")?.as_str()?))).collect();
+    v.get("data").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|t| {
+        let id = t.get("id")?.as_str()?;
+        let name = names.get(t.get("author_id")?.as_str()?).filter(|n| handle_ok(n))?;
+        Some(Item { title: clip(&text(t.get("text")?.as_str()?), 400), url: format!("https://x.com/{name}/status/{id}"), source: format!("@{name}"), at: post_time(id)?, kind: "x".into(), summary: String::new() })
+    }).collect()
 }
 
 fn models(a: &ureq::Agent) -> Option<Vec<Item>> {
@@ -138,10 +376,18 @@ fn models(a: &ureq::Agent) -> Option<Vec<Item>> {
 /// Hacker News stories about models with 100+ points (official Algolia search API).
 fn hacker_news(a: &ureq::Agent) -> Option<Vec<Item>> {
     let mut out = Vec::new();
-    for q in ["LLM", "Claude", "GPT", "Gemini", "Anthropic", "OpenAI", "DeepSeek", "Qwen", "Llama", "open weights", "AI model"] {
+    // All at once: one after the other, a slow day took minutes.
+    let ask = |q: &str| {
         // Match the title only: body and URL matches pulled in unrelated stories.
         let url = format!("https://hn.algolia.com/api/v1/search_by_date?query={}&tags=story&numericFilters=points%3E100&hitsPerPage=15&restrictSearchableAttributes=title", q.replace(' ', "+"));
-        let Some(v) = a.get(&url).call().ok().and_then(|r| r.into_json::<serde_json::Value>().ok()) else { continue };
+        a.get(&url).call().ok().and_then(|r| r.into_json::<serde_json::Value>().ok())
+    };
+    const TOPICS: [&str; 11] = ["LLM", "Claude", "GPT", "Gemini", "Anthropic", "OpenAI", "DeepSeek", "Qwen", "Llama", "open weights", "AI model"];
+    let answers: Vec<Option<serde_json::Value>> = std::thread::scope(|s| {
+        let asked: Vec<_> = TOPICS.iter().map(|q| s.spawn(|| ask(q))).collect();
+        asked.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+    for v in answers.into_iter().flatten() {
         for h in v.get("hits").and_then(|x| x.as_array()).into_iter().flatten() {
             let title = h.get("title").and_then(|x| x.as_str()).unwrap_or_default();
             if !on_topic(title) {
@@ -265,13 +511,62 @@ fn parse_date(s: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
+    fn item(kind: &str, source: &str, url: &str) -> Item {
+        Item { title: "t".into(), url: url.into(), source: source.into(), at: now() - 60, kind: kind.into(), summary: String::new() }
+    }
+
+    #[test]
+    fn a_failed_source_keeps_its_old_items() {
+        let old = News { items: vec![item("post", "OpenAI", "a"), item("post", "Hacker News", "b"), item("model", "qwen", "c"), item("x", "@sama", "https://x.com/sama/status/1")], ..Default::default() };
+        let mut n = News { items: vec![item("post", "OpenAI", "new")], failed: vec!["Hacker News".into(), RECAP.into()], ..Default::default() };
+        keep_failed(&mut n, &old);
+        let mut urls: Vec<&str> = n.items.iter().map(|i| i.url.as_str()).collect();
+        urls.sort();
+        assert_eq!(urls, ["b", "https://x.com/sama/status/1", "new"]);
+    }
+
+    #[test]
+    fn each_x_query_keeps_its_own_place() {
+        let post = |id: &str| item("x", "@a", &format!("https://x.com/a/status/{id}"));
+        // An older file: its one mark counts for every query, then they part ways.
+        let old = News { x_since: Some("100".into()), ..Default::default() };
+        let mut s = sinces(Some(&old), 2);
+        s[0] = newest(s[0].take(), &[post("99"), post("250"), post("180")]);
+        assert_eq!(s, vec![Some("250".into()), Some("100".into())]);
+        let n = News { x_sinces: s.clone(), ..Default::default() };
+        assert_eq!(sinces(Some(&serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap()), 2), s);
+        assert_eq!(newest(Some("7".into()), &[]), Some("7".into()));
+        assert_eq!(sinces(None, 2), vec![None, None]);
+    }
+
     #[test]
     #[ignore]
     fn live_fetch() {
         let n = fetch();
         eprintln!("{} items, failed: {:?}", n.items.len(), n.failed);
         for i in n.items.iter().take(12) { eprintln!("{} | {} | {}", i.source, i.title, i.at); }
+        for i in n.items.iter().filter(|i| i.kind == "x").take(15) { eprintln!("X {} | {} | {}", i.source, i.title, i.summary); }
+        eprintln!("{} posts", n.items.iter().filter(|i| i.kind == "x").count());
         assert!(n.items.len() > 10);
+    }
+
+    #[test]
+    fn posts_from_a_recap() {
+        let id = (((now() as u64) * 1000 - 1_288_834_974_657) << 22).to_string();
+        let feed = format!(r#"<item><title><![CDATA[[AINews] Big day]]></title><content:encoded><![CDATA[<ul><li><p><b>New model out:</b> It is fast <a href="https://x.com/someone/status/{id}">@someone</a>, <a href="https://x.com/OpenAI/status/{}">@OpenAI</a>. See <a href="https://e.test">the card</a>.</p></li><li><p>No links</p></li></ul>]]></content:encoded></item><item><title>Podcast</title><content:encoded><![CDATA[<li><a href="https://x.com/a/status/{id}">@a</a> hi</li>]]></content:encoded></item>"#, id.parse::<u64>().unwrap() + 1);
+        let v = recap_posts(&feed);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!((v[0].source.as_str(), v[0].title.as_str(), v[0].summary.as_str()), ("@OpenAI", "New model out", "It is fast. See the card."));
+        assert!((v[0].at - now()).abs() < 2);
+    }
+
+    #[test]
+    fn posts_from_x() {
+        let v = serde_json::json!({ "data": [{ "id": "2135097431272693850", "author_id": "1", "text": "Hi &amp; hello" }, { "id": "2135097431272693851", "author_id": "9", "text": "no author" }], "includes": { "users": [{ "id": "1", "username": "AnthropicAI" }] } });
+        let i = x_items(&v);
+        assert_eq!(i.len(), 1);
+        assert_eq!((i[0].title.as_str(), i[0].url.as_str()), ("Hi & hello", "https://x.com/AnthropicAI/status/2135097431272693850"));
+        assert!(x_queries().iter().all(|q| q.len() <= 512), "{:?}", x_queries().iter().map(String::len).collect::<Vec<_>>());
     }
 
     #[test]

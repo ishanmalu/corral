@@ -18,11 +18,18 @@ export interface Task {
   order: number;
   createdAt: number;
   updatedAt: number;
+  /** The chat that left this undone, and its name. Null: you added it. */
+  from?: string | null;
+  fromTitle?: string | null;
+  /** Only you can do it (sign in, decide, test on a device). */
+  yours?: boolean;
 }
 export interface Board {
   tasks: Task[];
   autoDispatch: boolean;
   maxRunning: number;
+  /** Put what chats leave undone in To do. */
+  collectLeft?: boolean;
 }
 export interface TaskInput {
   id?: string | null;
@@ -70,7 +77,16 @@ export const board = {
   move: (id: string, status: TaskStatus, before: string | null = null) => invoke<Task>("task_move", { id, status, before }),
   done: (id: string, merge: boolean) => invoke<string>("task_done", { id, merge }),
   setAuto: (enabled: boolean, max: number) => invoke<Board>("task_set_auto", { enabled, max }),
+  setCollect: (on: boolean) => invoke<Board>("task_set_collect", { on }),
+  /** The chat goes on with everything it left. How many. */
+  continueLeft: (chat: string) => invoke<number>("left_continue", { chat }),
 };
+
+/** To do in the order it's shown: yours first, then what each chat left, chat by chat. */
+export function todoOrder(todo: Task[]): Task[] {
+  const chats = [...new Set(todo.map((t) => t.from ?? ""))].sort((a, b) => Number(!!a) - Number(!!b));
+  return chats.flatMap((c) => todo.filter((t) => (t.from ?? "") === c));
+}
 
 export const templates = {
   list: () => invoke<Template[]>("templates_list"),

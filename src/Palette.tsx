@@ -109,10 +109,16 @@ export function Palette(props: {
 
   return (
     <div className="scrim" onMouseDown={props.onClose}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label={props.title ?? "Search and commands"} onMouseDown={(e) => e.stopPropagation()}>
         {props.title && <div className="p-title">{props.title}</div>}
         <input
           ref={input}
+          role="combobox"
+          aria-label={props.placeholder}
+          aria-expanded={shown.length > 0}
+          aria-controls="p-list"
+          aria-autocomplete="list"
+          aria-activedescendant={shown[sel] ? `p-${sel}` : undefined}
           value={q}
           placeholder={props.placeholder}
           spellCheck={false}
@@ -121,14 +127,19 @@ export function Palette(props: {
             if (e.key === "ArrowDown") { e.preventDefault(); const n = Math.min(sel + 1, shown.length - 1); if (n !== sel) { byKey.current = true; setSel(n); } }
             else if (e.key === "ArrowUp") { e.preventDefault(); const n = Math.max(sel - 1, 0); if (n !== sel) { byKey.current = true; setSel(n); } }
             else if (e.key === "Enter") { e.preventDefault(); run(shown[sel], e.altKey, e.shiftKey); }
+            else if (e.key === "Tab") e.preventDefault(); // the arrows move; Tab would leave for the page behind
             else if (e.key === "Escape") { e.preventDefault(); props.onClose(); }
           }}
         />
-        <div className="p-list" ref={list}>
-          {shown.length === 0 && q.trim() !== "" && <div className="p-empty">Nothing matches</div>}
+        <div className="p-list" id="p-list" role="listbox" ref={list}>
+          {shown.length === 0 && q.trim() !== "" && <div className="p-empty" role="status">Nothing matches</div>}
           {shown.map((it, i) => (
             <div
               key={it.id}
+              id={`p-${i}`}
+              role="option"
+              aria-selected={i === sel}
+              aria-disabled={it.disabled || undefined}
               className={"pi" + (i === sel ? " on" : "") + (it.disabled ? " off" : "")}
               onMouseMove={() => i !== sel && setSel(i)}
               onMouseDown={(e) => e.preventDefault()}

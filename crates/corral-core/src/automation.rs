@@ -14,6 +14,7 @@ use chrono::{Datelike, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -294,7 +295,7 @@ pub fn run_check(cmd: &str, dir: &Path, timeout: Duration) -> (bool, String) {
     let out_path = std::env::temp_dir().join(format!("corral-check-{}", uuid::Uuid::new_v4()));
     let Ok(file) = std::fs::File::create(&out_path) else { return (false, "Couldn't capture output.".into()) };
     let Ok(err) = file.try_clone() else { return (false, "Couldn't capture output.".into()) };
-    let spawned = Command::new("/bin/sh").arg("-c").arg(cmd).current_dir(dir).env("PATH", env::login_path()).stdin(Stdio::null()).stdout(file).stderr(err).spawn();
+    let spawned = Command::new("/bin/sh").arg("-c").arg(cmd).current_dir(dir).env("PATH", env::login_path()).stdin(Stdio::null()).stdout(file).stderr(err).process_group(0).spawn();
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => return (false, format!("Couldn't run the check: {e}")),
@@ -304,6 +305,8 @@ pub fn run_check(cmd: &str, dir: &Path, timeout: Duration) -> (bool, String) {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) if start.elapsed() > timeout => {
+                // The whole group: a test runner's children would go on otherwise.
+                let _ = Command::new("kill").args(["-9", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -481,7 +484,8 @@ pub fn set_pending(dir: &Path, on: bool) {
     }
 }
 
-pub fn is_pending(dir: &Path) -> bool {
+#[cfg(test)]
+fn is_pending(dir: &Path) -> bool {
     marker(dir).is_some_and(|m| m.exists())
 }
 
@@ -634,10 +638,6 @@ impl Core {
         }
     }
 
-    pub fn review_pending(&self, id: &str) -> bool {
-        self.chat_dir(id).map(|(d, _)| is_pending(&d)).unwrap_or(false)
-    }
-
     /// The diff → `claude -p --model …` → findings saved for the review screen. Blocks.
     fn second_opinion(&self, id: &str, chat: &crate::Chat, account: &str, model: &str) -> Result<usize, String> {
         let dir = PathBuf::from(&chat.cwd);
@@ -707,6 +707,8 @@ impl Core {
             return Err("Say what to work on and which command must pass.".into());
         }
         self.auto_chat(id).ok_or("Task runs work with Claude and Codex chats.")?;
+        self.can_type(id)?;
+        self.mark_sent(id);
         let a = self.edit_auto(id, |a| a.run = Some(crate::TaskRun { prompt: prompt.into(), max: max.clamp(1, 50), done: 0, check: Some(check.into()) }))?;
         self.lean_run_started(id);
         self.send_routine(id, Kind::Check, &check_prompt(prompt, check))?;
@@ -717,6 +719,12 @@ impl Core {
     pub(crate) fn after_check_turn(&self, id: &str, chat: &crate::Chat, run: &crate::TaskRun) {
         let Some(cmd) = run.check.clone() else { return };
         let (ok, out) = run_check(&cmd, Path::new(&chat.cwd), CHECK_TIMEOUT);
+        // Stopped or replaced while the check ran: that stands.
+        match self.auto_chat(id).and_then(|(c, _)| c.auto.run) {
+            Some(r) if r.prompt == run.prompt && r.check == run.check && r.done == run.done => {}
+            Some(_) => return,
+            None => return self.task_turn_ended(id),
+        }
         if ok {
             let _ = self.edit_auto(id, |a| a.run = None);
             let n = run.done + 1;
@@ -777,17 +785,10 @@ impl Core {
         for c in chats {
             let watch = c.origin.as_deref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(&c.cwd));
             let mut list = c.auto.schedules.clone();
-            let fired: Vec<String> = list.iter_mut().filter_map(|s| due(s, &watch, &now_l).then(|| s.prompt.clone())).collect();
-            if list != c.auto.schedules {
-                let _ = self.edit_auto(&c.id, |a| {
-                    // Keep edits made meanwhile; update the state of the ones still there.
-                    for s in a.schedules.iter_mut() {
-                        if let Some(n) = list.iter().find(|n| n.id == s.id) {
-                            s.state = n.state.clone();
-                        }
-                    }
-                });
-            }
+            // Files changing under a chat in its own folder during its turn are its own edits.
+            let own = c.origin.is_none() && (self.mid_turn(&c.id) || self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settling.contains(&c.id));
+            let fired: Vec<String> = list.iter_mut().filter(|s| !(own && matches!(s.trigger, Trigger::Files { .. }))).filter_map(|s| due(s, &watch, &now_l).then(|| s.prompt.clone())).collect();
+            self.save_states(&c, &list);
             for prompt in fired {
                 self.dispatch_scheduled(&c, &prompt);
             }
@@ -802,18 +803,42 @@ impl Core {
             if self.over_plan(&prof.id) || self.last_event_full(&id).map(|e| e.0 == "working").unwrap_or(false) {
                 continue;
             }
+            if self.waiting_on_you(&id) {
+                continue;
+            }
             mem().held.remove(&id);
-            if let Some(next) = chat.auto.queue.first().cloned() {
-                let _ = self.edit_auto(&id, |a| {
-                    if !a.queue.is_empty() {
-                        a.queue.remove(0);
-                    }
-                });
-                if self.send_routine(&id, Kind::Queued, &next).is_ok() {
-                    self.auto_say(&id, &format!("{} · back within the spending plan · sent the next queued prompt", chat.title));
-                }
+            if let Some(Ok(())) = self.send_next_queued(&id) {
+                self.auto_say(&id, &format!("{} · back within the spending plan · sent the next queued prompt", chat.title));
             }
         }
+    }
+
+    /// Keeps where each trigger stands. Edits made meanwhile win; only the ones still there are updated.
+    fn save_states(&self, c: &crate::Chat, list: &[Schedule]) {
+        if list == c.auto.schedules.as_slice() {
+            return;
+        }
+        let _ = self.edit_auto(&c.id, |a| {
+            for s in a.schedules.iter_mut() {
+                if let Some(n) = list.iter().find(|n| n.id == s.id) {
+                    s.state = n.state.clone();
+                }
+            }
+        });
+    }
+
+    /// After a chat's own turn: its edits aren't news to its own "files" schedules.
+    /// (A worktree chat edits its copy; its schedules watch the main folder.)
+    pub(crate) fn rebase_files(&self, id: &str) {
+        let chat = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == id).cloned();
+        if let Some(c) = chat.filter(|c| c.origin.is_none()) {
+            let mut list = c.auto.schedules.clone();
+            for s in list.iter_mut().filter(|s| matches!(s.trigger, Trigger::Files { .. })) {
+                due(s, Path::new(&c.cwd), &Local::now());
+            }
+            self.save_states(&c, &list);
+        }
+        self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settling.remove(id);
     }
 
     fn dispatch_scheduled(&self, c: &crate::Chat, prompt: &str) {
@@ -821,12 +846,21 @@ impl Core {
             self.auto_say(&c.id, &format!("{} · scheduled prompt skipped (lean budget reached)", c.title));
             return;
         }
-        let busy = self.sessions.is_running(&c.id) && self.last_event_full(&c.id).map(|e| e.0 == "working").unwrap_or(false);
+        let busy = self.mid_turn(&c.id) || self.waiting_on_you(&c.id);
         let over = self.over_plan(&c.profile_id);
         if busy || over {
-            let _ = self.edit_auto(&c.id, |a| a.queue.push(prompt.to_string()));
+            let mut new = false;
+            let _ = self.edit_auto(&c.id, |a| {
+                new = !a.queue.iter().any(|q| q == prompt);
+                if new {
+                    a.queue.push(prompt.to_string());
+                }
+            });
             if over {
                 mem().held.insert(c.id.clone());
+            }
+            if !new {
+                return;
             }
             let why = if busy { "it's busy" } else { "the account is ahead of its spending plan" };
             self.auto_say(&c.id, &format!("{} · scheduled prompt queued ({why})", c.title));
@@ -923,6 +957,45 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(d.join("src/a.rs"), "changed").unwrap();
         assert!(due(&mut f, &d, &now_l), "edited matching file");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A chat working in its own folder: its edits don't trigger its own files schedule, yours do,
+    /// and the same prompt is never queued twice.
+    #[test]
+    fn files_schedule_ignores_the_chats_own_turn() {
+        let d = std::env::temp_dir().join(format!("corral-self-{}", uuid::Uuid::new_v4()));
+        let work = d.join("proj");
+        std::fs::create_dir_all(&work).unwrap();
+        let core = Core::open(d.join("data")).unwrap();
+        let p = core.add_profile(crate::NewProfile { name: "A".into(), group: "T".into(), agent: "claude".into(), color: String::new(), isolated: true, allowed_folders: vec![], provider: None, url: None, host: None, remote_command: None }).unwrap();
+        let c = core.create_chat(&p.id, work.to_str().unwrap(), false, None).unwrap();
+        core.add_schedule(&c.id, "files *.rs fix lint").unwrap();
+        // Stands in for Claude, busy in a turn.
+        core.sessions.spawn(&c.id, Path::new("/bin/sh"), &["-c".into(), "sleep 20".into()], &work, &[], 80, 24, std::sync::Arc::new(|_| {})).unwrap();
+        core.note_event(&c.id, "working", "");
+        let tick = || {
+            mem().last_tick = 0;
+            core.run_schedules();
+            core.auto_chat(&c.id).unwrap().0.auto.queue
+        };
+        std::fs::write(work.join("a.rs"), "1").unwrap();
+        assert!(tick().is_empty(), "its own edit");
+        core.turn_over(&c.id);
+        core.note_event(&c.id, "stop", "");
+        assert!(tick().is_empty(), "still its own edit until the turn is dealt with");
+        core.rebase_files(&c.id);
+        assert!(tick().is_empty());
+        let chat = core.auto_chat(&c.id).unwrap().0;
+        core.note_event(&c.id, "working", "");
+        core.dispatch_scheduled(&chat, "fix lint");
+        core.dispatch_scheduled(&chat, "fix lint");
+        assert_eq!(core.auto_chat(&c.id).unwrap().0.auto.queue, vec!["fix lint"]);
+        // Your edit between turns still counts.
+        let mut s = core.auto_chat(&c.id).unwrap().0.auto.schedules[0].clone();
+        std::fs::write(work.join("b.rs"), "2").unwrap();
+        assert!(due(&mut s, &work, &Local::now()));
+        core.sessions.stop(&c.id);
         let _ = std::fs::remove_dir_all(&d);
     }
 

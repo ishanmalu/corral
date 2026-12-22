@@ -11,7 +11,7 @@
 //!   then rotates. Every comparison is constant time.
 //! - Failed attempts are rate limited per client address.
 //! - Tokens are never logged. Writes need a JSON body (no simple cross-site forms).
-use crate::{now, safe_id, store, Core};
+use crate::{now, store, Core};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
@@ -209,10 +209,17 @@ fn cgnat_ip() -> Option<String> {
     })
 }
 
-/// One specific address: never every interface (plain HTTP would be open to the whole network).
+/// This Mac or your Tailscale address only. The link is plain HTTP: Tailscale encrypts it, ordinary
+/// Wi-Fi doesn't, and whoever reads it could approve commands here.
 fn valid_bind(b: &str) -> bool {
-    b.parse::<std::net::IpAddr>().map(|ip| !ip.is_unspecified()).unwrap_or(false)
+    match b.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        Err(_) => false,
+    }
 }
+
+const BIND_HELP: &str = "Use this Mac's Tailscale address (100.…), or 127.0.0.1. On ordinary Wi-Fi the link isn't encrypted, so someone on the same network could control Corral.";
 
 /// The Host header must name this server (stops DNS-rebinding pages from reaching it).
 fn host_ok(host: &str, bind: &str, port: u16) -> bool {
@@ -281,7 +288,7 @@ impl Core {
 pub fn configure(core: &Arc<Core>, enabled: bool, bind: &str, port: u16) -> Result<(), String> {
     let bind = bind.trim();
     if !valid_bind(bind) {
-        return Err("Enter one IP address, like 127.0.0.1 or your Tailscale IP (not 0.0.0.0: that would open Corral to the whole network).".into());
+        return Err(BIND_HELP.into());
     }
     if port < 1024 {
         return Err("Pick a port from 1024 up.".into());
@@ -301,6 +308,10 @@ pub fn apply(core: &Arc<Core>) -> Result<(), String> {
     lock(global()).error = None;
     if !c.enabled {
         return Ok(());
+    }
+    if !valid_bind(&c.bind) {
+        lock(global()).error = Some(BIND_HELP.into());
+        return Err(BIND_HELP.into());
     }
     let addr = if c.bind.contains(':') { format!("[{}]:{}", c.bind, c.port) } else { format!("{}:{}", c.bind, c.port) };
     match tiny_http::Server::http(&addr) {
@@ -357,9 +368,13 @@ fn serve(server: tiny_http::Server, core: Arc<Core>, stop: Arc<AtomicBool>) {
     let limiter = Arc::new(Mutex::new(Limiter::default()));
     // Each request on its own thread (few at a time), so one slow client can't freeze the rest.
     let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Pairing needs no cookie, so it gets its own few slots: a stranger sending slowly can't fill the rest.
+    let pairing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     while !stop.load(Ordering::Relaxed) {
         let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_millis(250)) else { continue };
-        if busy.load(Ordering::Relaxed) >= 8 {
+        let pair = req.url().starts_with("/api/pair");
+        let (busy, max) = if pair { (&pairing, 2) } else { (&busy, 8) };
+        if busy.load(Ordering::Relaxed) >= max {
             let _ = req.respond(err(503, "Busy, try again."));
             continue;
         }
@@ -389,11 +404,15 @@ fn cookie_value(req: &tiny_http::Request) -> Option<String> {
 }
 
 fn body(req: &mut tiny_http::Request) -> Result<serde_json::Value, Resp> {
+    body_up_to(req, MAX_BODY)
+}
+
+fn body_up_to(req: &mut tiny_http::Request, max: u64) -> Result<serde_json::Value, Resp> {
     if !header_val(req, "Content-Type").starts_with("application/json") {
         return Err(err(415, "JSON only."));
     }
     let mut s = String::new();
-    req.as_reader().take(MAX_BODY).read_to_string(&mut s).map_err(|_| err(400, "Bad body."))?;
+    req.as_reader().take(max).read_to_string(&mut s).map_err(|_| err(400, "Bad body."))?;
     serde_json::from_str(&s).map_err(|_| err(400, "Bad JSON."))
 }
 
@@ -507,13 +526,6 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
     };
     match (method, path.as_str()) {
         (Get, "/api/state") => json(200, &state(core)),
-        (Get, p) if p.starts_with("/api/tail/") => {
-            let id = &p["/api/tail/".len()..];
-            if safe_id(id).is_err() {
-                return err(400, "Invalid id.");
-            }
-            json(200, &serde_json::json!({ "text": tail(core, id, 200) }))
-        }
         (Post, "/api/approve") => {
             let b = match body(req) {
                 Ok(b) => b,
@@ -525,12 +537,9 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
             let Some(since) = b.get("since").and_then(|v| v.as_u64()) else {
                 return err(400, "Missing which request this answers.");
             };
-            if !core.approvals().iter().any(|a| a.chat_id == id && a.since == since) {
-                return err(409, "That request changed. Have another look.");
-            }
-            match core.answer_approval(id, allow) {
+            match core.answer_shown(id, since, allow) {
                 Ok(()) => json(200, &serde_json::json!({ "ok": true })),
-                Err(e) => err(400, &e),
+                Err(e) => err(409, &e),
             }
         }
         (Post, "/api/prompt") => {
@@ -714,6 +723,9 @@ fn readable_screen(s: &str) -> String {
 fn structured_line(line: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     let kind = v.get("type")?.as_str()?;
+    if kind == "corral_user" {
+        return v.get("text")?.as_str().map(|t| format!("You: {t}"));
+    }
     if kind != "assistant" && kind != "user" {
         return None;
     }
@@ -775,8 +787,12 @@ mod tests {
 
     #[test]
     fn binds_and_hosts() {
-        assert!(!valid_bind("0.0.0.0") && !valid_bind("::") && !valid_bind("nope"));
-        assert!(valid_bind("127.0.0.1") && valid_bind("100.101.102.103"));
+        for b in ["0.0.0.0", "::", "nope", "192.168.1.20", "10.0.0.2", "100.10.0.1", "fe80::1", "fd00::1"] {
+            assert!(!valid_bind(b), "{b}");
+        }
+        for b in ["127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"] {
+            assert!(valid_bind(b), "{b}");
+        }
         assert!(host_ok("127.0.0.1:7428", "127.0.0.1", 7428) && host_ok("localhost:7428", "127.0.0.1", 7428));
         assert!(!host_ok("evil.example:7428", "127.0.0.1", 7428), "DNS rebinding host refused");
         assert!(!host_ok("100.1.2.3:7428", "127.0.0.1", 7428));

@@ -59,7 +59,7 @@ export function usePlans(): Record<string, PlanStatus> {
   useEffect(() => {
     const load = () => api.planStatus().then(setPlans).catch(() => {});
     load();
-    const t = setInterval(load, 60_000);
+    const t = setInterval(() => !document.hidden && load(), 60_000);
     return () => clearInterval(t);
   }, []);
   return plans;

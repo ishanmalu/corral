@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type Chat, type Profile, type Snapshot, type Tok, type TokenStats } from "./api";
 import { cost, dollars, until, WEEK_MS, type Usage } from "./usage";
 import { logoFor, logoKey, LOGO_COLOR, PixelLogo } from "./Logo";
+import { board, todoOrder, type Task } from "./boardApi";
 
 const GLYPH: Record<string, string> = { working: "◉", waiting: "◍", idle: "○", done: "✓", stopped: "·", error: "✕" };
 
@@ -59,48 +60,6 @@ export function topRings(snap: Snapshot, profiles: Profile[], usage: Record<stri
     });
 }
 
-export function Ring({ agent, value, size = 22, stroke = 2.4, children }: { agent: string; value: number; size?: number; stroke?: number; children?: React.ReactNode }) {
-  const b = brand(agent);
-  const r = (size - stroke) / 2;
-  const c = 2 * Math.PI * r;
-  const v = Math.max(0, Math.min(100, value));
-  return (
-    <span className="ring" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#ffffff14" strokeWidth={stroke} />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          style={{ stroke: v < 15 && agent === "claude" ? "#e0707a" : LOGO_COLOR[logoKey(agent)] ?? b.color }}
-          strokeWidth={stroke}
-          strokeLinecap="round"
-          strokeDasharray={`${(c * v) / 100} ${c}`}
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-          className="ring-arc"
-        />
-      </svg>
-      <span className="ring-mark">{children ?? <PixelLogo id={agent} size={Math.round(size * 0.46)} />}</span>
-    </span>
-  );
-}
-
-/** The three circles in the top bar. */
-export function Rings({ rings, onClick }: { rings: RingData[]; onClick: () => void }) {
-  if (!rings.length) return null;
-  return (
-    <button className="rings" onClick={onClick} title={rings.map((r) => r.title).join("\n")}>
-      {rings.map((r) => (
-        <span key={r.agent} className="rings-i">
-          <Ring agent={r.agent} value={r.value} />
-          <span className="rings-l">{r.label}</span>
-        </span>
-      ))}
-    </button>
-  );
-}
-
 function greeting() {
   const h = new Date().getHours();
   return h < 5 ? "Late night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -125,6 +84,7 @@ export function Home(props: {
   /** Chats paused for a limit, and a way to continue them all now. */
   paused?: number;
   onContinueAll?: () => void;
+  onTasks: () => void;
 }) {
   const { snap, profiles, usage } = props;
   const installed = new Set(snap.agents.filter((a) => a.installed).map((a) => a.id));
@@ -155,6 +115,16 @@ export function Home(props: {
     api.refreshUsage().catch(() => {});
   }, []);
 
+  // What's left to do; looked at again when a chat starts or finishes.
+  const [todo, setTodo] = useState<Task[]>([]);
+  useEffect(() => {
+    const load = () => board.get().then((b) => setTodo(todoOrder(b.tasks.filter((t) => t.status === "todo").sort((a, z) => a.order - z.order)))).catch(() => {});
+    load();
+    const t = window.setInterval(() => !document.hidden && load(), 15_000);
+    window.addEventListener("corral-tasks", load);
+    return () => { clearInterval(t); window.removeEventListener("corral-tasks", load); };
+  }, [props.working]);
+
   const sub = (p: Profile) => {
     if (p.agent === "chat") return `${p.provider === "ollama" ? "Ollama" : "OpenRouter"} · models`;
     const login = snap.agents.find((a) => a.id === p.agent)?.separateLogin ? (p.configDir ? " · own login" : " · shared login") : "";
@@ -174,7 +144,7 @@ export function Home(props: {
           <div className="h-actions">
             {!!props.paused && props.onContinueAll && (
               <button className="btn" onClick={props.onContinueAll} title="Each paused chat continues now, or moves to the account with most room">
-                ▶ Continue {props.paused} paused
+                ▶ Continue {props.paused === 1 ? "the paused chat" : `${props.paused} paused chats`}
               </button>
             )}
             {props.onWeekly && (
@@ -189,9 +159,10 @@ export function Home(props: {
         </div>
 
         <div className="h-tiles">
-          <div className={"h-tile" + (props.needYou.length ? " hot" : "")}>
+          <div className={"h-tile" + (props.needYou.length || props.paused ? " hot" : "")}>
             <div className="tl">Needs you</div>
-            <div className="tv-big">{props.needYou.length}</div>
+            <div className="tv-big">{props.needYou.length + (props.paused ?? 0)}</div>
+            {!!props.paused && <div className="dim small">{props.paused} paused</div>}
           </div>
           <div className="h-tile">
             <div className="tl">Working now</div>
@@ -204,7 +175,7 @@ export function Home(props: {
           <div className="h-tile">
             <div className="tl">This week</div>
             <div className="tv-big">{stats.week}</div>
-            <div className="dim small">turns · {stats.created} new chats</div>
+            <div className="dim small">turns · {stats.created} new chat{stats.created === 1 ? "" : "s"}</div>
           </div>
         </div>
 
@@ -218,6 +189,21 @@ export function Home(props: {
               </button>
             ))}
           </div>
+        )}
+
+        {todo.length > 0 && (
+          <>
+            <div className="h-sec h-left">Left to do <span className="dim">{todo.length}</span><button className="btn small" onClick={props.onTasks}>Open tasks</button></div>
+            <div className="h-list">
+              {todo.slice(0, 5).map((t) => (
+                <button key={t.id} className="h-row" onClick={props.onTasks} title={t.prompt}>
+                  <span className="glyph s-idle">○</span>
+                  <span className="h-name">{t.title}</span>
+                  <span className="dim h-from">{t.yours ? "for you · " : ""}{t.fromTitle ?? t.folder.split("/").filter(Boolean).pop()}</span>
+                </button>
+              ))}
+            </div>
+          </>
         )}
 
         <div className="h-two">
@@ -355,7 +341,7 @@ export function Home(props: {
           <span><kbd>⌘0</kbd> home</span>
           <button className="link" onClick={() => props.onSettings("Accounts")}>Add an account</button>
           {missing > 0 && (
-            <button className="link" onClick={() => props.onSettings("Agents")}>{missing} more agents you can install</button>
+            <button className="link" onClick={() => props.onSettings("Agents")}>{missing} more agent{missing === 1 ? "" : "s"} you can install</button>
           )}
         </div>
       </div>

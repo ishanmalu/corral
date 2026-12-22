@@ -6,6 +6,7 @@ license = "MIT"
 description = "UI-free core for Corral: agent sessions, profiles, folder guard, store"
 
 [dependencies]
+base64 = "0.22"
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -15,5 +16,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 ureq = { version = "2", features = ["json"] }
 url = "2"
 keyring = { version = "3", features = ["apple-native"] }
+security-framework = "3"
 tiny_http = "0.12"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }

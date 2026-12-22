@@ -1,17 +1,12 @@
-.us-bar { position: absolute; right: 14px; top: 8px; z-index: 6; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; max-width: calc(100% - 28px); padding: 4px; border-radius: 9px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border: 1px solid var(--line); font-size: 11px; color: var(--t2); box-shadow: 0 6px 24px #0006; }
+.us-bar { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding: 4px 14px; border-bottom: 1px solid var(--line); font-size: var(--fs-s); color: var(--t2); }
 .us-chip { display: inline-flex; align-items: center; height: 18px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
-.us-chip.warm { color: #7fd1a0; border-color: #7fd1a033; }
+.us-chip.warm { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); }
 .us-chip.cold { color: var(--t3); }
-.us-warn { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 4px 0 9px; border-radius: 6px; background: #f2b44a14; color: #f2c46a; border: 1px solid #f2b44a33; }
-.us-warn button { height: 17px; padding: 0 7px; border-radius: 4px; border: 1px solid #f2b44a44; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.us-warn button:hover:not(:disabled) { background: #f2b44a22; }
+.us-warn { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 2px 0 9px; border-radius: 6px; background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--t1); border: 1px solid color-mix(in srgb, var(--amber) 50%, transparent); }
+.us-warn button { height: 20px; padding: 0 7px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--amber) 50%, transparent); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.us-warn button:hover:not(:disabled) { background: color-mix(in srgb, var(--amber) 22%, transparent); }
 .us-warn button:disabled { opacity: .5; cursor: default; }
-.us-warn button.x { border: 0; padding: 0 5px; }
+.us-warn button.x { border: 0; width: 24px; height: 24px; padding: 0; }
 .us-hint { color: var(--t2); }
-.us-setting { display: flex; gap: 8px; align-items: flex-start; margin: 14px 0; font-size: 12.5px; line-height: 1.45; cursor: pointer; }
+.us-setting { display: flex; gap: 8px; align-items: flex-start; margin: 14px 0; font-size: var(--fs-m); line-height: 1.45; cursor: pointer; }
 .us-setting input { margin-top: 3px; }
-/* don't sit on top of terminal output: fade back after a few seconds, full again on hover */
-.us-bar { animation: us-recede .6s ease 8s forwards; transition: opacity .2s ease; }
-.us-bar:hover, .us-bar:focus-within { animation: none; opacity: 1; }
-@keyframes us-recede { to { opacity: .28; } }
-@media (prefers-reduced-motion: reduce) { .us-bar { animation: none; } }

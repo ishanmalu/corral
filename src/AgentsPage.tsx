@@ -1,9 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { runs as runApi, templates, type RunView, type Template } from "./boardApi";
 import { ago } from "./usage";
 import { UndoTurns } from "./awayUi";
 import { PixelLogo } from "./Logo";
+import { TeamChanges, teamEmpty, togetherApi, type TeamPreview } from "./raceUi";
+import { useArm } from "./useArm";
+import { forget, useKept } from "./useKept";
+import { useBeside, usePage } from "./usePage";
 
 /** Starter agents: a name, what it does, and when it runs. */
 const STARTERS: Omit<Template, "id" | "folder">[] = [
@@ -37,36 +41,62 @@ export function AgentsPage(props: {
   accounts: Acct[];
   folders: string[];
   say: (m: string) => void;
+  /** Something is in front of this page: Esc belongs to that. */
+  covered?: boolean;
   onClose: () => void;
   onOpenChat: (id: string) => void;
 }) {
+  const page = useRef<HTMLDivElement>(null);
+  const beside = useBeside();
+  usePage(page, !beside);
   const [list, setList] = useState<Template[] | null>(null);
   const [edit, setEdit] = useState<Template | null>(null);
   const [atLogin, setAtLogin] = useState(false);
   useEffect(() => { invoke<boolean>("login_item_get").then(setAtLogin).catch(() => {}); }, []);
   const [feed, setFeed] = useState<RunView[]>([]);
   const [steps, setSteps] = useState<string | null>(null);
+  const [team, setTeam] = useState<{ path: string; pv: TeamPreview } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [armed, arm] = useArm();
   const load = () => templates.list().then(setList).catch((e) => props.say(String(e)));
   const loadFeed = () => runApi.list().then((r) => setFeed(r ?? [])).catch(() => {});
   useEffect(() => { load(); loadFeed(); const t = window.setInterval(loadFeed, 5000); return () => window.clearInterval(t); }, []);
   const act = async (f: () => Promise<unknown>, done: string) => { try { const m = await f(); props.say(typeof m === "string" && m ? m : done); } catch (e) { props.say(String(e)); } loadFeed(); };
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); edit ? setEdit(null) : props.onClose(); } };
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !props.covered) { e.preventDefault(); e.stopPropagation(); edit ? setEdit(null) : team ? setTeam(null) : props.onClose(); } };
     window.addEventListener("keydown", k, true);
     return () => window.removeEventListener("keydown", k, true);
-  }, [edit, props]);
+  }, [edit, team, props]);
 
   const save = async (t: Template) => {
-    try { await templates.save(t); setEdit(null); await load(); props.say(`Saved ${t.name}`); } catch (e) { props.say(String(e)); }
+    try { await templates.save(t); setEdit(null); await load(); props.say(`Saved ${t.name}`); return true; } catch (e) { props.say(String(e)); return false; }
   };
   const run = async (t: Template) => {
-    try { const c = await templates.use(t.id, t.folder ?? props.folders[0] ?? null); props.onOpenChat(c.id); } catch (e) { props.say(String(e)); }
+    if (busy) return;
+    let folder = t.folder ?? null;
+    if (!folder) {
+      try {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const picked = await open({ directory: true, multiple: false, title: `Folder for ${t.name}` });
+        if (typeof picked !== "string") return;
+        folder = picked;
+      } catch (e) { return props.say(String(e)); }
+    }
+    setBusy(true);
+    try { const c = await templates.use(t.id, folder); props.onOpenChat(c.id); } catch (e) { props.say(String(e)); }
+    setBusy(false);
+  };
+  const importTeam = async () => {
+    if (!team || busy) return;
+    setBusy(true);
+    try { await togetherApi.importTeam(team.path, false); setTeam(null); load(); props.say("Imported"); } catch (e) { props.say(String(e)); }
+    setBusy(false);
   };
   const blank = (): Template => ({ id: "", name: "", agent: "claude", worktree: false, structured: true, mode: "acceptEdits", prompt: "", folder: props.folders[0] ?? null, model: null, schedule: null });
   const scheduled = (list ?? []).filter((t) => t.schedule).length;
 
   return (
-    <div className="ag-page">
+    <div className="ag-page" ref={page} role={beside ? "region" : "dialog"} aria-modal={beside ? undefined : true} aria-label="Agents">
       <header className="ag-top" data-tauri-drag-region>
         <div><b>Agents</b><span className="dim"> · {list?.length ?? 0} saved{scheduled ? ` · ${scheduled} on a schedule (your Mac stays awake for them)` : ""}</span></div>
         <div className="grow" data-tauri-drag-region />
@@ -80,10 +110,7 @@ export function AgentsPage(props: {
           try {
             const { open } = await import("@tauri-apps/plugin-dialog"); const path = await open({ multiple: false, filters: [{ name: "JSON", extensions: ["json"] }] });
             if (!path || Array.isArray(path)) return;
-            const pv = await invoke<{ addTemplates: string[]; changeTemplates: string[]; addCommands: string[] }>("team_import", { path, preview: true });
-            const what = [pv.addTemplates.length && `add ${pv.addTemplates.length} agents (${pv.addTemplates.join(", ")})`, pv.changeTemplates.length && `update ${pv.changeTemplates.join(", ")}`, pv.addCommands.length && `add ${pv.addCommands.length} commands`].filter(Boolean).join("; ");
-            if (!what) return props.say("Nothing new in that file.");
-            if (confirm(`Import will ${what}. Go ahead?`)) { await invoke("team_import", { path, preview: false }); load(); props.say("Imported"); }
+            setTeam({ path, pv: await togetherApi.importTeam(path, true) });
           } catch (e) { props.say(String(e)); }
         }}>Import</button>
         <button className="btn primary" onClick={() => setEdit(blank())}>New agent</button>
@@ -104,8 +131,8 @@ export function AgentsPage(props: {
                   {!r.outcome && !r.running && r.chatId && <>
                     <button className="btn" onClick={() => props.onOpenChat(r.chatId)}>Open</button>
                     <button className="btn" onClick={() => setSteps(steps === r.chatId ? null : r.chatId)}>{steps === r.chatId ? "Hide steps" : "Steps"}</button>
-                    {r.changes && <button className="btn primary" onClick={() => act(() => runApi.keep(r.id), "Kept")}>{r.branch ? "Merge" : "Keep"}</button>}
-                    <button className="btn" onClick={() => { if (confirm(`Discard ${r.name}'s run? Its chat${r.branch ? " and branch" : ""} will be deleted.`)) act(() => runApi.discard(r.id), "Discarded"); }}>Discard</button>
+                    {r.changes && <button className="btn primary" onClick={() => { if (arm("k:" + r.id)) act(() => runApi.keep(r.id), "Kept"); }}>{armed === "k:" + r.id ? (r.branch ? `Merge ${r.branch}?` : "Keep the changes?") : r.branch ? "Merge" : "Keep"}</button>}
+                    <button className="btn" onClick={() => { if (arm(r.id)) act(() => runApi.discard(r.id), "Discarded"); }}>{armed === r.id ? `Delete its chat${r.branch ? " and branch" : ""}?` : "Discard"}</button>
                   </>}
                   {r.outcome && !r.outcome.startsWith("skipped") && <span className="dim small">{r.outcome}</span>}
                 </div>
@@ -126,9 +153,9 @@ export function AgentsPage(props: {
                 <span>{when(t.schedule)}</span>{t.on && <span>on {t.on === "ci" ? "CI failure" : "new issue"}</span>}{t.worktree && <span>own worktree</span>}
               </div>
               <div className="ag-acts">
-                <button className="btn primary" onClick={() => run(t)}>Run now</button>
+                <button className="btn primary" disabled={busy} onClick={() => run(t)}>Run now</button>
                 <button className="btn" onClick={() => setEdit(t)}>Edit</button>
-                <button className="btn" onClick={async () => { await templates.remove(t.id).catch((e) => props.say(String(e))); load(); }}>Delete</button>
+                <button className="btn" onClick={async () => { if (!arm("t:" + t.id)) return; await templates.remove(t.id).catch((e) => props.say(String(e))); load(); }}>{armed === "t:" + t.id ? "Delete agent?" : "Delete"}</button>
               </div>
             </div>
           ))}
@@ -145,20 +172,37 @@ export function AgentsPage(props: {
           ))}
         </div>
       </div>
+      {team && (
+        <div className="scrim" onMouseDown={() => setTeam(null)}>
+          <div className="ag-edit" onMouseDown={(e) => e.stopPropagation()}>
+            <h3>Import team file</h3>
+            <TeamChanges pv={team.pv} />
+            <div className="ag-acts">
+              {!teamEmpty(team.pv) && <button className="btn primary" disabled={busy} onClick={importTeam}>Import</button>}
+              <button className="btn" onClick={() => setTeam(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
       {edit && <Editor t={edit} agents={props.agents} accounts={props.accounts} folders={props.folders} onSave={save} onCancel={() => setEdit(null)} />}
     </div>
   );
 }
 
-function Editor({ t: t0, agents, accounts, folders, onSave, onCancel }: { t: Template; agents: string[]; accounts: Acct[]; folders: string[]; onSave: (t: Template) => void; onCancel: () => void }) {
-  const [t, setT] = useState<Template>(t0);
+function Editor({ t: t0, agents, accounts, folders, onSave, onCancel }: { t: Template; agents: string[]; accounts: Acct[]; folders: string[]; onSave: (t: Template) => Promise<boolean>; onCancel: () => void }) {
+  // Esc or a click outside keeps what you typed for next time; Cancel throws it away.
+  const key = "agent:" + (t0.id || "new " + t0.name);
+  const [t, setT] = useKept<Template>(key, t0);
+  const drop = () => { forget(key); onCancel(); };
+  const sheet = useRef<HTMLDivElement>(null);
+  usePage(sheet);
   const custom = !!t.schedule && !SCHEDULES.some((x) => x[0] === t.schedule);
   const seg = (opts: [string, string][], v: string, set: (v: string) => void) => (
     <div className="seg">{opts.map(([k, l]) => <button key={k} className={v === k ? "on" : ""} onClick={() => set(k)}>{l}</button>)}</div>
   );
   return (
     <div className="scrim" onMouseDown={onCancel}>
-      <div className="ag-edit" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="ag-edit" ref={sheet} role="dialog" aria-label={t.id ? "Edit agent" : "New agent"} onMouseDown={(e) => e.stopPropagation()}>
         <h3>{t.id ? "Edit agent" : "New agent"}</h3>
         <label>Name<input autoFocus value={t.name} onChange={(e) => setT({ ...t, name: e.target.value })} placeholder="Code reviewer" /></label>
         <label>Agent{seg(agents.map((a) => [a, a]), t.agent, (a) => setT({ ...t, agent: a, structured: a === "claude" && t.structured }))}</label>
@@ -194,8 +238,8 @@ function Editor({ t: t0, agents, accounts, folders, onSave, onCancel }: { t: Tem
         <label className="ag-check"><input type="checkbox" checked={t.worktree} onChange={(e) => setT({ ...t, worktree: e.target.checked })} /> Work in its own git worktree, so it never touches your checkout</label>
         {(t.schedule || t.on) && !t.folder && <p className="warn-t">An agent that runs on its own needs a folder.</p>}
         <div className="ag-acts">
-          <button className="btn primary" disabled={!t.name.trim() || ((!!t.schedule || !!t.on) && !t.folder)} onClick={() => onSave(t)}>Save</button>
-          <button className="btn" onClick={onCancel}>Cancel</button>
+          <button className="btn primary" disabled={!t.name.trim() || ((!!t.schedule || !!t.on) && !t.folder)} onClick={async () => { if (await onSave(t)) forget(key); }}>Save</button>
+          <button className="btn" onClick={drop}>Cancel</button>
         </div>
       </div>
     </div>
@@ -205,9 +249,20 @@ function Editor({ t: t0, agents, accounts, folders, onSave, onCancel }: { t: Tem
 /** Shared notes per project, given to every agent that runs there. */
 function Notes({ folders, say }: { folders: string[]; say: (m: string) => void }) {
   const [folder, setFolder] = useState(folders[0] ?? "");
-  const [text, setText] = useState("");
-  const [saved, setSaved] = useState("");
-  useEffect(() => { if (folder) invoke<string>("project_notes_get", { folder }).then((t) => { setText(t); setSaved(t); }).catch(() => {}); }, [folder]);
+  // Unsaved text stays with its own folder, and nothing can be typed or saved until that folder's notes are here.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [saved, setSaved] = useState<{ folder: string; text: string } | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!folder) return;
+    let on = true;
+    setSaved(null);
+    setErr("");
+    invoke<string>("project_notes_get", { folder }).then((t) => { if (on) setSaved({ folder, text: t ?? "" }); }).catch((e) => { if (on) setErr(String(e)); });
+    return () => { on = false; };
+  }, [folder]);
+  const ready = saved?.folder === folder;
+  const text = drafts[folder] ?? (ready ? saved.text : "");
   if (!folders.length) return null;
   return (
     <>
@@ -217,9 +272,9 @@ function Notes({ folders, say }: { folders: string[]; say: (m: string) => void }
           <select value={folder} onChange={(e) => setFolder(e.target.value)}>{folders.map((f) => <option key={f} value={f}>{f}</option>)}</select>
           <span className="dim small">Every agent that runs here reads these first: decisions, conventions, what not to touch.</span>
           <div className="grow" />
-          <button className="btn primary" disabled={text === saved} onClick={async () => { try { await invoke("project_notes_set", { folder, text }); setSaved(text); say("Notes saved"); } catch (e) { say(String(e)); } }}>Save</button>
+          <button className="btn primary" disabled={!ready || text === saved.text} onClick={async () => { try { await invoke("project_notes_set", { folder, text }); setSaved((s) => (s?.folder === folder ? { folder, text } : s)); say("Notes saved"); } catch (e) { say(String(e)); } }}>Save</button>
         </div>
-        <textarea rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder={"- We use bun, not npm\n- Don't touch the payments folder\n- Keep components under 300 lines"} />
+        <textarea rows={5} value={text} disabled={!ready} onChange={(e) => setDrafts((d) => ({ ...d, [folder]: e.target.value }))} placeholder={err ? `Couldn't read these notes: ${err}` : !ready ? "Loading…" : "- We use bun, not npm\n- Don't touch the payments folder\n- Keep components under 300 lines"} />
       </div>
     </>
   );

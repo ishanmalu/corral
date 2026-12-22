@@ -338,10 +338,20 @@ impl Core {
         let (profile, folder, model) = {
             let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let c = db.chats.iter().find(|c| c.id == id).ok_or("Chat not found.")?;
-            // Same folder (a worktree chat keeps its worktree), so the new chat sees the work so far.
-            (to.map(str::to_string).unwrap_or(c.profile_id.clone()), c.cwd.clone(), c.model.clone())
+            // Same folder, so the new chat sees the work so far. A worktree chat is made on its repo
+            // (folder rules are about that), then given the worktree and its branch.
+            (to.map(str::to_string).unwrap_or(c.profile_id.clone()), c.origin.clone().unwrap_or(c.cwd.clone()), c.model.clone())
         };
-        let chat = self.create_chat(&profile, &folder, false, model.as_deref())?;
+        let mut chat = self.create_chat(&profile, &folder, false, model.as_deref())?;
+        {
+            let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let old = db.chats.iter().find(|c| c.id == id).cloned().ok_or("Chat not found.")?;
+            if let (Some(_), Some(c)) = (&old.origin, db.chats.iter_mut().find(|c| c.id == chat.id)) {
+                (c.cwd, c.origin, c.branch, c.base) = (old.cwd, old.origin, old.branch, old.base);
+                chat = c.clone();
+                self.store.save(&db)?;
+            }
+        }
         self.send_prompt(&chat.id, &summary)?;
         Ok(chat)
     }

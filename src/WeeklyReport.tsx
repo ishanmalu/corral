@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { usePage } from "./usePage";
 import { api, type Tok } from "./api";
-import { cost, dollars, short } from "./usage";
+import { cost, dollars, localDay, short } from "./usage";
 import { insightsApi, type WeeklyReport as Report } from "./insightsApi";
 import "./insights.css";
 
@@ -78,22 +79,26 @@ export function WeeklyReport(props: { onClose: () => void; onToast: (s: string) 
     window.addEventListener("keydown", k, true);
     return () => window.removeEventListener("keydown", k, true);
   }, [props]);
+  const page = useRef<HTMLDivElement>(null);
+  usePage(page);
   const md = useMemo(() => (r ? reportMarkdown(r) : ""), [r]);
   const usd = r ? cost(r.byModel) : 0;
   const maxHour = r ? Math.max(1, ...r.hours) : 1;
 
   const copy = () => navigator.clipboard.writeText(md).then(() => props.onToast("Report copied as Markdown")).catch((e) => props.onToast(String(e)));
-  const save = () => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
-    a.download = `corral-week-${new Date().toISOString().slice(0, 10)}.md`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  const save = async () => {
+    try {
+      const { save: pick } = await import("@tauri-apps/plugin-dialog");
+      const path = await pick({ defaultPath: `corral-week-${localDay()}.md`, filters: [{ name: "Markdown", extensions: ["md"] }] });
+      if (!path) return;
+      await api.reportSave(path, md);
+      props.onToast(`Report saved: ${path.split("/").pop()}`);
+    } catch (e) { props.onToast(String(e)); }
   };
 
   return (
     <div className="ins-scrim" onMouseDown={props.onClose}>
-      <div className="ins-sheet wr" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Weekly report">
+      <div className="ins-sheet wr" onMouseDown={(e) => e.stopPropagation()} ref={page} role="dialog" aria-modal="true" aria-label="Your week">
         <div className="c-head">
           <span>Your week</span>
           {r && <span className="dim small">{new Date(r.from).toLocaleDateString(undefined, { day: "numeric", month: "short" })} – today</span>}
@@ -175,7 +180,7 @@ export function useMondayNudge() {
       const now = new Date();
       if (now.getDay() !== 1 || now.getHours() < 9) return;
       const key = "corral.weeklyNudge";
-      const today = now.toISOString().slice(0, 10);
+      const today = localDay(now);
       try {
         if (localStorage.getItem(key) === today) return;
         localStorage.setItem(key, today);

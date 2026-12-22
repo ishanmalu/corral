@@ -1,94 +1,14 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { parseLinks } from "./links";
+import { linkCommand, parseLinks } from "./links";
 import { listen } from "@tauri-apps/api/event";
 import { api, type Chat, type Profile } from "./api";
+import { askText } from "./approval";
+import { MODES } from "./chatOptions";
 import { PixelLogo } from "./Logo";
-
-type Ev = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-
-interface Tool {
-  id: string;
-  name: string;
-  input: Ev;
-  result?: string;
-  error?: boolean;
-}
-type Ask = { k: "ask"; requestId: string; name: string; input: Ev; description?: string; suggestions?: unknown; answered?: boolean; allowed?: boolean };
-type Item =
-  | { k: "you"; text: string }
-  | { k: "text"; text: string }
-  | { k: "tool"; tool: Tool }
-  | Ask
-  | { k: "done"; ms?: number; error?: boolean };
-
-const MODES: [string, string, string][] = [
-  ["manual", "Ask first", "Ask before tools that change things"],
-  ["acceptEdits", "Auto-edit", "File edits go ahead; other changes ask"],
-  ["plan", "Plan only", "Read and plan, change nothing"],
-  ["auto", "Auto", "Claude decides what needs asking"],
-];
-
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) return content.map((c) => (typeof c === "string" ? c : c?.text ?? "")).join("\n");
-  return "";
-}
-
-/** Turns the stream-json event log into chat items. */
-function build(lines: string[]): Item[] {
-  const items: Item[] = [];
-  const tools = new Map<string, Tool>();
-  const asks = new Map<string, Ask>();
-  let partial = "";
-  for (const line of lines) {
-    let e: Ev;
-    try {
-      e = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (e.type === "stream_event") {
-      const d = e.event?.delta;
-      if (e.event?.type === "content_block_delta" && d?.type === "text_delta") partial += d.text ?? "";
-      else if (e.event?.type === "message_start") partial = "";
-      continue;
-    }
-    if (e.type === "corral_user") items.push({ k: "you", text: e.text });
-    else if (e.type === "assistant") {
-      partial = "";
-      for (const b of e.message?.content ?? []) {
-        if (b.type === "text" && b.text?.trim()) items.push({ k: "text", text: b.text });
-        else if (b.type === "tool_use") {
-          const t: Tool = { id: b.id, name: b.name, input: b.input ?? {} };
-          tools.set(b.id, t);
-          items.push({ k: "tool", tool: t });
-        }
-      }
-    } else if (e.type === "user" && Array.isArray(e.message?.content)) {
-      for (const b of e.message.content) {
-        const t = b.type === "tool_result" ? tools.get(b.tool_use_id) : undefined;
-        if (t) {
-          t.result = textOf(b.content);
-          t.error = !!b.is_error;
-        }
-      }
-    } else if (e.type === "control_request" && e.request?.subtype === "can_use_tool") {
-      const a: Ask = { k: "ask", requestId: e.request_id, name: e.request.display_name ?? e.request.tool_name, input: e.request.input ?? {}, description: e.request.description, suggestions: e.request.permission_suggestions };
-      asks.set(e.request_id, a);
-      items.push(a);
-    } else if (e.type === "corral_answer" && asks.has(e.request_id)) {
-      const a = asks.get(e.request_id)!;
-      a.answered = true;
-      a.allowed = e.allow;
-    } else if (e.type === "result") {
-      partial = "";
-      items.push({ k: "done", ms: e.duration_ms, error: e.is_error });
-    }
-  }
-  if (partial.trim()) items.push({ k: "text", text: partial });
-  return items;
-}
+import { Markdown } from "./Markdown";
+import { alreadyIn, isPiece, reader, type Ask, type Ev, type Item, type Tool } from "./stream";
+import { useKept } from "./useKept";
 
 /** One line that says what a tool call does. */
 function summary(input: Ev): string {
@@ -97,8 +17,13 @@ function summary(input: Ev): string {
 
 /** The chat's folder, so a path in a reply opens the right file. */
 const CwdCtx = createContext("");
+/** The chat's Claude account, so artifact links open signed in as it. */
+const ClaudeCtx = createContext<string | undefined>(undefined);
+const SayCtx = createContext<(m: string) => void>(() => {});
 function Linked({ text }: { text: string }) {
   const cwd = useContext(CwdCtx);
+  const claude = useContext(ClaudeCtx);
+  const say = useContext(SayCtx);
   const links = parseLinks(text);
   if (!links.length) return <>{text}</>;
   const out: React.ReactNode[] = [];
@@ -110,9 +35,8 @@ function Linked({ text }: { text: string }) {
       <a key={i} className="st-link" href={l.url ?? "#"} title={l.url ? l.url : "Open in your editor"}
         onClick={(e) => {
           e.preventDefault(); e.stopPropagation();
-          if (l.url && /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/.test(l.url)) invoke("preview_open", { url: l.url }).catch(() => {});
-          else if (l.url) invoke("open_external", { url: l.url }).catch(() => {});
-          else if (l.path) api.openFile(cwd, l.path, l.line, l.col).catch(() => {});
+          if (l.url) { const [cmd, args] = linkCommand(l.url, claude); invoke(cmd, args).catch((x) => say(String(x))); }
+          else if (l.path) api.openFile(cwd, l.path, l.line, l.col).catch((x) => say(String(x)));
         }}>{t}</a>,
     );
     at = l.end;
@@ -121,23 +45,9 @@ function Linked({ text }: { text: string }) {
   return <>{out}</>;
 }
 
-function Body({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(/```/).map((p, i) =>
-        i % 2 ? (
-          <pre key={i} className="m-code"><code>{p.replace(/^[^\n]*\n/, "").replace(/\n$/, "")}</code></pre>
-        ) : (
-          <span key={i} className="m-text">
-            {p.split(/(`[^`\n]+`)/).map((s, j) => (s.length > 2 && s[0] === "`" && s.endsWith("`") ? <code key={j}><Linked text={s.slice(1, -1)} /></code> : <Linked key={j} text={s} />))}
-          </span>
-        ),
-      )}
-    </>
-  );
-}
+const Body = memo(function Body({ text }: { text: string }) { return <Markdown text={text} As={Linked} />; });
 
-function ToolCard({ tool }: { tool: Tool }) {
+const ToolCard = memo(function ToolCard({ tool }: { tool: Tool }) {
   const [open, setOpen] = useState(false);
   const isEdit = tool.input.old_string != null || tool.input.new_string != null;
   return (
@@ -164,30 +74,47 @@ function ToolCard({ tool }: { tool: Tool }) {
       )}
     </div>
   );
-}
+});
 
 // Claude Code as a chat: messages, tool calls you can open, approvals inline.
-export function StructuredView(props: { chat: Chat; profile: Profile; working: boolean; onError: (m: string) => void }) {
+export function StructuredView(props: { chat: Chat; profile: Profile; working: boolean; onError: (m: string) => void; onChanged: () => void }) {
   const { chat } = props;
-  const [lines, setLines] = useState<string[]>([]);
-  const [draft, setDraft] = useState("");
+  const [items, setItems] = useState<Item[]>([]);
+  const [draft, setDraft] = useKept("chat:" + chat.id, "");
   const [mode, setMode] = useState(chat.mode ?? "acceptEdits");
+  useEffect(() => setMode(chat.mode ?? "acceptEdits"), [chat.mode]); // the header can change it too
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
   useEffect(() => {
     let alive = true;
-    api.structuredHistory(chat.id).then((l) => alive && setLines(l));
+    let early: string[] | null = [];
+    let frame = 0;
+    const log = reader();
+    let had: ((line: string) => boolean) | null = null;
+    const take = (l: string) => { if (had && !isPiece(l) && had(l)) log.drop(); else log.add([l]); };
+    const draw = () => { frame ||= requestAnimationFrame(() => { frame = 0; if (alive) setItems(log.items()); }); };
     const un = listen<{ id: string; text: string }>("chat-stream", (e) => {
-      if (e.payload.id === chat.id) setLines((l) => [...l, e.payload.text]);
+      if (e.payload.id !== chat.id) return;
+      if (early) early.push(e.payload.text);
+      else { take(e.payload.text); draw(); }
+    });
+    // Listen first, then read what came before: nothing falls in between, and nothing shows twice.
+    un.then(() => api.structuredHistory(chat.id)).catch((e) => { props.onError(`Couldn't read this chat: ${e}`); return []; }).then((h) => {
+      if (!alive) return;
+      log.add(h);
+      had = alreadyIn(h);
+      early?.forEach(take);
+      early = null;
+      window.setTimeout(() => { had = null; }, 1500); // anything later is new, even if you say the same thing twice
+      setItems(log.items());
     });
     return () => {
       alive = false;
+      cancelAnimationFrame(frame);
       un.then((f) => f());
     };
   }, [chat.id]);
-
-  const items = useMemo(() => build(lines), [lines]);
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -211,11 +138,11 @@ export function StructuredView(props: { chat: Chat; profile: Profile; working: b
     api.structuredAnswer(chat.id, a.requestId, allow, a.input, always ? a.suggestions ?? null : null).catch((e) => props.onError(String(e)));
 
   return (
-    <CwdCtx.Provider value={chat.cwd}>
+    <SayCtx.Provider value={props.onError}><CwdCtx.Provider value={chat.cwd}><ClaudeCtx.Provider value={props.profile.agent === "claude" ? props.profile.id : undefined}>
     <div className="mchat st">
       <div className="st-bar">
         <PixelLogo id="claude" size={13} color={props.profile.color || undefined} />
-        <span className="dim small">Structured · Claude Code</span>
+        <span className="dim small">Chat view · Claude Code</span>
         <span className="grow" />
         <div className="seg small-seg">
           {MODES.map(([id, label, tip]) => (
@@ -225,7 +152,7 @@ export function StructuredView(props: { chat: Chat; profile: Profile; working: b
               title={tip}
               onClick={async () => {
                 setMode(id);
-                await api.structuredMode(chat.id, id).catch((e) => props.onError(String(e)));
+                await api.structuredMode(chat.id, id).then(props.onChanged).catch((e) => { setMode(chat.mode ?? "acceptEdits"); props.onError(String(e)); });
               }}
             >
               {label}
@@ -258,14 +185,14 @@ export function StructuredView(props: { chat: Chat; profile: Profile; working: b
             ) : it.k === "ask" ? (
               <div key={i} className={"st-ask" + (it.answered ? " done" : "")}>
                 <div className="st-ask-t">
-                  <span className="s-waiting">◍</span> {it.name}: <code>{summary(it.input) || it.description}</code>
+                  <span className="s-waiting">◍</span> {it.name}: <code>{askText(it.input, it.description) || "doesn't say what it's for"}</code>
                 </div>
                 {it.answered ? (
                   <div className="dim small">{it.allowed ? "Allowed" : "Denied"}</div>
                 ) : (
                   <div className="st-ask-b">
-                    <button className="ap-b yes" onClick={() => answer(it, true)}>Allow</button>
-                    {Array.isArray(it.suggestions) && it.suggestions.length > 0 && (
+                    {askText(it.input, it.description) && <button className="ap-b yes" onClick={() => answer(it, true)}>Allow</button>}
+                    {askText(it.input, it.description) && Array.isArray(it.suggestions) && it.suggestions.length > 0 && (
                       <button className="ap-b" title="Allow and don't ask again for this" onClick={() => answer(it, true, true)}>Always</button>
                     )}
                     <button className="ap-b" onClick={() => answer(it, false)}>Deny</button>
@@ -286,6 +213,8 @@ export function StructuredView(props: { chat: Chat; profile: Profile; working: b
         <textarea
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}
           value={draft}
+          data-draft={"chat:" + chat.id}
+          aria-label="Message Claude Code"
           placeholder="Ask Claude Code…"
           spellCheck={false}
           onChange={(e) => setDraft(e.target.value)}
@@ -303,6 +232,6 @@ export function StructuredView(props: { chat: Chat; profile: Profile; working: b
         )}
       </div>
     </div>
-    </CwdCtx.Provider>
+    </ClaudeCtx.Provider></CwdCtx.Provider></SayCtx.Provider>
   );
 }

@@ -5,7 +5,7 @@ Codex, Gemini, Cursor and a dozen more CLIs, plus chats with any model (OpenRout
 OpenAI, Anthropic, Google, Groq, Ollama or your own server). Each account's usage
 is always visible, and agents can run on their own, on a schedule or on GitHub events.
 
-[MIT licensed](LICENSE) · macOS 11+ · Apple Silicon and Intel · website: [corral.ishanmalu.dev](https://corral.ishanmalu.dev) · source: [github.com/ishanmalu/corral](https://github.com/ishanmalu/corral)
+[MIT licensed](LICENSE) · macOS 14+ · Apple Silicon and Intel · website: [corral.ishanmalu.dev](https://corral.ishanmalu.dev) · source: [github.com/ishanmalu/corral](https://github.com/ishanmalu/corral)
 
 ## Install
 
@@ -31,13 +31,19 @@ right-click it and choose Open.
   Merge / Discard, per-step undo and shared project notes. The Mac stays awake for them.
 - **Compare.** Give the same task to 2–4 agents, each in its own git worktree, run
   your tests on each and keep the best diff.
-- **Design studio.** One brief, several models: logos, app icons, landing heroes and
-  social cards side by side. A brand kit per project and favicon export.
+- **Design studio.** Open your running site, a page file, a screenshot or any app's
+  window, pick the parts you want changed, and get several redesigns to compare old
+  against new. Hand the one you like to a chat to build. Also makes logos, app icons
+  and social cards, with a brand kit per project. Runs on your own Claude, Codex or
+  Copilot account, or a model key.
 - **Any model.** OpenRouter, OpenAI, Anthropic, Google, Groq, Ollama or any
   OpenAI-compatible server, with monthly request caps per key.
-- **iPhone app.** Approvals from the lock screen, chats, tasks, saved agents, usage
-  and a live view of what your Mac is working on, over your Wi-Fi or Tailscale.
-- **Extras.** Brain map of accounts, projects and memory, model news, a terminal
+- **Task board.** Queue tasks for the account with the most room. What a chat says it
+  left undone lands there by itself: continue it in the same chat with one click.
+- **iPhone app.** Approve requests, chat, run tasks and saved agents, make designs,
+  read the news and see what your Mac is working on, over Tailscale.
+- **Extras.** Brain map of accounts, projects and memory, model news (new models, lab
+  posts and posts on X; no key needed, your own X API key makes it live), a terminal
   (⌘T), full-text search, worktrees with commit / merge / PR, MCP per account, a
   `corral` CLI and local API.
 
@@ -48,8 +54,10 @@ src/                  React + TypeScript UI (Vite)
   App.tsx             main window: sidebar, grid, palette, keys
   Panel.tsx           menu bar usage panel
   Settings.tsx        accounts, appearance, data, MCP
+  InterfaceStudio.tsx Design studio: redesign a page or an app
   usage.ts            parses usage JSON, pace and countdown helpers
 src-tauri/            Tauri 2 shell: commands, menu bar item, windows
+  src/canvas.rs       page picker and snapshots for Design studio
 crates/corral-core/   all the real logic, in plain Rust
   lib.rs              Core: accounts, chats, usage, snapshot
   session.rs          PTY sessions (portable-pty)
@@ -61,9 +69,15 @@ crates/corral-core/   all the real logic, in plain Rust
   models.rs           model providers (OpenAI-compatible + Ollama), keys in Keychain
   templates.rs        saved agents: schedules, GitHub triggers, caps, results
   design.rs           design studio variants and brand kit
+  designs.rs          design options shared with the phone
+  news.rs             model news
+  brain.rs            the Brain map
+  remote.rs, remote_extra.rs   iPhone API
   race.rs             compare: one task on 2–4 agents
   api.rs, cli.rs      local Unix-socket API and the `corral` command
   store.rs            JSON store, atomic owner-only writes
+mobile/ios/           the iPhone app (SwiftUI)
+raycast/              the Raycast extension
 ```
 
 The UI only talks to Rust through Tauri commands and events. `corral-core` has no
@@ -72,17 +86,27 @@ Tauri dependency, so it's testable on its own (`cargo test`).
 ## Security
 
 - Data lives in Corral's Application Support folder (`0700`, files `0600`). The
-  local API is a Unix socket inside that folder — no network port.
+  local API is a Unix socket inside that folder. The iPhone connection is off until
+  you turn it on; then Corral listens on port 7428 at the address you choose, for
+  paired devices only.
 - Agents never see Corral's own environment: only a short allow-list of variables,
   so API keys in your shell don't leak into a chat.
 - API keys for model chats are stored in the macOS Keychain.
 - Web and sign-in windows get no access to Corral's commands; a strict CSP covers the UI.
-- No telemetry.
+- No telemetry. Model news fetches public feeds (OpenRouter, Hacker News, OpenAI,
+  Google DeepMind, Hugging Face, Simon Willison, Latent Space) about every 30 minutes;
+  nothing about you or your code is sent.
 
 ## Build and run
 
-Needs macOS, [Bun](https://bun.sh), Rust (`brew install rustup`) and the Xcode
-command line tools.
+Needs macOS, [Bun](https://bun.sh), Rust and the Xcode command line tools
+(`xcode-select --install`). With Homebrew:
+
+```bash
+brew install rustup
+export PATH="$(brew --prefix rustup)/bin:$PATH"   # add to your shell profile too
+rustup default stable
+```
 
 ```bash
 bun install
@@ -91,7 +115,31 @@ bun run app            # build target/release/bundle/macos/Corral.app
 cargo test --workspace # core tests
 ```
 
-Install by copying `Corral.app` into `/Applications`.
+The build leaves the app only partly signed. Sign it fully for your own Mac, then
+install by copying `Corral.app` into `/Applications`:
+
+```bash
+codesign --force --deep --sign - target/release/bundle/macos/Corral.app
+```
+
+**You bring your own accounts.** Corral has no server and needs no key from us.
+Install at least one agent (Claude Code, Codex, Copilot…) and sign in, or add a model
+key in Settings › Models.
+
+**macOS may ask for:** Notifications; Microphone and Speech Recognition (dictation);
+Screen Recording (only "Picture an app" in Design studio); Keychain (model keys). After
+you rebuild the app yourself, macOS may ask again, because the new build has a
+different signature.
+
+**Development and the installed app share data.** `bun run tauri dev` uses the same
+folder as the installed app (`~/Library/Application Support/dev.ishanmalu.corral`).
+Quit Corral first, or use `bun run dev` for sample data.
+
+**iPhone app.** Needs Xcode 26 or later and an iPhone on iOS 26. Open
+`mobile/ios/CorralMobile.xcodeproj`, choose your own team under Signing & Capabilities,
+and change the bundle identifier `dev.ishanmalu.corral.mobile` to one of your own. Then
+turn on Phone in Corral's settings and scan the code. To try it with sample data, run a
+Debug build with the launch argument `-demo`.
 
 ## Contributing
 
@@ -103,6 +151,7 @@ at a fixed window size for screen recordings.
 ## Release build
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bun run release   # universal (Apple Silicon + Intel) Corral.app + .dmg
 ```
 
@@ -115,3 +164,13 @@ xattr -cr /Applications/Corral.app
 
 On first launch a setup guide checks for Claude Code (offering the official
 installer), then walks through signing in. Reopen it any time from ⌘K → Setup guide.
+
+## Trademarks
+
+Corral is an independent project. It isn't made by, affiliated with or endorsed by
+Anthropic, OpenAI, Google, GitHub, Microsoft, Apple, Nokia, X or any other company named
+here. Product names and logos belong to their owners and are used only to say which
+service or style is meant.
+
+The open source software inside the app is listed in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

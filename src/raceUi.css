@@ -15,13 +15,13 @@
 .rc-lane.lost { opacity: .5; }
 .rc-who { display: flex; gap: 8px; align-items: center; font-weight: 600; }
 .rc-who i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.rc-live { font-size: 11px; color: #e0b050; }
-.rc-lane dl { display: grid; grid-template-columns: 60px 1fr; gap: 4px 8px; margin: 10px 0; font-size: 12.5px; }
+.rc-live { font-size: var(--fs-s); color: #e0b050; }
+.rc-lane dl { display: grid; grid-template-columns: 60px 1fr; gap: 4px 8px; margin: 10px 0; font-size: var(--fs-m); }
 .rc-lane dt { color: var(--t3, #8a8a92); }
 .rc-lane dd { margin: 0; }
 .rc-lane .add { color: #5fbf7f; }
 .rc-lane .del { color: #e06c6c; }
-.rc-tag { margin-left: 6px; font-size: 10.5px; padding: 1px 6px; border-radius: 9px; border: 1px solid var(--line); color: var(--t2); }
+.rc-tag { margin-left: 6px; font-size: var(--fs-xs); padding: 1px 6px; border-radius: 9px; border: 1px solid var(--line); color: var(--t2); }
 .rc-acts { display: flex; gap: 8px; }
 .rc-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .rc-race.done .rc-foot .dim { display: none; }

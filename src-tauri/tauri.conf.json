@@ -34,6 +34,10 @@
       "app"
     ],
     "category": "DeveloperTool",
+    "resources": {
+      "../THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+      "../LICENSE": "LICENSE"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -42,7 +46,7 @@
       "icons/icon.png"
     ],
     "macOS": {
-      "minimumSystemVersion": "11.0",
+      "minimumSystemVersion": "14.0",
       "dmg": {
         "background": "dmg/background.tiff",
         "windowSize": {

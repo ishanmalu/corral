@@ -49,7 +49,7 @@ fn path(dir: &Path) -> std::path::PathBuf {
 }
 
 fn load(dir: &Path) -> BTreeMap<String, String> {
-    std::fs::read_to_string(path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    crate::store::read_json(&path(dir))
 }
 
 impl Core {

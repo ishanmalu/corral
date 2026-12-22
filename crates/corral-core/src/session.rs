@@ -5,7 +5,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 const CAP: usize = 2 * 1024 * 1024;
 
@@ -16,7 +16,8 @@ struct Buf {
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// Typed input, in order. Its own thread writes it, so a program that stops reading blocks only that.
+    input: mpsc::Sender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
     buf: Arc<Mutex<Buf>>,
 }
@@ -59,11 +60,19 @@ impl Sessions {
         let child = pair.slave.spawn_command(cmd).map_err(|e| format!("Couldn't start: {e}"))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let (input, typed) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for data in typed {
+                if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
         let buf = Arc::new(Mutex::new(Buf { data: VecDeque::new(), total: 0 }));
         map_guard.insert(
             id.to_string(),
-            Session { master: pair.master, writer: Arc::new(Mutex::new(writer)), child, buf: buf.clone() },
+            Session { master: pair.master, input, child, buf: buf.clone() },
         );
         drop(map_guard);
 
@@ -113,11 +122,16 @@ impl Sessions {
         self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect()
     }
 
+    /// Queues input for the program. Never blocks, even when it isn't reading.
     pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        // Write outside the sessions lock, so an agent that stops reading can't freeze every other chat.
-        let w = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).ok_or("This chat isn't running.")?.writer.clone();
-        let mut w = w.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        w.write_all(data).and_then(|_| w.flush()).map_err(|e| e.to_string())
+        let map = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(id).ok_or("This chat isn't running.")?.input.send(data.to_vec()).map_err(|_| "This chat isn't running.".into())
+    }
+
+    /// How much output the chat has made so far (the offset `buffer` ends at).
+    pub fn end(&self, id: &str) -> u64 {
+        let map = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(id).map(|s| s.buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).total).unwrap_or(0)
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -157,7 +171,6 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use std::time::Duration;
 
     #[test]
@@ -179,6 +192,35 @@ mod tests {
         // Eight simultaneous starts → one tracked session (the rest returned early).
         assert_eq!(s.running(), vec!["same".to_string()]);
         s.stop("same");
+    }
+
+    #[test]
+    fn typing_never_blocks_and_keeps_its_order() {
+        let s = Sessions::default();
+        let sink: Sink = Arc::new(|_| {});
+        let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
+        let run = |id: &str, cmd: &str| s.spawn(id, Path::new("/bin/sh"), &["-c".into(), cmd.into()], Path::new("/tmp"), &env, 80, 24, sink.clone()).unwrap();
+        run("deaf", "stty raw -echo; sleep 30");
+        run("cat", "cat");
+        let start = std::time::Instant::now();
+        s.write("deaf", "a line\n".repeat(50_000).as_bytes()).unwrap();
+        s.write("deaf", b"more").unwrap();
+        for i in 0..200 {
+            s.write("cat", format!("n{i:03}\n").as_bytes()).unwrap();
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "a program that isn't reading blocked the caller");
+        let out = || String::from_utf8_lossy(&s.buffer("cat").0).into_owned();
+        while !out().contains("n199") {
+            assert!(start.elapsed() < Duration::from_secs(10), "{}", out());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The terminal echoes each line as it arrives, so first sightings show the order.
+        let text = out();
+        let at: Vec<usize> = (0..200).map(|i| text.find(&format!("n{i:03}")).unwrap()).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(s.end("cat"), s.buffer("cat").1);
+        s.stop_all();
+        assert!(s.write("cat", b"x").is_err());
     }
 
     #[test]

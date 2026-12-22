@@ -39,6 +39,45 @@ pub fn append(path: &Path, line: &str) {
     }
 }
 
+/// One line of Claude's own session log as chat-view lines. None for anything that isn't conversation.
+pub fn from_session_log(line: &str) -> Option<String> {
+    const LONG: usize = 6000;
+    let mut v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
+        return None;
+    }
+    let kind = v["type"].as_str()?.to_string();
+    let mut content = v.get_mut("message")?.get_mut("content")?.take();
+    if kind == "user" {
+        let said = match &content {
+            serde_json::Value::String(s) => s.trim().to_string(),
+            serde_json::Value::Array(a) => a.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n").trim().to_string(),
+            _ => return None,
+        };
+        if !said.is_empty() {
+            // Tags and caveats are Claude Code talking to itself, not something the user typed.
+            let own = said.starts_with('<') || said.starts_with("Caveat:") || said.starts_with("[Request interrupted");
+            return (!own).then(|| serde_json::json!({ "type": "corral_user", "text": said }).to_string());
+        }
+    } else if kind != "assistant" {
+        return None;
+    }
+    let parts = content.as_array_mut()?;
+    parts.retain(|b| matches!(b["type"].as_str(), Some("text" | "tool_use" | "tool_result")));
+    if parts.is_empty() {
+        return None;
+    }
+    for b in parts.iter_mut().filter(|b| b["type"] == "tool_result") {
+        let text = match &b["content"] {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(a) => a.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"),
+            _ => String::new(),
+        };
+        b["content"] = text.chars().take(LONG + 1).collect::<String>().into();
+    }
+    Some(serde_json::json!({ "type": kind, "message": { "content": content } }).to_string())
+}
+
 impl Structured {
     pub fn is_running(&self, id: &str) -> bool {
         self.procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(id)
@@ -48,6 +87,7 @@ impl Structured {
         self.procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect()
     }
 
+    /// True when this call started it, false when it was already running.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
@@ -59,10 +99,10 @@ impl Structured {
         transcript: PathBuf,
         usage: PathBuf,
         sink: Sink,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut procs = self.procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if procs.contains_key(id) {
-            return Ok(());
+            return Ok(false);
         }
         let mut child = Command::new(program)
             .args(args)
@@ -74,8 +114,12 @@ impl Structured {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Couldn't start Claude: {e}"))?;
-        let stdin = child.stdin.take().ok_or("No stdin")?;
+        let mut stdin = child.stdin.take().ok_or("No stdin")?;
         let stdout = child.stdout.take().ok_or("No stdout")?;
+        // SDK handshake, before anyone else can write: without it, tool permission requests aren't sent to us.
+        let hello = serde_json::json!({ "type": "control_request", "request_id": "corral-init", "request": { "subtype": "initialize" } });
+        let _ = writeln!(stdin, "{hello}").and_then(|_| stdin.flush());
+        let pid = child.id();
         procs.insert(id.to_string(), Proc { child, stdin });
         drop(procs);
 
@@ -103,12 +147,21 @@ impl Structured {
                     sink(CoreEvent::Agent { id: id.clone(), kind: "stop".into(), message: String::new() });
                 }
             }
-            if let Some(mut p) = procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id) {
+            // Only clear our own process: after a mode change the id may already belong to a new one.
+            let ours = {
+                let mut m = procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match m.get(&id) {
+                    Some(p) if p.child.id() == pid => m.remove(&id),
+                    Some(_) => return,
+                    None => None,
+                }
+            };
+            if let Some(mut p) = ours {
                 let _ = p.child.wait();
             }
             sink(CoreEvent::Agent { id, kind: "idle".into(), message: String::new() });
         });
-        Ok(())
+        Ok(true)
     }
 
     /// Writes one JSON line to the chat's Claude.
@@ -190,6 +243,24 @@ mod tests {
         assert_eq!(u["rate_limits"]["five_hour"]["used_percentage"], 18.0);
         assert_eq!(u["rate_limits"]["seven_day"]["resets_at"], 1795096800);
         assert!(usage_from_event(&serde_json::json!({ "type": "x" })).is_none());
+    }
+
+    #[test]
+    fn an_old_process_never_removes_the_new_one() {
+        let d = std::env::temp_dir().join(format!("corral-st-old-{}", crate::new_id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let s = Structured::default();
+        let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
+        let run = |cmd: &str| s.spawn("c", Path::new("/bin/sh"), &["-c".into(), cmd.into()], &d, &env, d.join("t.jsonl"), d.join("u.json"), Arc::new(|_| {})).unwrap();
+        // A leftover child keeps the first one's output open for a moment after it's stopped.
+        assert!(run("sleep 1 & wait"));
+        assert!(!run("sleep 30"), "already running");
+        s.stop("c");
+        assert!(run("sleep 30"));
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+        assert!(s.is_running("c"), "the new process is still tracked");
+        s.stop("c");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

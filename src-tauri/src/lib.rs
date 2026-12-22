@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, RunEvent,
 
 type C<'a> = State<'a, Arc<Core>>;
 
+mod canvas;
 mod input;
 mod speak;
 mod unattended;
@@ -80,28 +81,82 @@ fn signin_browser_set(app: AppHandle, pick: String) -> Result<(), String> {
     std::fs::write(f, pick).map_err(|e| e.to_string())
 }
 
-/// Opens a dev server a chat started (http://localhost:5173) in a Corral preview window.
-/// Local addresses only; the page gets no Corral permissions (it isn't in the capability list).
+/// Is this a Claude artifact (or the artifacts gallery)? Exact site and https only.
+fn is_artifact(u: &tauri::Url) -> bool {
+    if u.scheme() != "https" || u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let path = u.path();
+    match u.host_str() {
+        Some("claude.ai" | "www.claude.ai") => path == "/artifacts" || ["/artifact/", "/artifacts/", "/code/artifact/", "/code/artifacts/", "/public/artifacts/"].iter().any(|p| path.starts_with(p)),
+        Some("claude.site") => path.starts_with("/artifacts/") || path.starts_with("/public/artifacts/"),
+        _ => false,
+    }
+}
+
+/// Opens a Claude artifact in its own window, signed in as the account whose chat made it:
+/// it shares that account's sign-in store with Corral's sign-in window, so you sign in once.
+/// The page gets no Corral permissions (it isn't in the capability list).
 #[tauri::command]
-fn preview_open(app: AppHandle, url: String) -> Result<(), String> {
-    let u: tauri::Url = url.parse().map_err(|_| "That isn't a web address".to_string())?;
-    let local = matches!(u.scheme(), "http" | "https") && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]"));
-    if !local {
-        return Err("Preview opens local dev servers only".into());
+fn artifact_open(app: AppHandle, c: C<'_>, url: String, profile_id: String) -> Result<(), String> {
+    use std::hash::{Hash, Hasher};
+    let u: tauri::Url = url.trim().parse().map_err(|_| "That isn't a web address".to_string())?;
+    if !is_artifact(&u) {
+        return Err("That isn't a Claude artifact link".into());
     }
-    let u = if u.host_str() == Some("0.0.0.0") { let mut v = u.clone(); let _ = v.set_host(Some("localhost")); v } else { u };
-    if let Some(w) = app.get_webview_window("preview") {
-        w.navigate(u).map_err(|e| e.to_string())?;
-        let _ = w.set_focus();
-        return Ok(());
+    let name = c.snapshot().profiles.iter().find(|p| p.id == profile_id && p.agent == "claude").map(|p| p.name.clone()).ok_or("Pick a Claude account for this artifact")?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (u.path(), &profile_id).hash(&mut h);
+    let label = format!("artifact-{:x}", h.finish());
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        return w.set_focus().map_err(|e| e.to_string());
     }
-    tauri::WebviewWindowBuilder::new(&app, "preview", WebviewUrl::External(u.clone()))
-        .title(format!("Preview · {}", u.host_str().unwrap_or("") .to_string() + &u.port().map(|p| format!(":{p}")).unwrap_or_default()))
-        .inner_size(1100.0, 760.0)
-        .min_inner_size(360.0, 400.0)
+    let (popup_app, who) = (app.clone(), name.clone());
+    tauri::WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(u))
+        .title(format!("Artifact · {name}"))
+        .inner_size(1180.0, 820.0)
+        .min_inner_size(380.0, 420.0)
+        .data_store_identifier(store_id(&format!("signin-{profile_id}")))
+        .user_agent(SAFARI_UA)
+        // There's no address bar, so the title says when the window has left Claude.
+        .on_page_load(move |w, p| {
+            let host = p.url().host_str().unwrap_or("").to_string();
+            let ours = host == "claude.site" || host == "claude.ai" || host.ends_with(".claude.ai");
+            let _ = w.set_title(&if ours { format!("Artifact · {who}") } else { format!("{host} · {who}") });
+        })
+        // Sign-in popups stay here; links out of an artifact go to your browser.
+        .on_new_window(move |url, features| {
+            const SIGNIN: [&str; 4] = ["claude.ai", "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com"];
+            if matches!(url.scheme(), "http" | "https") && !url.host_str().is_some_and(|h| SIGNIN.contains(&h)) {
+                let _ = open_external(url.to_string());
+                return NewWindowResponse::Deny;
+            }
+            if !matches!(url.scheme(), "https" | "about") {
+                return NewWindowResponse::Deny;
+            }
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match tauri::WebviewWindowBuilder::new(&popup_app, format!("artifactpop-{n}"), WebviewUrl::External("about:blank".parse().unwrap()))
+                .window_features(features)
+                .title(url.host_str().unwrap_or("Sign in"))
+                .build()
+            {
+                Ok(window) => NewWindowResponse::Create { window },
+                Err(_) => NewWindowResponse::Deny,
+            }
+        })
         .build()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Artifacts your open Claude chats made or linked to.
+#[tauri::command]
+async fn artifacts_list(c: C<'_>) -> Result<Vec<corral_core::replay::Artifact>, String> {
+    let core = c.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.artifacts()).await.map_err(|e| e.to_string())
 }
 
 /// Opens a file a chat mentioned (`src/App.tsx:42`) in your code editor at that line.
@@ -145,12 +200,31 @@ fn open_file(cwd: String, path: String, line: Option<u32>, col: Option<u32>) -> 
     Ok("Shown in Finder (no code editor found)".into())
 }
 #[tauri::command]
-fn chat_todos(c: C<'_>, id: String) -> Vec<corral_core::replay::Todo> {
-    c.chat_todos(&id)
+async fn chat_todos(c: C<'_>, id: String) -> Result<Vec<corral_core::replay::Todo>, String> {
+    let core = c.inner().clone();
+    blocking(move || Ok(core.chat_todos(&id))).await
 }
 #[tauri::command]
-fn last_reply(c: C<'_>, id: String) -> Option<String> {
-    c.last_reply(&id)
+async fn last_reply(c: C<'_>, id: String) -> Result<Option<String>, String> {
+    let core = c.inner().clone();
+    blocking(move || Ok(core.last_reply(&id))).await
+}
+/// Saves a report where you chose in the save dialog. Markdown only.
+#[tauri::command]
+async fn report_save(path: String, text: String) -> Result<(), String> {
+    if !path.ends_with(".md") {
+        return Err("Reports are saved as .md files.".into());
+    }
+    blocking(move || std::fs::write(&path, text).map_err(|e| e.to_string())).await
+}
+/// The licences of the open source packages inside Corral.
+#[tauri::command]
+fn open_notices(app: AppHandle) -> Result<(), String> {
+    let f = app.path().resource_dir().map_err(|e| e.to_string())?.join("THIRD_PARTY_NOTICES.txt");
+    if !f.is_file() {
+        return Err("The licences file is in the installed app only. In the source it's THIRD_PARTY_NOTICES.txt.".into());
+    }
+    std::process::Command::new("/usr/bin/open").arg("-t").arg(f).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn news_get(c: C<'_>, force: Option<bool>) -> Result<corral_core::news::News, String> {
@@ -167,8 +241,8 @@ fn voice_stop(app: AppHandle) {
     input::stop(&app)
 }
 #[tauri::command]
-fn save_paste(c: C<'_>, data: String, ext: String) -> Result<String, String> {
-    input::save_paste(&c.data_dir_path(), &data, &ext)
+fn save_paste(c: C<'_>, id: String, data: String, ext: String) -> Result<String, String> {
+    input::save_paste(&c.data_dir_path(), &id, &data, &ext)
 }
 mod phone;
 mod reach;
@@ -245,7 +319,7 @@ fn sink(app: AppHandle) -> Sink {
                     // Autopilot did something on its own: say so, even with the window closed.
                     "auto" => {
                         if allowed(&app, Kind::Autopilot) {
-                            send_native(&app, "Corral".into(), message.clone(), Some(id.clone()), false);
+                            send_native(&app, "Corral".into(), message.clone(), Some(id.clone()), None);
                         }
                     }
                     "notification" if is_approval(&message) => notify_approval(&app, &core, &id),
@@ -346,10 +420,6 @@ fn chat_buffer(c: C<'_>, id: String) -> BufferDto {
     let (data, end) = c.buffer(&id);
     BufferDto { data: STANDARD.encode(data), end }
 }
-#[tauri::command]
-fn suggest_folders(c: C<'_>, profile_id: String) -> Vec<String> {
-    c.suggest_folders(&profile_id)
-}
 
 /// Which kind of notification this is, to match the user's settings.
 #[derive(Clone, Copy, PartialEq)]
@@ -360,11 +430,7 @@ enum Kind {
     Other,
 }
 
-/// Same test as the core and the UI use for "needs permission".
-fn is_approval(msg: &str) -> bool {
-    let m = msg.to_lowercase();
-    m.contains("permission") || m.contains("approv") || m.contains("allow") || m.contains("confirm") || m.starts_with("wants to use")
-}
+use corral_core::approvals::is_approval;
 
 fn minutes(hhmm: &str) -> Option<u32> {
     let (h, m) = hhmm.trim().split_once(':')?;
@@ -396,9 +462,9 @@ fn allowed(app: &AppHandle, kind: Kind) -> bool {
 }
 
 /// Native notification (shows as Corral, not Script Editor). Clicking it opens
-/// the chat; an approval gets Allow / Deny. Waiting for the click blocks, so
-/// each one gets its own thread.
-fn send_native(app: &AppHandle, title: String, body: String, chat: Option<String>, approval: bool) {
+/// the chat; an approval (`since` = which request) gets Allow / Deny. Waiting for the click
+/// blocks, so each one gets its own thread.
+fn send_native(app: &AppHandle, title: String, body: String, chat: Option<String>, approval: Option<u64>) {
     #[cfg(target_os = "macos")]
     {
         use mac_notification_sys::{MainButton, Notification, NotificationResponse};
@@ -410,19 +476,24 @@ fn send_native(app: &AppHandle, title: String, body: String, chat: Option<String
         std::thread::spawn(move || {
             let mut n = Notification::new();
             n.title(&title).message(&body).wait_for_click(chat.is_some());
-            if approval && chat.is_some() {
+            if approval.is_some() && chat.is_some() {
                 n.main_button(MainButton::SingleAction("Allow")).close_button("Deny");
             }
             let Ok(r) = n.send() else { return };
             let Some(chat) = chat else { return };
-            let answer = |allow: bool| {
+            // Only the request this notification showed: an old one must not answer a newer one.
+            if let (Some(since), NotificationResponse::ActionButton(_) | NotificationResponse::CloseButton(_)) = (approval, &r) {
+                let allow = matches!(r, NotificationResponse::ActionButton(_));
                 if let Some(core) = app.try_state::<Arc<Core>>() {
-                    let _ = core.answer_approval(&chat, allow);
+                    if let Err(e) = core.answer_shown(&chat, since, allow) {
+                        if allow {
+                            send_native(&app, "Corral".into(), e, Some(chat), None);
+                        }
+                    }
                 }
-            };
+                return;
+            }
             match r {
-                NotificationResponse::ActionButton(_) if approval => answer(true),
-                NotificationResponse::CloseButton(_) if approval => answer(false),
                 NotificationResponse::Click | NotificationResponse::ActionButton(_) => {
                     let a2 = app.clone();
                     let _ = app.run_on_main_thread(move || {
@@ -450,7 +521,7 @@ fn notify(app: AppHandle, title: String, body: String, chat: Option<String>) {
         Kind::Other
     };
     if allowed(&app, kind) {
-        send_native(&app, title, body, chat, false);
+        send_native(&app, title, body, chat, None);
     }
 }
 
@@ -469,8 +540,9 @@ fn notify_approval(app: &AppHandle, core: &Core, chat: &str) {
     if !allowed(app, Kind::Approval) {
         return;
     }
-    let body = if a.detail.is_empty() { format!("Wants to use {}", a.tool) } else { format!("{}: {}", a.tool, a.detail) };
-    send_native(app, format!("{} · needs approval", a.title), body, Some(chat.to_string()), true);
+    // Nothing to show means nothing to allow from here: the notification opens the chat instead.
+    let (body, since) = if a.detail.is_empty() { ("Open the chat to see what it's asking.".into(), None) } else { (format!("{}: {}", a.tool, a.detail), Some(a.since)) };
+    send_native(app, format!("{} · needs approval", a.title), body, Some(chat.to_string()), since);
 }
 
 // ---- model chat (network work runs off the main thread) -------------------
@@ -492,16 +564,74 @@ async fn provider_status(c: C<'_>) -> Result<HashMap<String, bool>, String> {
 async fn set_key(provider: String, key: String) -> Result<(), String> {
     blocking(move || models::set_user_key(&provider, &key)).await
 }
+/// Whether an X key is saved (never the key itself).
 #[tauri::command]
-async fn design_generate(picks: Vec<(String, String)>, brief: String, kind: String, more_like: Option<String>, folder: Option<String>) -> Result<Vec<corral_core::design::Variant>, String> {
-    if picks.is_empty() || picks.len() > 8 {
-        return Err("Pick 1 to 8 models.".into());
+async fn x_key_set() -> Result<bool, String> {
+    blocking(|| Ok(models::key_exists("x"))).await
+}
+/// Design runs in flight, so Stop and closing the studio end them.
+static DESIGN_STOP: std::sync::Mutex<Vec<(String, Arc<std::sync::atomic::AtomicBool>)>> = std::sync::Mutex::new(vec![]);
+
+/// Runs one design job under `job`, at most eight at a time.
+async fn design_job<T: Send + 'static>(job: String, f: impl FnOnce(&std::sync::atomic::AtomicBool) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut l = DESIGN_STOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if l.len() >= 8 {
+            return Err("Eight designs are already being made.".into());
+        }
+        l.push((job, flag.clone()));
     }
-    blocking(move || {
+    let f2 = flag.clone();
+    let r = blocking(move || f(&f2)).await;
+    DESIGN_STOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(_, x)| !Arc::ptr_eq(x, &flag));
+    r
+}
+#[tauri::command]
+fn design_stop(c: C<'_>, job: String) {
+    for (j, f) in DESIGN_STOP.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
+        if *j == job {
+            f.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    c.design_cancel(&job);
+}
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn design_svg(c: C<'_>, job: String, provider: String, model: String, brief: String, kind: String, n: usize, more_like: Option<String>, folder: Option<String>) -> Result<corral_core::design::Variant, String> {
+    let core = c.inner().clone();
+    design_job(job, move |stop| {
         let brand = folder.as_deref().and_then(|f| corral_core::design::brand_hint(&corral_core::design::brand_get(f)));
-        Ok(corral_core::design::generate(&picks, &brief, &kind, more_like.as_deref(), brand.as_deref()))
+        Ok(corral_core::design::svg_variant(&core, &provider, &model, &brief, &kind, n, more_like.as_deref(), brand.as_deref(), stop))
     })
     .await
+}
+#[tauri::command]
+async fn design_ui(c: C<'_>, job: String, ask: corral_core::design::UiAsk, meta: corral_core::designs::Meta) -> Result<String, String> {
+    let core = c.inner().clone();
+    blocking(move || core.design_make(&job, &ask, meta)).await
+}
+/// Options on the shelf, so the ones asked for from the phone show up here too.
+#[tauri::command]
+fn designs_list(c: C<'_>) -> Vec<serde_json::Value> {
+    c.designs()
+}
+#[tauri::command]
+fn design_get(c: C<'_>, id: String) -> Option<corral_core::designs::Made> {
+    c.design_get(&id)
+}
+#[tauri::command]
+fn design_remove(c: C<'_>, id: String) {
+    c.design_remove(&id);
+}
+#[tauri::command]
+async fn design_skills(c: C<'_>, folder: Option<String>) -> Result<Vec<corral_core::design::Skill>, String> {
+    let core = c.inner().clone();
+    blocking(move || Ok(core.design_skills(folder.as_deref()))).await
+}
+#[tauri::command]
+async fn design_save_html(folder: String, name: String, html: String) -> Result<String, String> {
+    blocking(move || corral_core::design::save_html(&folder, &name, &html)).await
 }
 #[tauri::command]
 fn brand_get(folder: String) -> corral_core::design::Brand {
@@ -636,6 +766,16 @@ async fn task_set_auto(c: C<'_>, enabled: bool, max: u32) -> Result<corral_core:
     let core = c.inner().clone();
     blocking(move || core.task_set_auto(enabled, max)).await
 }
+#[tauri::command]
+async fn task_set_collect(c: C<'_>, on: bool) -> Result<corral_core::tasks::Board, String> {
+    let core = c.inner().clone();
+    blocking(move || core.task_set_collect(on)).await
+}
+#[tauri::command]
+async fn left_continue(c: C<'_>, chat: String) -> Result<usize, String> {
+    let core = c.inner().clone();
+    blocking(move || core.left_continue(&chat)).await
+}
 // ---- lean mode + custom / commands ----
 #[tauri::command]
 fn lean_get(c: C<'_>, profile: String) -> corral_core::lean::LeanSettings {
@@ -713,11 +853,6 @@ async fn template_use(c: C<'_>, id: String, folder: Option<String>) -> Result<co
 async fn chat_projects(c: C<'_>) -> Result<std::collections::HashMap<String, String>, String> {
     let core = c.inner().clone();
     blocking(move || Ok(core.chat_projects())).await
-}
-#[tauri::command]
-async fn chat_pr(c: C<'_>, id: String) -> Result<String, String> {
-    let core = c.inner().clone();
-    blocking(move || core.chat_pr(&id)).await
 }
 
 #[tauri::command]
@@ -870,8 +1005,12 @@ fn approvals(c: C<'_>) -> Vec<corral_core::Approval> {
 }
 
 #[tauri::command]
-fn answer_approval(c: C<'_>, id: String, allow: bool) -> Result<(), String> {
-    c.answer_approval(&id, allow)
+fn answer_approval(c: C<'_>, id: String, allow: bool, since: Option<u64>) -> Result<(), String> {
+    // `since`: the request you were shown. A newer one isn't answered by an old click.
+    match since {
+        Some(s) => c.answer_shown(&id, s, allow),
+        None => c.answer_approval(&id, allow),
+    }
 }
 
 #[tauri::command]
@@ -935,12 +1074,6 @@ fn set_smart_routing(c: C<'_>, on: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn handoff_summary(c: C<'_>, id: String) -> Result<String, String> {
-    let core = c.inner().clone();
-    blocking(move || core.handoff_summary(&id)).await
-}
-
-#[tauri::command]
 async fn handoff_chat(c: C<'_>, id: String, to: Option<String>) -> Result<corral_core::Chat, String> {
     let core = c.inner().clone();
     blocking(move || core.handoff_chat(&id, to.as_deref())).await
@@ -999,12 +1132,6 @@ async fn refresh_usage(c: C<'_>) -> Result<(), String> {
     .await
 }
 
-#[tauri::command]
-async fn search(c: C<'_>, query: String) -> Result<Vec<corral_core::SearchHit>, String> {
-    let core = c.inner().clone();
-    blocking(move || Ok(core.search(&query))).await
-}
-
 // ---- structured chats -----------------------------------------------------
 
 #[tauri::command]
@@ -1039,10 +1166,6 @@ fn make_structured(c: C<'_>, id: String) -> Result<(), String> {
 #[tauri::command]
 fn structured_history(c: C<'_>, id: String) -> Vec<String> {
     c.structured_history(&id)
-}
-#[tauri::command]
-fn structured_running(c: C<'_>) -> Vec<String> {
-    c.structured_running()
 }
 #[tauri::command]
 async fn structured_send(app: AppHandle, c: C<'_>, id: String, text: String) -> Result<(), String> {
@@ -1192,7 +1315,7 @@ fn open_signin(app: &AppHandle, profile_id: &str, name: &str, url: &str) {
     let host = parsed.host_str().unwrap_or("").to_lowercase();
     let known = host == "127.0.0.1" || SIGNIN_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")));
     if !known {
-        send_native(app, format!("{name} wants to open a page"), format!("{host} isn't a known sign-in site, so Corral didn't open it. The link is in the chat."), None, false);
+        send_native(app, format!("{name} wants to open a page"), format!("{host} isn't a known sign-in site, so Corral didn't open it. The link is in the chat."), None, None);
         return;
     }
     // Your choice in Settings › Accounts: a real browser instead of Corral's window.
@@ -1332,7 +1455,7 @@ fn soft_quit(app: &AppHandle) {
     }
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    send_native(app, "Corral is still running".into(), "Your agents keep working. Open it from the menu bar; quit there to stop them.".into(), None, false);
+    send_native(app, "Corral is still running".into(), "Your agents keep working. Open it from the menu bar; quit there to stop them.".into(), None, None);
 }
 
 fn on_app_menu(app: &AppHandle, id: &str) {
@@ -1453,8 +1576,25 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Corral's own pages. Everything else (web tabs, sign-in and artifact windows, the page open in
+/// Design studio) may run no command at all, whatever Tauri makes of its address.
+fn ours(label: &str) -> bool {
+    matches!(label, "main" | "panel" | "quick")
+}
+
+fn only_ours(handler: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if !ours(invoke.message.webview_ref().label()) {
+            invoke.resolver.reject("Not allowed");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
+        .register_uri_scheme_protocol(canvas::SCHEME, canvas::serve)
         .plugin(tauri_plugin_dialog::init())
         .plugin(speed::plugin())
         .setup(|app| {
@@ -1493,8 +1633,9 @@ pub fn run() {
             _ => {}
         })
         .manage(input::Voice::default())
-        .invoke_handler(tauri::generate_handler![
-            voice_start, voice_stop, save_paste, speak_text, speak_stop, speak_status, speak_voices, kokoro_setup, last_reply, chat_todos, chat_options, extensions_list, extension_set, news_get, open_external, open_file, preview_open, signin_browser_get, signin_browser_set, set_custom_url, login_item_get, login_item_set, design_generate, design_save, brand_get, brand_set, design_export_icons, agent_runs, agent_run_keep, agent_run_discard, spend_get, spend_set_cap, project_notes_get, project_notes_set,
+        .invoke_handler(only_ours(tauri::generate_handler![
+            voice_start, voice_stop, save_paste, speak_text, speak_stop, speak_status, speak_voices, kokoro_setup, last_reply, chat_todos, chat_options, extensions_list, extension_set, news_get, open_external, open_file, artifact_open, artifacts_list, signin_browser_get, signin_browser_set, set_custom_url, login_item_get, login_item_set, x_key_set, design_svg, design_ui, designs_list, design_get, design_remove, design_stop, design_skills, design_save_html, design_save,
+            canvas::canvas_open, canvas::canvas_place, canvas::canvas_hide, canvas::canvas_close, canvas::canvas_do, canvas::canvas_restore, canvas::canvas_servers, canvas::canvas_snapshot, canvas::canvas_picture, canvas::canvas_window, brand_get, brand_set, design_export_icons, agent_runs, agent_run_keep, agent_run_discard, spend_get, spend_set_cap, project_notes_get, project_notes_set,
             phone::remote_status, phone::remote_configure, phone::remote_regenerate, phone::remote_revoke,
             phone::export_settings, phone::import_settings,
             reach::webhooks_status, reach::webhooks_set, reach::webhooks_test,
@@ -1503,17 +1644,17 @@ pub fn run() {
             prflow_cmds::review_send_comments, prflow_cmds::error_report, prflow_cmds::error_report_save,
             get_state, add_profile, update_profile, delete_profile, create_chat, start_chat,
             write_chat, resize_chat, stop_chat, archive_chat, delete_chat, rename_chat, chat_buffer,
-            suggest_folders, notify, list_models, provider_status, set_key, delete_key,
-            chat_history, chat_send, chat_cancel, search, refresh_usage, rescan_agents, archived_chats, restore_chat, install_cli, token_stats, reorder, clear_restorable, set_claude_prefs, folder_info, set_view, make_structured, structured_history, structured_running, structured_send, structured_answer, structured_stop, structured_mode, panel_open, quit_all, mcp_save, mcp_delete, mcp_toggle, purge_archived, clear_stats, data_info, chat_changes, chat_commit, chat_merge, chat_pr, update_tray, web_show, web_hide, web_nav, web_close,
+            notify, list_models, provider_status, set_key, delete_key,
+            chat_history, chat_send, chat_cancel, refresh_usage, rescan_agents, archived_chats, restore_chat, install_cli, token_stats, reorder, clear_restorable, set_claude_prefs, folder_info, set_view, make_structured, structured_history, structured_send, structured_answer, structured_stop, structured_mode, panel_open, quit_all, mcp_save, mcp_delete, mcp_toggle, purge_archived, clear_stats, data_info, chat_changes, chat_commit, chat_merge, report_save, open_notices, update_tray, web_show, web_hide, web_nav, web_close,
             usage_history, queue_prompt, set_queue, set_resume, start_run, stop_run, send_prompt, move_chat, chat_tokens, set_daily, continue_all, approvals, answer_approval, chat_review, chat_apply_review, chat_review_count, chat_context,
-            route_accounts, routed_profile, limit_forecasts, smart_routing, set_smart_routing, handoff_summary, handoff_chat,
-            tasks_board, task_save, task_delete, task_start, task_move, task_done, task_set_auto, templates_list, template_save, template_delete, template_from_chat, template_use, chat_projects,
+            route_accounts, routed_profile, limit_forecasts, smart_routing, set_smart_routing, handoff_chat,
+            tasks_board, task_save, task_delete, task_start, task_move, task_done, task_set_auto, task_set_collect, left_continue, templates_list, template_save, template_delete, template_from_chat, template_use, chat_projects,
             start_run_until, add_schedule, set_schedules, set_review_gate, review_notes, plan_status,
             pr_status, pr_send, weekly_report, chat_replay,
             lean_get, lean_set, chat_lean_set, lean_budget, compact_chat, claude_md_check, commands_list, command_save, command_delete, command_expand, command_sync,
             unattended::keep_awake_get, unattended::keep_awake_set, unattended::safety_get, unattended::safety_set, unattended::safety_defaults, unattended::chat_checkpoints, unattended::chat_undo, unattended::task_chains, unattended::task_chain_set, unattended::away_ping, unattended::away_summary,
             speed::quick_hide, speed::quick_open_main, speed::hotkey_get, speed::hotkey_set, speed::session_search, speed::session_open, speed::project_dash, brain_cmds::brain_graph, brain_cmds::brain_activity, brain_cmds::brain_file, brain_cmds::brain_reveal
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("failed to build Corral");
 
@@ -1533,8 +1674,14 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            // Designs being made run in process groups of their own: give them a moment to end.
+            let making = DESIGN_STOP.lock().map(|l| l.iter().map(|(_, f)| f.store(true, std::sync::atomic::Ordering::Relaxed)).count()).unwrap_or(0);
             if let Some(core) = app.try_state::<Arc<Core>>() {
+                let more = core.design_cancel_all();
                 core.stop_all();
+                if making + more > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
             }
         }
         _ => {}
@@ -1545,6 +1692,13 @@ pub fn run() {
 mod tests {
     use super::*;
     #[test]
+    fn only_corrals_own_pages_run_commands() {
+        assert!(["main", "panel", "quick"].iter().all(|l| ours(l)));
+        assert!(["canvas", "web-1", "signin-x", "artifact", "", "Main"].iter().all(|l| !ours(l)));
+        let caps: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert!(caps["webviews"].as_array().unwrap().iter().all(|w| ours(w.as_str().unwrap())));
+    }
+    #[test]
     fn quiet_hours() {
         assert!(in_quiet(Some("22:00"), Some("07:00"), 23 * 60));
         assert!(in_quiet(Some("22:00"), Some("07:00"), 6 * 60));
@@ -1552,5 +1706,19 @@ mod tests {
         assert!(in_quiet(Some("12:00"), Some("13:00"), 12 * 60 + 30));
         assert!(!in_quiet(None, Some("13:00"), 0));
         assert!(!in_quiet(Some("bad"), Some("13:00"), 0));
+    }
+}
+
+#[cfg(test)]
+mod artifact_link_tests {
+    #[test]
+    fn only_claudes_own_artifact_pages() {
+        let ok = |s: &str| super::is_artifact(&s.parse().unwrap());
+        for u in ["https://claude.ai/artifact/12Tke", "https://claude.ai/code/artifact/1-2", "https://claude.ai/public/artifacts/x", "https://claude.ai/artifacts", "https://claude.site/artifacts/x"] {
+            assert!(ok(u), "{u}");
+        }
+        for u in ["http://claude.ai/artifact/x", "https://claude.ai.evil.com/artifact/x", "https://claude.ai@evil.com/artifact/x", "https://claude.ai:8443/artifact/x", "https://claude.ai/chat/x", "https://claude.ai/artifact/../chat/x", "file:///artifact/x"] {
+            assert!(!ok(u), "{u}");
+        }
     }
 }

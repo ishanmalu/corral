@@ -8,7 +8,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { NewsView, useNewsCount } from "./News";
 import { SpeakingPill, speakReply } from "./voiceReply";
-import { api, onAgent, onDelta, onExit, onMenu, onOpenChat, onOutput, onUsage, type Chat, type ModelInfo, type Profile, type Snapshot } from "./api";
+import { askText, blank } from "./approval";
+import { api, onAgent, onDelta, onExit, onMenu, onOpenChat, onOutput, onUsage, type Artifact, type Chat, type ModelInfo, type Profile, type Snapshot } from "./api";
 import { ChatView } from "./ChatView";
 import { ChangesPanel } from "./ChangesPanel";
 import { StructuredView } from "./StructuredView";
@@ -47,6 +48,7 @@ import type { ReviewNotes } from "./api";
 import { RacePanel, crossReviewMenu } from "./raceUi";
 import { Customize } from "./Customize";
 import { Guard } from "./Guard";
+import { isArtifact, linkCommand } from "./links";
 import { Snake } from "./Snake";
 import { AUTO_AGENTS, autoMenu, autoPalette, roomHint, roomiest, type AutoDeps, type AutoMode } from "./autopilotUi";
 
@@ -79,7 +81,10 @@ function sortProfiles(ps: Profile[]) {
   );
 }
 
-const isApproval = (m: string) => /permission|approv|allow|confirm/i.test(m);
+const isApproval = (m: string) => /permission|approv|allow|confirm|^wants to use/i.test(m);
+/** A structured chat's permission request; Claude can have several open at once. */
+type Ask = { requestId: string; input: unknown; message: string; detail: string };
+const latin1 = new TextDecoder("latin1");
 
 export { sortProfiles };
 
@@ -91,7 +96,9 @@ export default function App() {
   const [hooked, setHooked] = useState<Record<string, Hooked>>({});
   const [usage, setUsage] = useState<Record<string, Usage>>({});
   const [, setTick] = useState(0);
-  const [palette, setPalette] = useState<null | "jump" | "new" | AutoMode | WsMode>(null);
+  const [palette, setPalette] = useState<null | "jump" | "new" | "artifacts" | AutoMode | WsMode>(null);
+  const [artifacts, setArtifacts] = useState<Artifact[] | null>(null);
+  useEffect(() => { if (palette === "artifacts") api.artifacts().then((a) => setArtifacts(a ?? [])).catch(() => setArtifacts([])); }, [palette]);
   const userCmds = useUserCommands(palette === "jump");
   const [wsArg, setWsArg] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
@@ -123,11 +130,32 @@ export default function App() {
   const [settings, setSettings] = useState(false);
   const [welcome, setWelcome] = useState(shouldWelcome);
   const [toast, setToast] = useState<string | null>(null);
+  /** One full-window page at a time (null closes them all). */
+  const showPage = useCallback((p: "design" | "agents" | "board" | null) => { setDesignOpen(p === "design"); setAgentsOpen(p === "agents"); setBoardOpen(p === "board"); }, []);
   /** Chats whose CLI said it updated itself and needs a restart. */
   const [updated, setUpdated] = useState<string[]>([]);
   // Right-click menu: items with an optional two-step confirm for destructive ones.
   type MenuItem = { label: string; run: () => void; danger?: boolean; confirm?: string } | "sep";
   const [ctx, setCtx] = useState<{ x: number; y: number; items: MenuItem[]; armed?: number } | null>(null);
+  // The menu takes the keyboard while it's open, and gives it back.
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuOpen = !!ctx;
+  useEffect(() => {
+    if (!menuOpen) return;
+    const before = document.activeElement as HTMLElement | null;
+    menuRef.current?.focus();
+    return () => { if (before?.isConnected && (document.activeElement === document.body || !document.activeElement)) before.focus(); };
+  }, [menuOpen]);
+  const menuKeys = (e: React.KeyboardEvent) => {
+    const all = [...(menuRef.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    const to = e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? (at < 0 ? all.length - 1 : at - 1) : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : null;
+    if (e.key === "Tab") { e.preventDefault(); return setCtx(null); }
+    if (to === null || !all.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    all[(to + all.length) % all.length].focus();
+  };
   useEffect(() => {
     // The browser's own menu (Reload / AutoFill) doesn't belong in an app; keep it for text fields.
     const h = (e: MouseEvent) => {
@@ -160,7 +188,7 @@ export default function App() {
     const h = () => setCustomize(true);
     const s = () => { setCustomize(false); setSnake(true); };
     // Any page can send you to one Settings section, closing the full-window pages on top.
-    const st = (e: Event) => { setDesignOpen(false); setAgentsOpen(false); setBoardOpen(false); setSettingsAt((e as CustomEvent<string>).detail); setSettings(true); };
+    const st = (e: Event) => { showPage(null); setSettingsAt((e as CustomEvent<string>).detail); setSettings(true); };
     window.addEventListener("corral-customize", h);
     window.addEventListener("corral-snake", s);
     window.addEventListener("corral-settings", st);
@@ -186,10 +214,22 @@ export default function App() {
   const wasWorking = useRef(new Map<string, boolean>());
   const openRef = useRef<((id: string) => void) | null>(null);
   const commandRef = useRef<((id: string) => void) | null>(null);
-  /** Pending structured-chat permission requests, per chat. */
-  const asks = useRef(new Map<string, { requestId: string; input: unknown }>());
+  /** Pending structured-chat permission requests, per chat, oldest first. */
+  const asks = useRef(new Map<string, Ask[]>());
+  /** One request was answered: show the next, or carry on. */
+  const answered = useCallback((id: string, requestId: string) => {
+    const had = asks.current.get(id) ?? [];
+    const left = had.filter((a) => a.requestId !== requestId);
+    if (left.length === had.length) return;
+    if (left.length) asks.current.set(id, left);
+    else asks.current.delete(id);
+    setHooked((h) => ({ ...h, [id]: left.length ? { state: "waiting", message: left[0].message, since: Date.now() } : { state: "working", message: "", since: Date.now() } }));
+  }, []);
   const activeRef = useRef(active);
   activeRef.current = active;
+  /** The chat you asked for last: a slower one that finishes starting later must not take over the screen. */
+  const wanted = useRef<string | null>(null);
+  const starting = useRef(false);
   const snapRef = useRef(snap);
   snapRef.current = snap;
   const closeArm = useRef<{ id: string; at: number } | null>(null);
@@ -220,18 +260,13 @@ export default function App() {
   const nextReview = useCallback(() => setReviewQueue((q) => q.slice(1)), []);
   /** Context-window use per Claude chat. */
   const [context, setContext] = useState<Record<string, { used: number; window: number; model: string }>>({});
-  useEffect(() => {
-    const un = listen<{ id: string; data: string }>("chat-output", (e) => {
-      let t = "";
-      try { t = atob(e.payload.data); } catch { return; }
-      if (/restart to (apply|update)/i.test(t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")))
-        setUpdated((u) => (u.includes(e.payload.id) ? u : [...u, e.payload.id]));
-    });
-    return () => { un.then((f) => f()); };
-  }, []);
+  const toastTimer = useRef(0);
   const say = useCallback((m: string) => {
     setToast(m);
-    window.setTimeout(() => setToast((t) => (t === m ? null : t)), 4500);
+    window.clearTimeout(toastTimer.current);
+    // Long enough to read; problems stay longer.
+    const ms = Math.min(14_000, Math.max(4500, m.length * 70)) + (/error|fail|couldn|can't|not found|denied/i.test(m) ? 4000 : 0);
+    toastTimer.current = window.setTimeout(() => setToast(null), ms);
   }, []);
   /** Every chat with changes, one after another. */
   const reviewAll = useCallback(async () => {
@@ -264,7 +299,11 @@ export default function App() {
       setUsage(u);
     }).catch((e) => say(`Couldn't load Corral's state: ${e}. Try reopening the app.`));
     const subs = [
-      onOutput(T.onOutput),
+      onOutput((id, offset, data) => {
+        T.onOutput(id, offset, data);
+        const t = latin1.decode(data);
+        if (/restart/i.test(t) && /restart to (apply|update)/i.test(t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""))) setUpdated((u) => (u.includes(id) ? u : [...u, id]));
+      }),
       onExit((id, code) => {
         setExited((x) => ({ ...x, [id]: code }));
         setHooked((h) => {
@@ -278,14 +317,17 @@ export default function App() {
       onDelta((id, text) => setLive((l) => ({ ...l, [id]: (l[id] ?? "") + text }))),
       listen<{ id: string; text: string }>("chat-stream", (e) => {
         const { id, text } = e.payload;
-        if (!text.includes('"can_use_tool"')) return;
+        if (!text.includes('"can_use_tool"') && !text.includes('"corral_answer"')) return;
         try {
           const ev = JSON.parse(text);
+          if (ev.type === "corral_answer") return answered(id, ev.request_id);
+          if (ev.request?.subtype !== "can_use_tool") return;
           const name = ev.request?.display_name ?? ev.request?.tool_name ?? "a tool";
-          const what = ev.request?.input?.command ?? ev.request?.input?.file_path ?? "";
+          const what = askText(ev.request?.input, ev.request?.description);
           const message = `Wants to use ${name}${what ? `: ${what}` : ""}`;
-          asks.current.set(id, { requestId: ev.request_id, input: ev.request?.input ?? {} });
-          setHooked((h) => ({ ...h, [id]: { state: "waiting", message, since: Date.now() } }));
+          const list = [...(asks.current.get(id) ?? []), { requestId: ev.request_id, input: ev.request?.input ?? {}, message, detail: what }];
+          asks.current.set(id, list);
+          setHooked((h) => ({ ...h, [id]: { state: "waiting", message: list[0].message, since: Date.now() } }));
           notifyIfAway(id, message);
         } catch {
           /* not JSON */
@@ -302,6 +344,7 @@ export default function App() {
       onAgent((id, kind, message) => {
         const now = Date.now();
         if (kind === "idle") {
+          asks.current.delete(id);
           setHooked((h) => ({ ...h, [id]: { state: "idle", message: "", since: Date.now() } }));
           refresh();
           return;
@@ -321,6 +364,7 @@ export default function App() {
           return;
         }
         if (kind === "stop" || kind === "error") {
+          asks.current.delete(id);
           // Model chats: the transcript on disk now has the full reply.
           setRevision((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }));
           setLive((l) => {
@@ -373,8 +417,9 @@ export default function App() {
       }),
     ];
     // Never fail silently: surface any uncaught error as a toast.
-    const onErr = (e: ErrorEvent) => say(`Error: ${e.message}`);
-    const onRej = (e: PromiseRejectionEvent) => say(`Error: ${String(e.reason?.message ?? e.reason)}`);
+    const plain = (x: unknown) => `Something didn't work: ${String((x as Error)?.message ?? x).replace(/^(Uncaught )?(\w*Error: )?/, "")}`;
+    const onErr = (e: ErrorEvent) => say(plain(e.message));
+    const onRej = (e: PromiseRejectionEvent) => say(plain(e.reason));
     window.addEventListener("error", onErr);
     window.addEventListener("unhandledrejection", onRej);
     // Terminal activity (T.isWorking) is time-based, so status glyphs need a clock; once a second, and not while hidden.
@@ -392,7 +437,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVis);
       ro.disconnect();
     };
-  }, [refresh, markAttention, notifyIfAway, say]);
+  }, [refresh, markAttention, notifyIfAway, say, answered]);
 
   const running = useMemo(() => new Set(snap?.running ?? []), [snap]);
   const profiles = useMemo(() => sortProfiles(snap?.profiles ?? []), [snap]);
@@ -476,9 +521,13 @@ export default function App() {
 
   const openChat = useCallback(
     async (id: string, mode: "view" | "fresh" | "resume" = "view") => {
+      wanted.current = id;
       setActiveWeb(null);
       setActive(id);
       setSettings(false);
+      setBrainOpen(false);
+      setNewsOpen(false);
+      showPage(null);
       setPalette(null);
       setAttention((a) => {
         if (!a.has(id)) return a;
@@ -496,7 +545,7 @@ export default function App() {
       if (!stage) return;
       T.ensure(id, stage);
       await new Promise((r) => requestAnimationFrame(() => r(null)));
-      T.show(id);
+      if (wanted.current === id) T.show(id);
       const s = await api.state();
       if (s.running.includes(id)) {
         await T.hydrate(id);
@@ -515,9 +564,9 @@ export default function App() {
         }
       }
       await refresh();
-      T.focus(id);
+      if (wanted.current === id) T.focus(id);
     },
-    [refresh, say],
+    [refresh, say, showPage],
   );
   /** Stop each updated chat and resume it, so the new CLI version loads with the conversation intact. */
   const restartUpdated = useCallback(async () => {
@@ -538,17 +587,27 @@ export default function App() {
   }, [updated, active, openChat, say]);
 
   const openWeb = useCallback((profileId: string) => {
+    wanted.current = null;
     setActive(null);
     setSettings(false);
+    setBrainOpen(false);
+    setNewsOpen(false);
+    showPage(null);
     setPalette(null);
     T.show(null);
     setActiveWeb(profileId);
-  }, []);
+  }, [showPage]);
+
+  // Something else has the screen: the chat behind it doesn't get its keys, and a native page doesn't cover it.
+  const over = customize || snake || weekly || racing || !!replayOf || !!reviewing;
+  const inFront = over || designOpen || agentsOpen || boardOpen || brainOpen || newsOpen || welcome || !!ctx;
+  // These open under the full-window pages, so those make way.
+  useEffect(() => { if (settings || weekly || racing || replayOf || brainOpen || newsOpen) showPage(null); }, [settings, weekly, racing, replayOf, brainOpen, newsOpen, showPage]);
 
   // The site is a native view on top of the page: keep it over the stage, and
   // out of the way whenever the palette or settings need the space.
   useEffect(() => {
-    if (!activeWeb || palette || settings) {
+    if (!activeWeb || palette || settings || inFront) {
       api.webHide().catch(() => {});
       return;
     }
@@ -564,7 +623,7 @@ export default function App() {
       ro.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [activeWeb, palette, settings, say]);
+  }, [activeWeb, palette, settings, inFront, say]);
 
   const addWeb = useCallback(
     async (site: string) => {
@@ -587,11 +646,12 @@ export default function App() {
         const title = snapRef.current?.chats.find((c) => c.id === id)?.title ?? "Chat";
         const note = await api.archive(id);
         say(`${title} archived${note ? ` · ${note}` : ""} · restore it in Settings → Data`);
+        T.dispose(id);
+        if (wanted.current === id) wanted.current = null;
+        if (activeRef.current === id) setActive(null);
       } catch (e) {
         say(String(e));
       }
-      T.dispose(id);
-      if (activeRef.current === id) setActive(null);
       await refresh();
     },
     [refresh, say],
@@ -599,6 +659,8 @@ export default function App() {
 
   const startNew = useCallback(
     async (p0: Profile, folder: string, worktree: boolean, model: string | null = null, structured = false) => {
+      if (starting.current) return;
+      starting.current = true;
       try {
         const p = await routeNewChat(p0, folder, model, profiles, say);
         const chat = await api.createChat(p.id, folder, worktree, model);
@@ -606,9 +668,12 @@ export default function App() {
         setNewFor(null);
         setPalette(null);
         await refresh();
+        starting.current = false;
         await openChat(chat.id, structured ? "view" : "fresh");
       } catch (err) {
         say(String(err));
+      } finally {
+        starting.current = false;
       }
     },
     [openChat, refresh, say, profiles],
@@ -691,8 +756,13 @@ export default function App() {
   }, [grid, active, snap]);
   // ⌘-click a path in any chat to open it in your editor; click a web link to open it.
   T.onOpenLink((id, f) => {
-    if (f.url && /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/.test(f.url)) { invoke("preview_open", { url: f.url }).catch((e) => say(String(e))); return; }
-    if (f.url) { invoke("open_external", { url: f.url }).catch(() => {}); return; }
+    if (f.url) {
+      const s = snapRef.current, c = s?.chats.find((x) => x.id === id);
+      const p = s?.profiles.find((x) => x.id === c?.profileId && x.agent === "claude");
+      const [cmd, args] = linkCommand(f.url, p?.id);
+      invoke(cmd, args).catch((e) => say(String(e)));
+      return;
+    }
     const cwd = snapRef.current?.chats.find((c) => c.id === id)?.cwd ?? "";
     if (f.path) api.openFile(cwd, f.path, f.line, f.col).then(say).catch((e) => say(String(e)));
   });
@@ -700,6 +770,7 @@ export default function App() {
   T.onFocusChat((id) => {
     const prev = activeRef.current;
     if (prev && gridRef.current.includes(id)) {
+      wanted.current = id;
       setActive(id);
       setGrid(gridRef.current.map((g) => (g === id ? prev : g)));
     }
@@ -752,13 +823,20 @@ export default function App() {
     else if (id === "inbox") setPalette((p) => (p === "inbox" ? null : "inbox"));
     else if (id === "review") setReview((r) => !r);
     else if (id === "split") toggleSplit();
-    else if (id === "board") { setPalette(null); setBoardOpen((b) => !b); }
-    else if (id === "agents") { setPalette(null); setAgentsOpen((b) => !b); }
-    else if (id === "design") { setPalette(null); setDesignOpen((b) => !b); }
+    else if (id === "board") { setPalette(null); showPage(boardOpen ? null : "board"); }
+    else if (id === "agents") { setPalette(null); showPage(agentsOpen ? null : "agents"); }
+    else if (id === "design") { setPalette(null); showPage(designOpen ? null : "design"); }
     else if (id === "terminal") { setPalette(null); setSettings(false); newTerminal(); }
     else if (id === "brain") { setPalette(null); setSettings(false); setBrainOpen((b) => !b); }
-    else if (id === "home") { setActive(null); setActiveWeb(null); setSettings(false); setPalette(null); T.show(null); }
+    else if (id === "home") { wanted.current = null; setActive(null); setActiveWeb(null); setSettings(false); setPalette(null); setBrainOpen(false); setNewsOpen(false); showPage(null); T.show(null); }
     else if (id === "archive") {
+      // ⌘W closes what's in front first; the chat behind it stays.
+      if (palette) { setPalette(null); setNewFor(null); return; }
+      if (customize || snake) { closeCustomize(); closeSnake(); return; }
+      if (reviewing) return say("Esc closes the review");
+      if (designOpen || agentsOpen || boardOpen) return showPage(null);
+      if (weekly || racing || replayOf) { setWeekly(false); setRacing(false); setReplayOf(null); return; }
+      if (settings || brainOpen || newsOpen) { setSettings(false); setBrainOpen(false); setNewsOpen(false); return; }
       const cur = activeRef.current;
       if (!cur) return;
       if (running.has(cur) || streaming.has(cur)) {
@@ -808,8 +886,10 @@ export default function App() {
 
   useEffect(() => {
     // Only stopped *terminal* chats resume on Enter; chat views own their Enter key.
-    if (!activeChat || isChatView(activeChat) || running.has(activeChat.id) || palette || settings) return;
+    if (!activeChat || isChatView(activeChat) || running.has(activeChat.id) || palette || settings || inFront) return;
     const h = (e: KeyboardEvent) => {
+      const at = e.target as HTMLElement;
+      if (at.closest?.("input, textarea, select, button, a, [contenteditable]") && !at.closest(".term")) return;
       if (e.key === "Enter" && !e.metaKey && !renaming) {
         e.preventDefault();
         e.stopPropagation();
@@ -819,7 +899,7 @@ export default function App() {
     // Capture phase: the hidden terminal would otherwise swallow Enter.
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
-  }, [activeChat, running, palette, settings, openChat, renaming]);
+  }, [activeChat, running, palette, settings, inFront, openChat, renaming]);
 
   // Menu bar text beside the icon: what it shows is set in Settings → Menu bar.
   const [tray, setTray] = useState(loadTray);
@@ -874,7 +954,7 @@ export default function App() {
       return {
         title: "New chat · project, template or account",
         placeholder: "A recent project, or which account?",
-        items: [...recentProjects(), ...templateItems(wsDeps), ...profiles.map((p) => ({
+        items: [...(profiles.some((p) => p.agent !== "web" && p.agent !== "shell") ? [] : [{ id: "__addacct", label: "Add an account", hint: "Claude, Codex, a model key…", run: () => { setPalette(null); showPage(null); setSettingsAt("Accounts"); setSettings(true); } }]), ...recentProjects(), ...templateItems(wsDeps), ...profiles.map((p) => ({
           id: p.id,
           label: `${p.group} · ${p.name}`,
           hint:
@@ -948,6 +1028,32 @@ export default function App() {
         footer: newFor.agent === "claude" ? "↵ terminal   ⇧↵ structured chat view   ⌥↵ new git worktree" : "↵ open here   ⌥↵ open in a new git worktree",
       };
     }
+    // Claude artifacts: what your chats made, or any link you paste.
+    const claudes = profiles.filter((p) => p.agent === "claude");
+    const openArtifact = (url: string, profileId: string) => (alt: boolean) => {
+      setPalette(null);
+      (alt ? invoke("open_external", { url }) : api.artifactOpen(url, profileId)).catch((e) => say(String(e)));
+    };
+    const pasted = (q: string): PaletteItem | null => {
+      const url = q.trim();
+      const p = claudes.find((x) => x.id === activeChat?.profileId) ?? claudes[0];
+      return p && isArtifact(url) ? { id: "__artifact:" + p.id, label: "Open this artifact", hint: `as ${p.name}`, color: p.color, run: openArtifact(url, p.id) } : null;
+    };
+    const pastedAs = (q: string): PaletteItem[] =>
+      isArtifact(q.trim()) ? claudes.filter((p) => "__artifact:" + p.id !== pasted(q)?.id).map((p) => ({ id: "__artifact:" + p.id, label: `Open this artifact as ${p.name}`, color: p.color, run: openArtifact(q.trim(), p.id) })) : [];
+    if (palette === "artifacts") {
+      return {
+        title: "Artifacts",
+        placeholder: artifacts == null ? "Looking through your chats…" : artifacts.length ? "Search artifacts, or paste a link" : "None in your open chats yet · paste a link",
+        items: [
+          ...(artifacts ?? []).map((a) => ({ id: a.url, label: a.title, hint: `${a.chat} · ${profileById.get(a.profileId)?.name ?? ""}`, color: profileById.get(a.profileId)?.color, run: openArtifact(a.url, a.profileId) })),
+          ...claudes.map((p) => ({ id: "__gallery:" + p.id, label: `All of ${p.name}'s artifacts`, hint: "claude.ai/artifacts", color: p.color, run: openArtifact("https://claude.ai/artifacts", p.id) })),
+        ],
+        extra: pasted,
+        more: async (q) => pastedAs(q),
+        footer: "↵ open in Corral   ⌥↵ open in your browser",
+      };
+    }
     const ws = wsPalette(wsDeps, palette, wsArg, autoFor ? snap?.chats.find((c) => c.id === autoFor) : undefined);
     if (ws) return ws;
     const auto = autoPalette(autoDeps, palette, autoFor ? snap?.chats.find((c) => c.id === autoFor) : undefined);
@@ -956,16 +1062,16 @@ export default function App() {
       { id: "__new", label: "New chat", hint: "⌘N", run: () => { setNewFor(null); setPalette("new"); } },
       { id: "__terminal", label: "New terminal", hint: "⌘T · a shell in this chat's folder", run: () => { setPalette(null); newTerminal(); } },
       { id: "__settings", label: "Settings", hint: "⌘,", run: () => { setPalette(null); setSettings(true); } },
-      { id: "__snake", label: "Snake", hint: "the Nokia classic · arrows to steer", run: () => { setPalette(null); setSettings(false); setSnake(true); } },
       { id: "__customize", label: "Customize look", hint: "⌘⇧, · theme, font, sidebar, top bar", run: () => { setPalette(null); setSettings(false); setCustomize(true); } },
       { id: "__reviewall", label: "Review all changes", hint: "every chat with changes, one after another", run: () => { setPalette(null); reviewAll(); } },
-      { id: "__news", label: "Model news", hint: "new models and posts from labs, Hugging Face and Hacker News", run: () => { setPalette(null); setSettings(false); setBrainOpen(false); setNewsOpen(true); } },
+      { id: "__news", label: "Model news", hint: "new models, posts on X from AI labs, Hugging Face and Hacker News", run: () => { setPalette(null); setSettings(false); setBrainOpen(false); setNewsOpen(true); } },
       { id: "__brain", label: "Brain", hint: "⌘B · everything linked: accounts, projects, chats, CLAUDE.md, memory, skills", run: () => { setPalette(null); setSettings(false); setBrainOpen(true); } },
-      { id: "__design", label: "Design studio", hint: "logos, icons, heroes · several models side by side", run: () => { setPalette(null); setDesignOpen(true); } },
-      { id: "__agents", label: "Agents", hint: "⌘⇧A · saved agents, run now or on a schedule", run: () => { setPalette(null); setAgentsOpen(true); } },
-      { id: "__board", label: "Task board", hint: "⌘⇧T · to do → running → review → done", run: () => { setPalette(null); setBoardOpen(true); } },
-      { id: "__race", label: "Compare agents", hint: "same task on 2–4 agents or models, keep the best diff", run: () => { setPalette(null); setRacing(true); } },
-      { id: "__weekly", label: "Weekly report", hint: "your last 7 days", run: () => { setPalette(null); setWeekly(true); } },
+      { id: "__design", label: "Design studio", hint: "point at your page, get options to choose from · logos and icons", run: () => { setPalette(null); showPage("design"); } },
+      ...(profiles.some((p) => p.agent === "claude") ? [{ id: "__artifacts", label: "Artifacts", hint: "pages your Claude chats made, or paste a link", run: () => setPalette("artifacts") }] : []),
+      { id: "__agents", label: "Agents", hint: "⌘⇧A · saved agents, run now or on a schedule", run: () => { setPalette(null); showPage("agents"); } },
+      { id: "__board", label: "Task board", hint: "⌘⇧T · to do → running → review → done", run: () => { setPalette(null); showPage("board"); } },
+      { id: "__race", label: "Compare agents", hint: "same task on 2–4 agents or models, keep the best result", run: () => { setPalette(null); setRacing(true); } },
+      { id: "__weekly", label: "Your week", hint: "weekly report · your last 7 days", run: () => { setPalette(null); setWeekly(true); } },
       { id: "__inbox", label: "Inbox", hint: "⌘⇧J · needs you, paused, running on its own", run: () => setPalette("inbox") },
       { id: "__quick", label: "Quick start", hint: "pick a folder · Claude on the account with most room", run: () => { setPalette(null); quickStart(); } },
       ...(snap?.chats.some((c) => !c.archived && c.auto?.resumeAt)
@@ -975,6 +1081,7 @@ export default function App() {
       { id: "__away", label: "While you were away", hint: "what finished, failed or needs you", run: () => { setPalette(null); openAway(); } },
       { id: "__tour", label: "Corral tour", hint: "accounts, limits, autopilot", run: () => { setPalette(null); openTour(); } },
       { id: "__welcome", label: "Setup guide", hint: "install Claude Code, sign in", run: () => { setPalette(null); setSettings(false); setWelcome(true); } },
+      { id: "__snake", label: "Snake", hint: "the Nokia classic · arrows to steer", run: () => { setPalette(null); setSettings(false); setSnake(true); } },
     ];
     if (activeChat) {
       items.push({ id: "__rename", label: `Rename “${activeChat.title}”`, run: () => { setPalette(null); setRenaming(activeChat.id); } });
@@ -990,7 +1097,7 @@ export default function App() {
         id: "agent:" + t.id, label: `Run ${t.name}`, hint: `agent · ${where ? where.split("/").pop() : "pick a folder in Agents"}`,
         run: () => {
           setPalette(null);
-          if (!where) { setAgentsOpen(true); return; }
+          if (!where) { showPage("agents"); return; }
           templates.use(t.id, t.folder ? null : where).then((c) => { say(`${t.name} started`); openChat(c.id); }).catch((e) => say(String(e)));
         },
       });
@@ -1009,8 +1116,8 @@ export default function App() {
       });
     });
     items.push(...dashItems(snap?.chats ?? [], snap?.home ?? "").map((it) => ({ ...it, run: (alt: boolean, shift?: boolean) => { setPalette(null); it.run(alt, shift); } })));
-    const more = (q: string) => searchItems(q, { snap, profileById, openChat, say });
-    return { placeholder: "Search chats and commands · / for slash commands", items, more };
+    const more = async (q: string) => (isArtifact(q.trim()) ? pastedAs(q) : searchItems(q, { snap, profileById, openChat, say }));
+    return { placeholder: "Search chats and commands · / for slash commands", items, extra: pasted, more };
   };
 
   const groups = useMemo(() => {
@@ -1028,7 +1135,21 @@ export default function App() {
     if (s === "working") counts.working++;
     else if (s === "idle") counts.idle++;
   }
-  const barWaiting = waiting.filter((c) => c.id !== active || settings);
+  /** The whole window is covered, so requests are drawn on top of it. */
+  const pageOpen = over || designOpen || agentsOpen || boardOpen || welcome;
+  const barWaiting = waiting.filter((c) => c.id !== active || settings || pageOpen || brainOpen || newsOpen);
+  /** What terminal chats are asking for, read from Corral's own list. */
+  const [asking, setAsking] = useState<{ key: string; by: Record<string, string> }>({ key: "", by: {} });
+  const askKey = waiting.map((c) => `${c.id}:${hooked[c.id]?.since ?? 0}`).join();
+  useEffect(() => {
+    if (!askKey) return;
+    let live = true;
+    const read = () => api.approvals().then((l) => { if (live) setAsking({ key: askKey, by: Object.fromEntries((l ?? []).map((a) => [a.chatId, blank(a.detail) ? "" : `${a.tool ? a.tool + ": " : ""}${a.detail}`])) }); }).catch(() => {});
+    read();
+    const again = window.setTimeout(read, 600); // the details can land just after the notice
+    return () => { live = false; window.clearTimeout(again); };
+  }, [askKey]);
+  const askDetail = (c: Chat) => (c.structured ? asks.current.get(c.id)?.[0]?.detail : undefined) ?? (asking.key === askKey ? asking.by[c.id] : undefined) ?? ""; // never the words of an earlier request
 
   const webProfile = activeWeb ? profileById.get(activeWeb) : undefined;
   // Same Claude session, other view: terminal ⇄ chat.
@@ -1058,15 +1179,14 @@ export default function App() {
   };
 
   // Answer a permission prompt: structured chats through the protocol, terminals by key ("1" yes, Esc no).
-  const canAnswerAsk = (c: Chat) => profileById.get(c.profileId)?.agent === "claude" && (running.has(c.id) || (c.structured && asks.current.has(c.id)));
+  const canAnswerAsk = (c: Chat) => profileById.get(c.profileId)?.agent === "claude" && (running.has(c.id) || (!!c.structured && asks.current.has(c.id)));
   const answerAsk = (c: Chat, yes: boolean) => {
-    const ask = asks.current.get(c.id);
+    const ask = asks.current.get(c.id)?.[0];
     if (c.structured && ask) {
-      api.structuredAnswer(c.id, ask.requestId, yes, ask.input).catch((e) => say(String(e)));
-      asks.current.delete(c.id);
-    } else {
-      api.write(c.id, yes ? "1" : "\x1b").catch((e) => say(String(e)));
+      api.structuredAnswer(c.id, ask.requestId, yes, ask.input).then(() => answered(c.id, ask.requestId)).catch((e) => say(String(e)));
+      return;
     }
+    api.write(c.id, yes ? "1" : "\x1b").catch((e) => say(String(e)));
     setHooked((h) => ({ ...h, [c.id]: { state: yes ? "working" : "idle", message: "", since: Date.now() } }));
   };
 
@@ -1120,6 +1240,7 @@ export default function App() {
     close: () => setPalette(null),
     answer: answerAsk,
     canAnswer: canAnswerAsk,
+    asking: askDetail,
     openReview: (id) => setReviewing(id),
     showGrid: (ids) => {
       const stage = stageRef.current;
@@ -1140,7 +1261,7 @@ export default function App() {
     openReview: (id) => setReviewing(id),
     reviewAll: () => reviewAll(),
     continueAll: () => continueAll(),
-    openBoard: () => setBoardOpen(true),
+    openBoard: () => showPage("board"),
     openInbox: () => setPalette("inbox"),
     openReport: () => setWeekly(true),
     openReplay: (c) => setReplayOf(c),
@@ -1153,7 +1274,7 @@ export default function App() {
     e.stopPropagation();
     // Open below a button (or at the pointer), kept on screen using the real row height.
     const el = e.currentTarget as HTMLElement | null;
-    const r = el && e.type === "click" ? el.getBoundingClientRect() : null;
+    const r = el && e.type !== "contextmenu" ? el.getBoundingClientRect() : null;
     const h = items.reduce((t, it) => t + (it === "sep" ? 9 : 27), 12);
     const y0 = r ? r.bottom + 4 : e.clientY;
     const y = y0 + h > window.innerHeight - 8 ? Math.max(8, (r ? r.top - 4 : e.clientY) - h) : y0;
@@ -1181,11 +1302,12 @@ export default function App() {
           try {
             const note = await api.deleteChat(c.id);
             say(note ? `Chat deleted · ${note}` : "Chat deleted");
+            T.dispose(c.id);
+            if (wanted.current === c.id) wanted.current = null;
+            if (activeRef.current === c.id) setActive(null);
           } catch (e) {
             say(String(e));
           }
-          T.dispose(c.id);
-          if (activeRef.current === c.id) setActive(null);
           await refresh();
         },
       },
@@ -1239,7 +1361,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <Sidebar
+      <Guard name="Sidebar"><Sidebar
         snap={snap}
         groups={groups}
         ordered={ordered}
@@ -1258,7 +1380,8 @@ export default function App() {
         onOpenChat={(id) => openChat(id)}
         onNewFor={(p) => { setPalette("new"); pickProfile(p); }}
         onNew={() => { setNewFor(null); setPalette("new"); }}
-        onToggleSettings={() => { setNewsOpen(false); setBrainOpen(false); setSettings((s) => !s); }}
+        page={designOpen ? "design" : agentsOpen ? "agents" : boardOpen ? "board" : null}
+        onToggleSettings={() => { const covered = agentsOpen || boardOpen; showPage(null); setNewsOpen(false); setBrainOpen(false); setSettings((s) => covered || !s); }}
         onRename={setRenaming}
         onRenamed={(c, v) => api.rename(c.id, v).then(refresh).catch((x) => say(String(x)))}
         onChangeFolder={changeFolder}
@@ -1267,15 +1390,15 @@ export default function App() {
         onReordered={refresh}
         modelOf={(id) => context[id]?.model}
         onNewHere={(f) => { setWsArg(f); setPalette("newhere"); }}
-        onOpenBoard={() => setBoardOpen(true)}
-        onOpenAgents={() => setAgentsOpen(true)}
-        onOpenDesign={() => setDesignOpen(true)}
-        onOpenBrain={() => { setSettings(false); setNewsOpen(false); setBrainOpen((b) => !b); }}
-        onOpenNews={() => { setSettings(false); setBrainOpen(false); setNewsOpen((b) => !b); }}
+        onOpenBoard={() => showPage(boardOpen ? null : "board")}
+        onOpenAgents={() => showPage(agentsOpen ? null : "agents")}
+        onOpenDesign={() => showPage("design")}
+        onOpenBrain={() => { const covered = agentsOpen || boardOpen; showPage(null); setSettings(false); setNewsOpen(false); setBrainOpen((b) => covered || !b); }}
+        onOpenNews={() => { const covered = agentsOpen || boardOpen; showPage(null); setSettings(false); setBrainOpen(false); setNewsOpen((b) => covered || !b); }}
         newsOpen={newsOpen}
         newsCount={newsCount}
         brainOpen={brainOpen}
-      />
+      /></Guard>
 
       <main className="main">
         <Tour ready={!!snap && !welcome} />
@@ -1284,6 +1407,8 @@ export default function App() {
         <header className="bar" data-tauri-drag-region>
           {settings ? (
             <><span className="t" data-tauri-drag-region>Settings</span><span className="grow" data-tauri-drag-region /></>
+          ) : newsOpen || brainOpen ? (
+            <><span className="t" data-tauri-drag-region>{newsOpen ? "Model news" : "Brain"}</span><span className="grow" data-tauri-drag-region /></>
           ) : webProfile ? (
             <>
               <PixelLogo id={logoFor(webProfile)} color={webProfile.color || undefined} size={13} />
@@ -1298,8 +1423,9 @@ export default function App() {
               </span>
             </>
           ) : activeChat && activeProfile ? (
-              <ChatHeader
+              <Guard key={"head:" + activeChat.id} name="Chat header"><ChatHeader
                 say={say}
+                onChanged={refresh}
                 snap={snap}
                 chat={activeChat}
                 profile={activeProfile}
@@ -1315,10 +1441,16 @@ export default function App() {
                 onNextStep={(text) => { send(activeChat.id, text).catch((e) => say(String(e))); T.focus(activeChat.id); }}
                 onStopRun={() => api.stopRun(activeChat.id).then(refresh).catch((e) => say(String(e)))}
                 onAutoMenu={(e) => openMenu(e, autoMenu(autoDeps, activeChat, activeProfile.agent).filter((x) => x !== "sep"))}
+                onMore={(e) => openMenu(e, [
+                  ...(activeProfile.agent === "claude" ? [{ label: activeChat.structured ? "Show as terminal" : "Show as chat", run: () => switchView(activeChat) }] : []),
+                  ...(activeProfile.agent === "claude" || activeProfile.agent === "codex" ? [{ label: "Undo a turn…", run: () => window.dispatchEvent(new CustomEvent("corral-undo", { detail: activeChat.id })) }] : []),
+                  ...(isModel(activeChat) ? [] : [{ label: "Add a pane to the grid", run: () => commandRef.current?.("split") }, { label: review ? "Hide changes" : "Show changes", run: () => commandRef.current?.("review") }]),
+                  ...(AUTO_AGENTS.has(activeProfile.agent) ? ["sep" as const, ...autoMenu(autoDeps, activeChat, activeProfile.agent).filter((x) => x !== "sep")] : []),
+                ])}
                 onCommand={(id) => commandRef.current?.(id)}
-              />
+              /></Guard>
           ) : (
-            <><span className="dim" data-tauri-drag-region>corral</span><span className="grow" data-tauri-drag-region /></>
+            <><span className="t" data-tauri-drag-region>Home</span><span className="grow" data-tauri-drag-region /></>
           )}
           {snap && (
             <TopBar
@@ -1337,6 +1469,22 @@ export default function App() {
           )}
         </header>
 
+        {!settings && !newsOpen && !brainOpen && activeChat && activeProfile && !isModel(activeChat) && (
+          <SmartsBar
+            key={"SmartsBar:" + activeChat.id}
+            chat={activeChat}
+            profile={activeProfile}
+            profiles={profiles}
+            turn={turnCosts[activeChat.id]}
+            context={context[activeChat.id]}
+            forecast={forecasts[activeChat.profileId]}
+            idle={hooked[activeChat.id]?.state === "idle"}
+            send={(text) => { send(activeChat.id, text).catch((e) => say(String(e))); T.focus(activeChat.id); }}
+            openChat={openChat}
+            refresh={refresh}
+            say={say}
+          />
+        )}
         <div className="stage-wrap" ref={wrapRef}>
           {!settings && !activeWeb && <Backdrop prefs={prefs} />}
           <div
@@ -1348,7 +1496,7 @@ export default function App() {
             }}
           />
           {designOpen && createPortal(
-            <Guard name="Design studio" onClose={() => setDesignOpen(false)}><DesignStudio folders={wsDeps.folders} say={say} onClose={() => setDesignOpen(false)} /></Guard>,
+            <Guard name="Design studio" onClose={() => setDesignOpen(false)}><DesignStudio folders={wsDeps.folders} profiles={profiles} chats={snap?.chats ?? []} chat={activeChat} covered={!!palette || over || !!ctx} openChat={(id) => { setDesignOpen(false); openChat(id); }} say={say} onClose={() => setDesignOpen(false)} /></Guard>,
             document.body,
           )}
           {agentsOpen && createPortal(
@@ -1357,6 +1505,7 @@ export default function App() {
               accounts={profiles.filter((p) => !["web", "chat", "shell"].includes(p.agent)).map((p) => ({ id: p.id, name: p.name, agent: p.agent }))}
               folders={wsDeps.folders}
               say={say}
+              covered={!!palette || over || !!ctx}
               onClose={() => setAgentsOpen(false)}
               onOpenChat={(id) => { setAgentsOpen(false); openChat(id); }}
             /></Guard>,
@@ -1367,6 +1516,7 @@ export default function App() {
               chats={snap?.chats ?? []}
               folders={wsDeps.folders}
               say={say}
+              covered={!!palette || over || !!ctx}
               onClose={() => setBoardOpen(false)}
               onReview={(id) => setReviewing(id)}
               onOpenChat={(id) => { setBoardOpen(false); openChat(id); }}
@@ -1374,7 +1524,7 @@ export default function App() {
             document.body,
           )}
           {reviewing && createPortal(
-            <ReviewMode
+            <Guard key={reviewing} name="Review" onClose={nextReview}><ReviewMode
               chatId={reviewing}
               title={snap?.chats.find((c) => c.id === reviewing)?.title}
               api={api}
@@ -1399,58 +1549,40 @@ export default function App() {
                 say(`Kept ${r.kept}, reverted ${r.reverted}${r.untouched ? `, ${r.untouched} left as is` : ""}`);
                 refresh();
               }}
-            />,
+            /></Guard>,
             // At the top of the page, above the sidebar and header.
             document.body,
           )}
-          {!settings && activeChat && activeProfile && !isModel(activeChat) && (
-            <SmartsBar
-              key={"SmartsBar:" + activeChat.id}
-              chat={activeChat}
-              profile={activeProfile}
-              profiles={profiles}
-              turn={turnCosts[activeChat.id]}
-              context={context[activeChat.id]}
-              forecast={forecasts[activeChat.profileId]}
-              idle={hooked[activeChat.id]?.state === "idle"}
-              send={(text) => { send(activeChat.id, text).catch((e) => say(String(e))); T.focus(activeChat.id); }}
-              openChat={openChat}
-              refresh={refresh}
-              say={say}
-            />
-          )}
           {review && !settings && activeChat && !isModel(activeChat) && (
-            <ChangesPanel
-              key={"ChangesPanel:" + activeChat.id}
+            <Guard key={"ChangesPanel:" + activeChat.id} name="Changes" onClose={() => setReview(false)}><ChangesPanel
               chat={activeChat}
               revision={revision[activeChat.id] ?? 0}
               busy={statusOf(activeChat) === "working" || statusOf(activeChat) === "waiting"}
               onToast={say}
               onClose={() => setReview(false)}
-            />
+            /></Guard>
           )}
           {!settings && activeChat && activeProfile && isStructured(activeChat) && (
-            <StructuredView
-              key={"StructuredView:" + activeChat.id}
+            <Guard key={"StructuredView:" + activeChat.id} name="This chat"><StructuredView
               chat={activeChat}
               profile={activeProfile}
               working={hooked[activeChat.id]?.state === "working"}
               onError={say}
-            />
+              onChanged={refresh}
+            /></Guard>
           )}
           {!settings && activeChat && activeProfile && isModel(activeChat) && (
-            <ChatView
-              key={"ChatView:" + activeChat.id}
+            <Guard key={"ChatView:" + activeChat.id} name="This chat"><ChatView
               chat={activeChat}
               profile={activeProfile}
               streaming={streaming.has(activeChat.id)}
               live={live[activeChat.id] ?? ""}
               revision={revision[activeChat.id] ?? 0}
               onError={say}
-            />
+            /></Guard>
           )}
           {!settings && !activeChat && !activeWeb && snap && (
-            <Home
+            <Guard name="Home"><Home
               snap={snap}
               profiles={profiles}
               usage={usage}
@@ -1461,12 +1593,13 @@ export default function App() {
               onQuickStart={quickStart}
               paused={(snap?.chats ?? []).filter((c) => !c.archived && c.auto?.resumeAt).length}
               onContinueAll={continueAll}
+              onTasks={() => showPage("board")}
               onNew={(p) => (p.agent === "web" ? openWeb(p.id) : (setPalette("new"), pickProfile(p)))}
               onOpen={(c) => openChat(c.id)}
               onWeekly={() => setWeekly(true)}
               onAddWeb={addWeb}
               onSettings={(sec) => { setSettingsAt(sec); setSettings(true); }}
-            />
+            /></Guard>
           )}
           {!settings && activeChat && !isChatView(activeChat) && !running.has(activeChat.id) && (
             <div className="overlay">
@@ -1485,15 +1618,15 @@ export default function App() {
               </div>
             </div>
           )}
-          {newsOpen && !settings && <NewsView onClose={() => setNewsOpen(false)} />}
+          {newsOpen && !settings && <Guard name="Model news" onClose={() => setNewsOpen(false)}><NewsView onClose={() => setNewsOpen(false)} /></Guard>}
           {brainOpen && snap && !settings && (
             <Guard name="Brain" onClose={() => setBrainOpen(false)}><Brain snap={snap} statusOf={statusOf} onOpenChat={(id) => { setBrainOpen(false); openChat(id); }} onClose={() => setBrainOpen(false)} onToast={say} /></Guard>
           )}
           {settings && snap && (
-            <Settings snap={snap} usage={usage} onChange={refresh} onSignIn={signIn} onError={say} initial={settingsAt} />
+            <Guard name="Settings" onClose={() => setSettings(false)}><Settings snap={snap} usage={usage} onChange={refresh} onSignIn={signIn} onError={say} initial={settingsAt} /></Guard>
           )}
           {welcome && snap && !settings && (
-            <Welcome
+            <Guard name="Welcome" onClose={() => setWelcome(false)}><Welcome
               snap={snap}
               profiles={profiles}
               onInstall={(cmd) => { setWelcome(false); runInTerminal(cmd); }}
@@ -1501,7 +1634,7 @@ export default function App() {
               onAddAccount={() => { setSettingsAt("Accounts"); setSettings(true); }}
               onRefresh={refresh}
               onDone={() => { markWelcomed(); setWelcome(false); }}
-            />
+            /></Guard>
           )}
         </div>
 
@@ -1529,22 +1662,23 @@ export default function App() {
             </div>
           </div>
         )}
-        {barWaiting.length > 0 && (
-          <div className="approve">
+        {barWaiting.length > 0 && ((bar: JSX.Element) => (pageOpen ? createPortal(bar, document.body) : bar))(
+          <div className={"approve" + (pageOpen ? " over" : "")} role="alert">
             {barWaiting.slice(0, 3).map((c) => {
               const p = profileById.get(c.profileId);
               // Claude's permission prompt: "1" = Yes, Esc = No. Other agents: open the chat.
               const canAnswer = canAnswerAsk(c);
               const answer = (yes: boolean) => answerAsk(c, yes);
+              const what = askDetail(c);
               return (
                 <div key={c.id} className="ap">
                   {p && <PixelLogo id={logoFor(p)} color={p.color || undefined} size={12} />}
                   <button className="ap-t" onClick={() => openChat(c.id)}>{c.title}</button>
-                  <span className="ap-m">{hooked[c.id]?.message || "Needs your approval"}</span>
+                  <span className="ap-m" title={what || undefined}>{what || hooked[c.id]?.message || "Needs your approval"}</span>
                   {canAnswer && (
                     <>
-                      <button className="ap-b yes" onClick={() => answer(true)}>Allow</button>
-                      {!c.structured && (
+                      {what && <button className="ap-b yes" onClick={() => answer(true)}>Allow</button>}
+                      {what && !c.structured && (
                         <button
                           className="ap-b"
                           title="Yes, and don't ask again (Claude's option 2)"
@@ -1563,7 +1697,8 @@ export default function App() {
                 </div>
               );
             })}
-          </div>
+            {barWaiting.length > 3 && <button className="ap ap-more" onClick={() => setPalette("inbox")}>{barWaiting.length - 3} more in the Inbox</button>}
+          </div>,
         )}
 
         <footer className="status">
@@ -1593,13 +1728,15 @@ export default function App() {
       )}
       {ctx && (
         <div className="ctx-scrim" onMouseDown={() => setCtx(null)} onContextMenu={(e) => { e.preventDefault(); setCtx(null); }}>
-          <div className="ctx" style={{ left: ctx.x, top: ctx.y }} onMouseDown={(e) => e.stopPropagation()}>
+          <div className="ctx" role="menu" ref={menuRef} tabIndex={-1} onKeyDown={menuKeys} style={{ left: ctx.x, top: ctx.y }} onMouseDown={(e) => e.stopPropagation()}>
             {ctx.items.map((it, i) =>
               it === "sep" ? (
-                <div key={i} className="ctx-sep" />
+                <div key={i} className="ctx-sep" role="separator" />
               ) : (
                 <button
                   key={i}
+                  role="menuitem"
+                  tabIndex={-1}
                   className={"ctx-i" + (it.danger ? " danger" : "") + (ctx.armed === i ? " armed" : "")}
                   onClick={() => {
                     if (it.confirm && ctx.armed !== i) {
@@ -1617,11 +1754,11 @@ export default function App() {
           </div>
         </div>
       )}
-      {weekly && <WeeklyReport onClose={() => setWeekly(false)} onToast={say} />}
-      {racing && snap && <RacePanel snap={snap} folder={activeChat?.origin ?? activeChat?.cwd} onClose={() => setRacing(false)} onToast={say} onOpen={openChat} />}
-      {replayOf && <Replay chat={replayOf} onClose={() => setReplayOf(null)} />}
+      {weekly && <Guard name="Your week" onClose={() => setWeekly(false)}><WeeklyReport onClose={() => setWeekly(false)} onToast={say} /></Guard>}
+      {racing && snap && <Guard name="Compare" onClose={() => setRacing(false)}><RacePanel snap={snap} folder={activeChat?.origin ?? activeChat?.cwd} onClose={() => setRacing(false)} onToast={say} onOpen={openChat} /></Guard>}
+      {replayOf && <Guard name="Replay" onClose={() => setReplayOf(null)}><Replay chat={replayOf} onClose={() => setReplayOf(null)} /></Guard>}
       {snap && <PrWatch chats={snap.chats} />}
-      <AwayCard hidden={welcome} onOpenChat={(id) => { setSettings(false); setActive(id); }} />
+      <AwayCard hidden={welcome} onOpenChat={(id) => { openChat(id); }} />
       {updated.length > 0 && (
         <div className="upd-bar">
           <span>Agent update installed{updated.length > 1 ? ` in ${updated.length} chats` : ""}</span>
@@ -1630,7 +1767,7 @@ export default function App() {
         </div>
       )}
       <SpeakingPill />
-      {toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}
+      <div className="toast-live" role="status" aria-live="polite">{toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}</div>
     </div>
   );
 }

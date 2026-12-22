@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReviewNote } from "./api";
 import { notesFor } from "./automationUi";
+import { usePage } from "./usePage";
 import type { LineComment } from "./prUi";
 
 // ---- types (mirror crates/corral-core/src/review.rs) ------------------------
@@ -44,6 +45,10 @@ type Props = {
   onComments?: (comments: LineComment[]) => void;
 };
 
+/** Decisions not applied yet, by chat, so closing the review loses nothing. Dropped when the changes themselves change. */
+type Kept = { fingerprint: string; dec: Record<string, boolean>; redo: Record<string, string>; comments: Record<string, LineComment> };
+const kept = new Map<string, Kept>();
+
 const STATUS: Record<string, string> = { M: "modified", A: "new", "??": "new", D: "deleted", B: "binary" };
 
 export default function ReviewMode({ chatId, title, api, onClose, onApplied, onRedo, queue, notes, onComments }: Props) {
@@ -58,6 +63,9 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null);
+  usePage(page);
+  const asked = useRef(0);
   /** Comments by "<item id>#<line index>" or "<item id>#h" for the whole hunk. */
   const [comments, setComments] = useState<Record<string, LineComment>>({});
   const [editing, setEditing] = useState<{ key: string; li: number | null } | null>(null);
@@ -72,9 +80,29 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
     setComments({});
     setEditing(null);
     setCur(0);
-    api.review(chatId).then(setReview, (e) => setError(String(e)));
+    const n = ++asked.current; // a slow answer for another chat must not land here
+    api.review(chatId).then((r) => {
+      if (n !== asked.current) return;
+      setReview(r);
+      const k = kept.get(chatId);
+      if (k?.fingerprint !== r.fingerprint) return void kept.delete(chatId);
+      setDec(k.dec);
+      setRedo(k.redo);
+      setComments(k.comments);
+    }, (e) => n === asked.current && setError(String(e)));
   }, [api, chatId]);
   useEffect(load, [load]);
+  useEffect(() => {
+    if (review) kept.set(chatId, { fingerprint: review.fingerprint, dec, redo, comments });
+  }, [review, dec, redo, comments]);
+  // A half-written note belongs to the change it was started on.
+  useEffect(() => {
+    setNoting(false);
+    setNote("");
+    setEditing(null);
+    setCmt("");
+  }, [cur]);
+  const close = useCallback(() => { if (!busy) onClose(); }, [busy, onClose]);
 
   const items = review?.items ?? [];
   const files = useMemo(() => {
@@ -120,6 +148,8 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
       const r = decisions.length ? await api.applyReview(chatId, review.fingerprint, decisions) : { kept: 0, reverted: 0, untouched: items.length };
       if (redoCount) onRedo?.(redoPrompt(items.filter((it) => it.id in redo), redo));
       if (commentList.length) onComments?.(commentList);
+      kept.delete(chatId);
+      setReview(null);
       onApplied?.(r);
       onClose();
     } catch (e) {
@@ -150,6 +180,7 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
         n[editing.key] = { path: item.path, line: nos[0] ?? null, endLine: nos[nos.length - 1] ?? null, code, body };
       } else {
         const l = item.lines[editing.li];
+        if (!l) return c;
         n[editing.key] = { path: item.path, line: l.newNo ?? l.oldNo, endLine: null, code: l.text, body };
       }
       return n;
@@ -174,7 +205,12 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey && e.key === "Enter" && !editing && !noting) {
+        e.preventDefault();
+        e.stopPropagation();
+        return void apply();
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || busy) return;
       // Typing a comment: only Enter (save) and Esc (cancel) are ours.
       if (editing) {
         if (e.key === "Escape") {
@@ -202,10 +238,12 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
         return;
       }
       const k = e.key;
-      // A focused line-number button takes Enter/Space itself (to comment).
-      if ((k === "Enter" || k === " ") && (e.target as HTMLElement | null)?.closest?.(".rv-cbtn")) return;
+      const at = e.target as HTMLElement | null;
+      // A field elsewhere (the palette in front of this) keeps its keys; a focused button takes Enter and Space itself.
+      if (at?.closest?.("input, select, textarea")) return;
+      if ((k === "Enter" || k === " ") && at?.closest?.("button, a")) return;
       let handled = true;
-      if (k === "Escape") onClose();
+      if (k === "Escape") close();
       else if (k === "ArrowDown" || k === "j") setCur((c) => Math.min(c + 1, Math.max(items.length - 1, 0)));
       else if (k === "ArrowUp" || k === "k") setCur((c) => Math.max(c - 1, 0));
       else if (k === "ArrowRight" || k === "y" || k === "A") decide(true);
@@ -228,7 +266,6 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
           delete n[item.id];
           return n;
         });
-      else if (k === "Enter") void apply();
       else if (k === "]" || k === "PageDown") {
         const f = files.findIndex((f) => f.idx.includes(cur));
         if (files[f + 1]) setCur(files[f + 1].idx[0]);
@@ -243,7 +280,7 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [items, item, cur, files, decide, apply, onClose, noting, saveNote, redo, onRedo, editing, saveComment, startComment, onComments]);
+  }, [items, item, cur, files, decide, apply, busy, close, noting, saveNote, redo, onRedo, editing, saveComment, startComment, onComments]);
 
   useEffect(() => {
     listRef.current?.querySelector(`[data-i="${cur}"]`)?.scrollIntoView({ block: "nearest" });
@@ -252,7 +289,7 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
   const mark = (id: string) => (id in redo ? "redo" : id in dec ? (dec[id] ? "acc" : "rej") : "");
 
   return (
-    <div className="rv" role="dialog" aria-modal="true" aria-label="Review changes">
+    <div className="rv" ref={page} role="dialog" aria-modal="true" aria-label="Review changes">
       <style>{CSS}</style>
       <header className="rv-top">
         <div className="rv-title">
@@ -269,11 +306,11 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
           {redoCount ? <span className="rv-amber"> · {redoCount} to redo</span> : null}
           {commentList.length ? <span> · {commentList.length} comment{commentList.length > 1 ? "s" : ""}</span> : null}
         </div>
-        <button className="rv-btn" onClick={onClose}>
+        <button className="rv-btn" disabled={busy} onClick={close}>
           Close <kbd>esc</kbd>
         </button>
         <button className="rv-btn rv-primary" disabled={busy || (decided === 0 && !commentList.length)} onClick={() => void apply()}>
-          {busy ? "Applying…" : rejected || redoCount || commentList.length ? `Apply · ${[rejected ? `revert ${rejected}` : "", redoCount ? `redo ${redoCount}` : "", commentList.length ? `send ${commentList.length} comment${commentList.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")}` : "Apply"} <kbd>↵</kbd>
+          {busy ? "Applying…" : rejected || redoCount || commentList.length ? `Apply · ${[rejected ? `revert ${rejected}` : "", redoCount ? `redo ${redoCount}` : "", commentList.length ? `send ${commentList.length} comment${commentList.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")}` : "Apply"} <kbd>⌘↵</kbd>
         </button>
       </header>
 
@@ -319,7 +356,7 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
           {item ? (
             <main className={`rv-main ${mark(item.id)}`}>
               <div className="rv-head">
-                <div className="rv-sum">{item.summary}</div>
+                <div className="rv-sum">{item.summary.replace(/`/g, "")}</div>
                 <div className="rv-actions">
                   {onComments ? (
                     <button className={`rv-btn ${`${item.id}#h` in comments ? "on" : ""}`} title="Comment on this whole change" onClick={() => startComment(null)}>
@@ -411,12 +448,11 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
         <span><kbd>space</kbd> toggle</span>
         {onRedo ? <span><kbd>e</kbd> redo with a note</span> : null}
         {onComments ? <span><kbd>m</kbd>/click a line number: comment</span> : null}
-        <span><kbd>u</kbd> undecide</span>
+        <span title="Undecided changes are left as they are."><kbd>u</kbd> undecide</span>
         <span><kbd>a</kbd> accept rest</span>
         <span><kbd>[ ]</kbd> file</span>
-        <span><kbd>↵</kbd> apply</span>
+        <span><kbd>⌘↵</kbd> apply</span>
         <span><kbd>esc</kbd> close</span>
-        <span className="rv-dim">Undecided changes are left as they are.</span>
       </footer>
     </div>
   );
@@ -482,10 +518,10 @@ export function demoReviewApi(): ReviewApi {
 }
 
 const CSS = `
-.rv { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: var(--bg, #0b0b0c); color: var(--t1, #e7e7ea);
+.rv { position: fixed; inset: 0; z-index: var(--z-sheet, 45); display: flex; flex-direction: column; background: var(--bg, #0b0b0c); color: var(--t1, #e7e7ea);
   font: 12.5px/1.5 var(--font, ui-monospace, Menlo, monospace); animation: rv-in .18s var(--ease, cubic-bezier(.2,.8,.2,1)); }
 @keyframes rv-in { from { opacity: 0; transform: scale(.985); } to { opacity: 1; transform: none; } }
-.rv kbd { font: inherit; font-size: 10.5px; color: var(--t3, #85858f); border: 1px solid var(--line, #1c1c20); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+.rv kbd { font: inherit; font-size: var(--fs-xs); color: var(--t3, #85858f); border: 1px solid var(--line, #1c1c20); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 .rv-dim { color: var(--t3, #85858f); }
 .rv-green { color: var(--green, #6fcf97); }
 .rv-red { color: var(--red, #e0707a); }
@@ -501,10 +537,10 @@ const CSS = `
 .rv-hunk.redo .rv-mark { color: var(--amber, #e6b450); }
 .rv-note { padding: 8px 16px 0; }
 .rv-note textarea { width: 100%; min-height: 64px; resize: vertical; background: var(--side, #0e0e10); border: 1px solid color-mix(in srgb, var(--amber, #e6b450) 45%, transparent); border-radius: 8px; padding: 8px 10px; color: var(--t1, #e7e7ea); font: inherit; outline: none; }
-.rv-ai { margin: 8px 16px 0; padding: 6px 10px; border-radius: 6px; font-size: 12px; background: color-mix(in srgb, var(--accent, #7c9cff) 12%, transparent); color: var(--t1, #e8e8ea); }
+.rv-ai { margin: 8px 16px 0; padding: 6px 10px; border-radius: 6px; font-size: var(--fs-s); background: color-mix(in srgb, var(--accent, #7c9cff) 12%, transparent); color: var(--t1, #e8e8ea); }
 .rv-ai-high { background: color-mix(in srgb, var(--red, #e5534b) 16%, transparent); }
 .rv-ai-medium { background: color-mix(in srgb, var(--amber, #e6b450) 14%, transparent); }
-.rv-note-shown { margin: 8px 16px 0; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--amber, #e6b450) 10%, transparent); color: var(--amber, #e6b450); font-size: 12px; }
+.rv-note-shown { margin: 8px 16px 0; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--amber, #e6b450) 10%, transparent); color: var(--amber, #e6b450); font-size: var(--fs-s); }
 .rv-btn:hover { background: var(--hover, #151518); color: var(--t1, #e7e7ea); }
 .rv-btn:disabled { opacity: .45; cursor: default; }
 .rv-primary { color: var(--t1, #e7e7ea); border-color: var(--accent, #3a3a44); }
@@ -516,7 +552,7 @@ const CSS = `
 .rv-list { width: 320px; flex: none; overflow: auto; border-right: 1px solid var(--line, #1c1c20); padding: 6px 0; background: var(--side, #0e0e10); }
 .rv-file { margin-bottom: 6px; }
 .rv-fname { padding: 6px 12px 2px; color: var(--t2, #a0a0a8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rv-st { font-size: 10.5px; margin-right: 8px; color: var(--t3, #85858f); }
+.rv-st { font-size: var(--fs-xs); margin-right: 8px; color: var(--t3, #85858f); }
 .rv-st-A { color: var(--green, #6fcf97); } .rv-st-D { color: var(--red, #e0707a); } .rv-st-M { color: var(--amber, #e6b450); }
 .rv-hunk { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; font: inherit; color: var(--t2, #a0a0a8); background: none; border: 0;
   border-left: 2px solid transparent; padding: 3px 12px 3px 20px; cursor: pointer; }
@@ -527,12 +563,12 @@ const CSS = `
 .rv-hunk.rej .rv-mark { color: var(--red, #e0707a); }
 .rv-hunk.rej .rv-hsum { text-decoration: line-through; color: var(--t3, #85858f); }
 .rv-hsum { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rv-counts { display: flex; gap: 6px; font-size: 11px; }
+.rv-counts { display: flex; gap: 6px; font-size: var(--fs-s); }
 .rv-main { flex: 1; min-width: 0; display: flex; flex-direction: column; border-top: 2px solid transparent; transition: border-color .15s var(--ease, ease); }
 .rv-main.acc { border-top-color: var(--green, #6fcf97); }
 .rv-main.rej { border-top-color: var(--red, #e0707a); }
 .rv-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px 4px; }
-.rv-sum { flex: 1; font-size: 13.5px; }
+.rv-sum { flex: 1; font-size: var(--fs-m); }
 .rv-actions { display: flex; gap: 8px; }
 .rv-hh { padding: 0 16px 8px; color: var(--t3, #85858f); }
 .rv-diff { flex: 1; overflow: auto; margin: 0 16px 12px; border: 1px solid var(--line, #1c1c20); border-radius: 8px; padding: 6px 0; user-select: text; -webkit-user-select: text; }
@@ -540,12 +576,12 @@ const CSS = `
 .rv-ln { display: flex; white-space: pre; }
 .rv-ln.add { background: color-mix(in srgb, var(--green, #6fcf97) 12%, transparent); }
 .rv-ln.del { background: color-mix(in srgb, var(--red, #e0707a) 12%, transparent); }
-.rv-no { width: 44px; flex: none; text-align: right; padding-right: 8px; color: var(--t3, #85858f); opacity: .7; user-select: none; }
+.rv-no { width: 44px; flex: none; text-align: right; padding-right: 8px; color: var(--t3, #85858f); user-select: none; }
 .rv-sign { width: 16px; flex: none; text-align: center; user-select: none; }
 .rv-ln.add .rv-sign { color: var(--green, #6fcf97); } .rv-ln.del .rv-sign { color: var(--red, #e0707a); }
 .rv-main.rej .rv-ln.add .rv-txt { text-decoration: line-through; opacity: .6; }
 .rv-txt { padding-right: 16px; }
-.rv-keys { display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 16px; border-top: 1px solid var(--line, #1c1c20); color: var(--t2, #a0a0a8); font-size: 11.5px; }
+.rv-keys { display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 16px; border-top: 1px solid var(--line, #1c1c20); color: var(--t2, #a0a0a8); font-size: var(--fs-s); }
 .rv-keys .rv-dim { margin-left: auto; }
 @media (prefers-reduced-motion: reduce) { .rv { animation: none; } }
 `;

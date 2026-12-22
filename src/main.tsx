@@ -10,6 +10,7 @@ import { Panel } from "./Panel";
 import { QuickPrompt } from "./quickPrompt";
 import "./modern.css";
 import "./skins.css";
+import "./studio.css";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { applyPrefs, loadPrefs } from "./prefs";
 import { applyContrast, installErrorCapture, labelIconButtons } from "./prUi";

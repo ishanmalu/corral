@@ -96,7 +96,7 @@ pub(crate) fn append(path: &Path, e: &Event) {
 }
 
 pub(crate) fn read_events(path: &Path) -> Vec<Event> {
-    std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    crate::store::read_lines(path)
 }
 
 fn day_str(ms: u64) -> String {
@@ -306,9 +306,9 @@ mod tests {
         let names = HashMap::from([("p1".to_string(), "Max".to_string()), ("p2".to_string(), "Acme".to_string())]);
         let today = (now / 86_400_000) as u32;
         let day_turns = vec![DayTurns { day: today, agent: "claude".into(), n: 5 }, DayTurns { day: today - 1, agent: "codex".into(), n: 3 }, DayTurns { day: today - 10, agent: "claude".into(), n: 99 }];
-        let rows = vec![("Max".to_string(), row("2026-11-27", "opus", "kulku", 100)), ("Max".to_string(), row("2026-11-27", "sonnet", "api", 50)), ("Acme".to_string(), row("2026-11-10", "opus", "old", 999))];
+        let rows = vec![("Max".to_string(), row("2026-11-27", "opus", "ferry", 100)), ("Max".to_string(), row("2026-11-27", "sonnet", "api", 50)), ("Acme".to_string(), row("2026-11-10", "opus", "old", 999))];
         let commits = vec![ChatCommits { chat: "c1".into(), title: "a".into(), commits: 3 }, ChatCommits { chat: "c2".into(), title: "b".into(), commits: 0 }];
-        let cp = HashMap::from([("c".to_string(), "kulku".to_string())]);
+        let cp = HashMap::from([("c".to_string(), "ferry".to_string())]);
         let r = aggregate(Inputs { chat_project: &cp, now, tz_offset: 0, events: &events, names: &names, day_turns: &day_turns, rows: &rows, commits });
         assert_eq!(r.turns, 8);
         assert_eq!(r.turns_by_agent[0].key, "claude");
@@ -326,8 +326,8 @@ mod tests {
         assert_eq!(r.hours[10], 1);
         // Three turns in the week, in three different 10-minute slots.
         assert_eq!(r.active_minutes, 30);
-        assert_eq!(r.minutes_by_project[0].key, "kulku");
-        assert_eq!(r.project_models.iter().find(|p| p.0 == "kulku").unwrap().1[0].0, "opus");
+        assert_eq!(r.minutes_by_project[0].key, "ferry");
+        assert_eq!(r.project_models.iter().find(|p| p.0 == "ferry").unwrap().1[0].0, "opus");
     }
 
     #[test]

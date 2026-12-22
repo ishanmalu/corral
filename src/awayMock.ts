@@ -20,7 +20,7 @@ export function awayMock(cmd: string, a: any): unknown {
   switch (cmd) {
     case "keep_awake_get": return awake;
     case "keep_awake_set": awake = { ...awake, on: a.on, held: a.on }; return awake;
-    case "safety_get": return (safety ??= { enabled: false, global: defaults(), projects: { "/Users/me/code/kulku": { allow: ["Bash(make*)"], ask: [] } } });
+    case "safety_get": return (safety ??= { enabled: false, global: defaults(), projects: { "/Users/me/code/ferry": { allow: ["Bash(make*)"], ask: [] } } });
     case "safety_set": safety = a.prefs; return safety;
     case "safety_defaults": return defaults();
     case "chat_checkpoints": return cks(a.id);
@@ -32,9 +32,9 @@ export function awayMock(cmd: string, a: any): unknown {
       pinged = true;
       return {
         since: now - 7 * 60 * M,
-        finished: [{ at: now - 2 * 60 * M, kind: "finished", chatId: "c1", title: "kulku", detail: "" }, { at: now - 3 * 60 * M, kind: "finished", chatId: "", title: "Add dark mode", detail: "task ready for review" }],
+        finished: [{ at: now - 2 * 60 * M, kind: "finished", chatId: "c1", title: "ferry", detail: "" }, { at: now - 3 * 60 * M, kind: "finished", chatId: "", title: "Add dark mode", detail: "task ready for review" }],
         failed: [{ at: now - 4 * 60 * M, kind: "failed", chatId: "c3", title: "api", detail: "task's check failed" }],
-        needs: [{ at: now - 30 * M, kind: "needs", chatId: "c2", title: "seedscape", detail: "Bash: git push origin main" }],
+        needs: [{ at: now - 30 * M, kind: "needs", chatId: "c2", title: "meadow", detail: "Bash: git push origin main" }],
       };
     case "away_summary": return { since: now, finished: [], failed: [], needs: [] };
   }

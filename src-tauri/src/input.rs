@@ -95,7 +95,8 @@ pub fn stop(app: &AppHandle) {
 
 /// Saves a pasted image (base64) as an owner-only file in Corral's data folder
 /// and returns its path, so it can be typed into a terminal chat.
-pub fn save_paste(data: &Path, b64: &str, ext: &str) -> Result<String, String> {
+/// Kept in the chat's own folder, so deleting the chat deletes them.
+pub fn save_paste(data: &Path, chat: &str, b64: &str, ext: &str) -> Result<String, String> {
     let ext = match ext {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "tiff" => ext,
         _ => "png",
@@ -104,7 +105,10 @@ pub fn save_paste(data: &Path, b64: &str, ext: &str) -> Result<String, String> {
     if bytes.len() > 50 * 1024 * 1024 {
         return Err("That image is too big to paste (over 50 MB).".into());
     }
-    let dir = data.join("pastes");
+    if chat.is_empty() || !chat.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Unknown chat".into());
+    }
+    let dir = data.join("pastes").join(chat);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -131,7 +135,7 @@ mod tests {
     #[test]
     fn paste_is_owner_only_and_typed() {
         let dir = std::env::temp_dir().join(format!("corral-paste-{}", std::process::id()));
-        let p = save_paste(&dir, &STANDARD.encode([1u8, 2, 3]), "exe").unwrap();
+        let p = save_paste(&dir, "c1", &STANDARD.encode([1u8, 2, 3]), "exe").unwrap();
         assert!(p.ends_with(".png"));
         assert_eq!(std::fs::read(&p).unwrap(), vec![1, 2, 3]);
         #[cfg(unix)]
@@ -139,7 +143,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        assert!(save_paste(&dir, "not base64!!", "png").is_err());
+        assert!(save_paste(&dir, "c1", "not base64!!", "png").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -33,6 +33,9 @@ export function QuickPrompt() {
   const [target, setTarget] = useState<Target | null>(null);
   const [profileId, setProfileId] = useState<string>("");
   const [text, setText] = useState("");
+  const unsent = useRef("");
+  unsent.current = text.trim();
+  const sending = useRef(false);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -44,11 +47,11 @@ export function QuickPrompt() {
     const s = await api.state();
     setSnap(s);
     setErr(null);
-    setBusy(false);
     const cur = currentChat();
     const live = s.chats.filter((c) => !c.archived && !c.model);
     setTarget((t) => {
-      if (t?.kind === "chat" && live.some((c) => c.id === t.id) && !from) return t;
+      // Unsent text stays with the chat it was written for; otherwise it's the chat you're in now.
+      if (unsent.current && (t?.kind === "new" || (t && live.some((c) => c.id === t.id)))) return t;
       const c = live.find((x) => x.id === cur) ?? [...live].sort((a, b) => b.lastActive - a.lastActive)[0];
       return c ? { kind: "chat", id: c.id } : { kind: "new", folder: s.home };
     });
@@ -78,7 +81,8 @@ export function QuickPrompt() {
 
   const send = async (openAfter: boolean) => {
     const t = text.trim();
-    if (!t || !target || busy) return;
+    if (!t || !target || sending.current) return;
+    sending.current = true;
     setBusy(true);
     setErr(null);
     try {
@@ -87,6 +91,8 @@ export function QuickPrompt() {
       else {
         if (!profileId) throw "Add an account first.";
         id = (await api.createChat(profileId, target.folder, false)).id;
+        setTarget({ kind: "chat", id }); // trying again uses this chat, not another new one
+        api.state().then(setSnap).catch(() => {});
       }
       await api.sendPrompt(id, t);
       setText("");
@@ -95,6 +101,7 @@ export function QuickPrompt() {
     } catch (e) {
       setErr(String(e));
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
@@ -169,6 +176,7 @@ export function QuickPrompt() {
           value={text}
           placeholder={target?.kind === "new" ? "What should the new chat do?" : "Send a prompt…"}
           spellCheck={false}
+          readOnly={busy}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(e.metaKey); }

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Profile, type Snapshot } from "./api";
 import { logoFor, PixelLogo } from "./Logo";
+import { usePage } from "./usePage";
 
 const KEY = "corral.welcomed";
 
@@ -33,6 +34,13 @@ interface Props {
 // First run: get Claude Code installed, sign in, learn three keys.
 export function Welcome({ snap, profiles, onInstall, onSignIn, onAddAccount, onRefresh, onDone }: Props) {
   const [checking, setChecking] = useState(false);
+  const page = useRef<HTMLDivElement>(null);
+  usePage(page);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) onDone(); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  });
   const claude = snap.agents.find((a) => a.id === "claude");
   const installed = snap.agentsFound?.claude === true;
   const accounts = profiles.filter((p) => p.agent === "claude");
@@ -49,7 +57,7 @@ export function Welcome({ snap, profiles, onInstall, onSignIn, onAddAccount, onR
 
   return (
     <div className="overlay welcome-scrim">
-      <div className="welcome">
+      <div className="welcome" ref={page} role="dialog" aria-modal="true" aria-label="Welcome to Corral">
         <div className="w-head">
           <PixelLogo id="claude" size={22} />
           <div>

@@ -1,6 +1,7 @@
 // Model and permission mode for one chat, from its header.
 import { useEffect, useRef, useState } from "react";
 import { api, type Chat } from "./api";
+import * as T from "./terms";
 
 const MODELS: [string, string, string][] = [
   ["", "Account default", "Whatever this account uses"],
@@ -9,14 +10,14 @@ const MODELS: [string, string, string][] = [
   ["haiku", "Haiku", "Quickest, cheapest"],
   ["opusplan", "Opus plan", "Opus plans, Sonnet builds"],
 ];
-const MODES: [string, string, string][] = [
+export const MODES: [string, string, string][] = [
   ["manual", "Ask first", "Asks before edits and commands"],
   ["acceptEdits", "Accept edits", "Edits freely, asks before commands"],
   ["plan", "Plan only", "Reads and plans, changes nothing"],
   ["auto", "Auto", "Decides what's safe to run on its own"],
 ];
 
-export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean; say: (m: string) => void }) {
+export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean; say: (m: string) => void; onChanged?: () => void }) {
   const { chat } = props;
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number }>({ top: 0, right: 0 });
@@ -43,8 +44,11 @@ export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean
     setOpen(false);
     try {
       await api.chatOptions(chat.id, { model: m });
+      props.onChanged?.();
       if (!chat.structured && props.running) {
-        if (props.idle) {
+        // Typed in after your own unsent words, it would send them.
+        if (props.idle && T.hasDraft(chat.id)) props.say(`Model saved. You have unsent text in this chat: send or clear it, then type /model ${m || "default"} to switch now.`);
+        else if (props.idle) {
           await api.write(chat.id, `/model ${m || "default"}\r`);
           props.say(`Switched to ${MODELS.find((x) => x[0] === m)?.[1]}`);
         } else props.say("Model saved: it switches when this turn ends and the chat restarts");
@@ -55,6 +59,7 @@ export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean
     setOpen(false);
     try {
       await api.chatOptions(chat.id, { mode: m });
+      props.onChanged?.();
       props.say(chat.structured ? `${MODES.find((x) => x[0] === m)?.[1]} from your next message` : props.running ? "Mode saved: applies when this chat next starts" : `${MODES.find((x) => x[0] === m)?.[1]} for this chat`);
     } catch (e) { props.say(String(e)); }
   };

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseSlash, slashItems } from "./slash";
+import { parseBudget, parseSlash, slashItems } from "./slash";
 
 test("parses /cmd args", () => {
   expect(parseSlash("/queue run the tests")).toEqual({ name: "queue", args: "run the tests" });
@@ -22,4 +22,12 @@ test("lists by prefix, runs with args", () => {
   expect(got.pop()).toEqual(["tests", "unit only"]);
   expect(slashItems("/compact", [], false, () => {})![0].disabled).toBe(true);
   expect(slashItems("hello", [], true, () => {})).toBeNull();
+});
+
+test("reads a budget", () => {
+  expect(parseBudget("200k")).toEqual({ tokens: 200_000, pct: null });
+  expect(parseBudget("1.5m")).toEqual({ tokens: 1_500_000, pct: null });
+  expect(parseBudget(" 250,000 ")).toEqual({ tokens: 250_000, pct: null });
+  expect(parseBudget("5%")).toEqual({ tokens: null, pct: 5 });
+  for (const bad of ["", "0", "0%", "150%", "lots", "5x", "k", "-3k"]) expect(parseBudget(bad)).toBeNull();
 });

@@ -5,7 +5,7 @@
 //! CSRF: on top of the Origin check and the JSON-only body, every write here also
 //! needs an `X-Corral: 1` header. A cross-site page can't send a custom header
 //! without a CORS preflight, which this server never approves.
-use super::{body, err, header_val, json, lock, tail, Resp};
+use super::{body, body_up_to, err, header_val, json, lock, tail, Resp};
 use crate::{safe_id, Core};
 use std::sync::Arc;
 
@@ -86,6 +86,12 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
             if safe_id(id).is_err() || core.chat_profile(id).is_none_or(|p| p.agent != "claude") {
                 return Some(err(403, "Answers go to Claude chats only."));
             }
+            // Only the question the phone was shown. Older phone apps don't say which.
+            if let Some(n) = b.get("since").and_then(|v| v.as_u64()) {
+                if open_question(core, id).and_then(|q| q["since"].as_u64()) != Some(n) {
+                    return Some(err(409, "That question changed. Have another look."));
+                }
+            }
             let keys: Vec<&str> = b.get("keys").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|k| k.as_str()).collect()).unwrap_or_default();
             match answer_bytes(&keys) {
                 Some(bytes) => match core.write(id, &bytes) {
@@ -113,6 +119,31 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
                 }
             }
         }
+        (Post, "/api/tasks/remove") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            // Only what hasn't started: a running task's chat would be left without its card.
+            if !core.task(id).is_ok_and(|t| t.status == crate::tasks::TODO) {
+                return Some(err(400, "Only tasks that haven't started can be removed here."));
+            }
+            match core.task_delete(id) {
+                Ok(()) => json(200, &serde_json::json!({ "ok": true })),
+                Err(e) => err(400, &e),
+            }
+        }
+        (Post, "/api/tasks/continue") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            match core.left_continue(b.get("chat").and_then(|v| v.as_str()).unwrap_or("")) {
+                Ok(n) => json(200, &serde_json::json!({ "ok": true, "started": n })),
+                Err(e) => err(400, &e),
+            }
+        }
         (Get, "/api/agents") => {
             let saved: Vec<_> = core.templates().into_iter().map(|t| serde_json::json!({ "id": t.id, "name": t.name, "agent": t.agent, "folder": t.folder, "schedule": t.schedule, "model": t.model })).collect();
             json(200, &serde_json::json!({ "agents": saved, "runs": core.agent_runs().into_iter().take(20).collect::<Vec<_>>() }))
@@ -132,6 +163,45 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
                 Some(_) => err(400, "That agent asks for a folder; start it on your Mac."),
                 None => err(404, "No such agent."),
             }
+        }
+        (Get, "/api/news") => json(200, &serde_json::to_value(crate::news::get(&core.data_dir, query(req.url(), "fresh") == Some("1"))).unwrap_or_default()),
+        (Get, "/api/designs") => json(200, &serde_json::json!({ "designs": core.designs(), "designers": designers(core).iter().map(|p| serde_json::json!({ "id": p.id, "name": p.name, "agent": p.agent, "color": p.color })).collect::<Vec<_>>() })),
+        (Get, p) if p.starts_with("/api/designs/") => match core.design_get(&p["/api/designs/".len()..]) {
+            Some(m) => json(200, &serde_json::json!({ "html": crate::designs::frame_doc(&m), "before": m.meta.before, "width": m.ask.width, "part": m.ask.part, "pad": m.html.len() != crate::designs::frame_doc(&m).len() })),
+            None => err(404, "That design is gone. Make it again."),
+        },
+        (Post, "/api/designs/make") => {
+            // Room for one picture of the screen to redesign.
+            let b = match body_up_to(req, 6 * 1024 * 1024) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            match design_from_phone(core, &b) {
+                Ok(n) => json(202, &serde_json::json!({ "ok": true, "started": n })),
+                Err(e) => err(400, &e),
+            }
+        }
+        (Post, "/api/designs/keep") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            let s = |k: &str| b.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            // The chat's own project, so the phone can't write a file anywhere else.
+            let folder = lock(&core.db).chats.iter().find(|c| c.id == s("chat")).map(|c| c.cwd.clone());
+            let Some(folder) = folder.filter(|_| core.chat_profile(s("chat")).is_some_and(|p| !matches!(p.agent.as_str(), "shell" | "ssh"))) else { return Some(err(400, "Pick an agent chat.")) };
+            match core.design_keep(s("id"), &folder) {
+                Ok((path, message)) => json(200, &serde_json::json!({ "ok": true, "path": path, "message": message })),
+                Err(e) => err(400, &e),
+            }
+        }
+        (Post, "/api/designs/remove") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            core.design_remove(b.get("id").and_then(|v| v.as_str()).unwrap_or(""));
+            json(200, &serde_json::json!({ "ok": true }))
         }
         (Get, "/api/folders") => json(200, &serde_json::json!({ "folders": known_folders(core) })),
         (Get, "/api/activity") => json(200, &serde_json::json!({ "activity": core.brain_activity() })),
@@ -195,6 +265,55 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
     })
 }
 
+/// Accounts that can design without tools or a key.
+fn designers(core: &Core) -> Vec<crate::Profile> {
+    lock(&core.db).profiles.iter().filter(|p| crate::design::HEADLESS.contains(&p.agent.as_str())).cloned().collect()
+}
+
+/// Starts the options the phone asked for: your own accounts only, never an API key.
+fn design_from_phone(core: &Arc<Core>, b: &serde_json::Value) -> Result<usize, String> {
+    let s = |k: &str| b.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let request = s("request").trim();
+    if request.is_empty() || request.len() > 8000 {
+        return Err("Say what you'd like.".into());
+    }
+    let like = if s("like").is_empty() { None } else { Some(core.design_get(s("like")).ok_or("That design is gone. Make it again.")?) };
+    let who = designers(core).into_iter().find(|p| p.id == s("account")).ok_or("Pick who designs it.")?;
+    let image = b.get("image").and_then(|v| v.as_str()).map(String::from).or_else(|| like.as_ref().and_then(|l| l.meta.before.clone()));
+    if let Some(i) = &image {
+        if !(i.starts_with("data:image/jpeg;base64,") || i.starts_with("data:image/png;base64,")) {
+            return Err("That picture can't be read.".into());
+        }
+    }
+    if like.is_none() && image.is_some() && who.agent == "copilot" {
+        return Err("Copilot can't look at pictures. Pick a Claude or Codex account.".into());
+    }
+    let count = b.get("count").and_then(|v| v.as_u64()).unwrap_or(3).clamp(1, 6) as usize;
+    let (part, width) = like.as_ref().map(|l| (l.ask.part, l.ask.width)).unwrap_or((false, b.get("width").and_then(|v| v.as_u64()).unwrap_or(390).clamp(320, 1600) as u32));
+    let ask = crate::design::UiAsk {
+        provider: format!("{}{}", crate::design::ACCOUNT, who.id),
+        request: request.into(),
+        context: like.as_ref().map(|l| format!("The option they liked. Stay close to it and push it further:\n{}", l.html)).unwrap_or_default(),
+        scope: if part { "part" } else { "page" }.into(),
+        width,
+        // With a liked option its HTML is the guide; the picture is only kept to compare with.
+        image: image.clone().filter(|_| like.is_none()),
+        ..Default::default()
+    };
+    let old = like.map(|l| l.meta).unwrap_or_default();
+    let group = crate::new_id();
+    let mut started = 0;
+    for n in 0..count {
+        let meta = crate::designs::Meta { label: who.name.clone(), group: group.clone(), before: image.clone(), phone: true, backdrop: old.backdrop.clone(), font: old.font.clone() };
+        match core.design_start(crate::design::UiAsk { n, ..ask.clone() }, meta) {
+            Ok(_) => started += 1,
+            Err(e) if started == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(started)
+}
+
 /// Picker keys a phone may send to answer a question: digits, arrows, space, tab and enter. Nothing else.
 fn answer_bytes(keys: &[&str]) -> Option<Vec<u8>> {
     if keys.is_empty() || keys.len() > 40 {
@@ -242,7 +361,13 @@ fn open_question(core: &Core, id: &str) -> Option<serde_json::Value> {
     if path.extension()? != "jsonl" || !path.components().any(|c| c.as_os_str() == "projects") {
         return None;
     }
-    let body = std::fs::read_to_string(path).ok()?;
+    // An open question is near the end; logs can be over 100 MB.
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(len.saturating_sub(4 << 20))).ok()?;
+    let mut body = vec![];
+    std::io::Read::read_to_end(&mut f, &mut body).ok()?;
+    let body = String::from_utf8_lossy(&body);
     let mut ask: Option<(String, serde_json::Value)> = None;
     for line in body.lines() {
         if !line.contains("AskUserQuestion") && !line.contains("tool_result") {
@@ -259,8 +384,11 @@ fn open_question(core: &Core, id: &str) -> Option<serde_json::Value> {
             }
         }
     }
-    let (_, input) = ask?;
-    input.get("questions").and_then(|q| q.as_array()).and_then(|q| q.first()).cloned()
+    let (tool, input) = ask?;
+    let mut q = input.get("questions")?.as_array()?.first()?.clone();
+    // Names this question, so a late answer can't land on the next one (53 bits: exact in JSON).
+    q["since"] = (u64::from_str_radix(&rev(&tool), 16).ok()? >> 11).into();
+    Some(q)
 }
 
 #[cfg(test)]
@@ -295,13 +423,13 @@ mod tests {
         let code = load(&dir).code;
         let ok = ureq::post(&format!("{base}/api/pair")).set("X-Corral", "1").send_json(serde_json::json!({ "code": code })).unwrap();
         let cookie = ok.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
-        let gets = ["/api/limits", "/api/tasks", "/api/live/abc", "/api/folders", "/api/agents"];
-        let posts = ["/api/continue-all", "/api/tasks/start", "/api/tasks/add", "/api/tasks/done", "/api/stop", "/api/agents/run"];
+        let gets = ["/api/designs", "/api/limits", "/api/tasks", "/api/live/abc", "/api/folders", "/api/agents"];
+        let posts = ["/api/continue-all", "/api/tasks/start", "/api/tasks/continue", "/api/tasks/remove", "/api/tasks/add", "/api/tasks/done", "/api/stop", "/api/agents/run", "/api/designs/make", "/api/designs/keep", "/api/designs/remove"];
 
         // No cookie / wrong cookie.
         for p in gets {
             assert_eq!(status(ureq::get(&format!("{base}{p}")).call()), 401, "{p} needs auth");
-            if p != "/api/agents" {
+            if p != "/api/agents" && p != "/api/designs" {
                 // (wrong cookies count toward the 5-a-minute lockout; four is enough here)
                 assert_eq!(status(ureq::get(&format!("{base}{p}")).set("Cookie", "corral_s=wrong").call()), 401);
             }

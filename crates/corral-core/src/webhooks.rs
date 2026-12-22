@@ -60,7 +60,7 @@ fn file_lock() -> &'static Mutex<()> {
 }
 
 pub fn load(dir: &Path) -> Config {
-    std::fs::read_to_string(path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    crate::store::read_json(&path(dir))
 }
 
 /// `https://hooks.slack.com/…` → `hooks.slack.com/…a1b2`. Empty stays empty.

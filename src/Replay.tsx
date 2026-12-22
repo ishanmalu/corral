@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Chat } from "./api";
 import { short } from "./usage";
 import { insightsApi, type FileEdit, type Replay as R, type Step } from "./insightsApi";
+import { usePage } from "./usePage";
 import "./insights.css";
 
 const ICON: Record<Step["kind"], string> = { user: "›", assistant: "⏺", thinking: "∴", tool: "⚒", result: "⎿" };
@@ -22,6 +23,8 @@ function EditDiff(props: { e: FileEdit }) {
 
 /** A Claude chat's session as a timeline. ←/→ or the slider scrub; click an edit to see its diff. */
 export function Replay(props: { chat: Chat; onClose: () => void }) {
+  const page = useRef<HTMLDivElement>(null);
+  usePage(page);
   const [r, setR] = useState<R | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [at, setAt] = useState(0);
@@ -50,7 +53,7 @@ export function Replay(props: { chat: Chat; onClose: () => void }) {
   const cur = r?.steps[at];
   return (
     <div className="ins-scrim" onMouseDown={props.onClose}>
-      <div className="ins-sheet rp" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Session replay">
+      <div className="ins-sheet rp" onMouseDown={(e) => e.stopPropagation()} ref={page} role="dialog" aria-modal="true" aria-label="Session replay">
         <div className="c-head">
           <span>Replay · {props.chat.title}</span>
           {r && <span className="dim small">{n} steps · {short(r.total.input + r.total.output + r.total.cacheWrite + r.total.cacheRead)} tokens{r.truncated ? " · first part only" : ""}</span>}

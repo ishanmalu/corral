@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Corral · All your coding agents in one Mac app</title>
 <meta name="description" content="Run Claude Code, Codex, Gemini and any model across all your accounts in one Mac app. Every plan's limits in view, agents on a schedule, approvals from your phone, and an autopilot that continues when a limit resets.">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#0a0b11">
 <meta name="color-scheme" content="dark">
 <meta property="og:title" content="Corral · All your coding agents in one Mac app">
 <meta property="og:description" content="Every coding agent and model across every account, limits in view, agents on a schedule and approvals from your phone.">
@@ -20,7 +20,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
 <style>
 :root {
-  --bg: #000; --ink: #f5f5f7; --mute: #a1a1a6; --dim: #6e6e73; --line: #ffffff14;
+  --bg: #000; --ink: #f5f5f7; --mute: #a1a1a6; --dim: #6e6e73; --line: color-mix(in srgb, var(--ink) 8%, transparent);
   --card: #0c0c0e; --card2: #151518;
   --a: #7c9cff; --a-ink: #060a1f; --glow: #7c9cff2a;
   --o: #f2a65a; --g: #3ddc84; --b: #6f8dff; --r: #ff7a59;
@@ -33,7 +33,7 @@ section[id] { scroll-margin-top: 64px; }
 @supports (-webkit-hyphens: none) { html { scroll-behavior: smooth; } }
 body { background: var(--bg); color: var(--ink); font: 400 17px/1.47 Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
 a { color: inherit; text-decoration: none; }
-code, pre, .mono { font-family: "Geist Mono", ui-monospace, Menlo, monospace; }
+code, pre, .mono { font-family: var(--fm); }
 .wrap { width: min(1080px, 100% - 32px); margin: 0 auto; }
 section { padding: 120px 0; }
 h1 { font-size: clamp(44px, 8vw, 92px); line-height: 1.03; letter-spacing: -.045em; font-weight: 600; }
@@ -73,22 +73,22 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600
 /* the window */
 .stage { margin: 72px auto 0; perspective: 1800px; }
 .win { width: min(1040px, 100%); margin: 0 auto; border-radius: 16px; overflow: hidden; background: #0a0a0d; text-align: left;
-  box-shadow: 0 0 0 1px #ffffff1c, 0 50px 120px -30px #000, 0 30px 120px -60px var(--a); }
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 11%, transparent), 0 50px 120px -30px #000, 0 30px 120px -60px var(--a); }
 .js .win { transform: rotateX(12deg) translateY(20px) scale(.96); opacity: .4; transform-origin: 50% 0; transition: transform 1.6s var(--ease), opacity 1.2s var(--ease); }
 .js .win.in { transform: none; opacity: 1; }
-.bar { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #141417; border-bottom: 1px solid #ffffff0f; font-size: 12px; color: var(--mute); }
+.bar { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #141417; border-bottom: 1px solid color-mix(in srgb, var(--ink) 6%, transparent); font-size: 12px; color: var(--mute); }
 .bar > i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; } .bar > i:nth-child(2) { background: #febc2e; } .bar > i:nth-child(3) { background: #28c840; }
 .bar .t { margin-left: 14px; color: var(--ink); font-weight: 500; }
 .bar .sp { flex: 1; }
 .ring { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .ring svg { width: 18px; height: 18px; transform: rotate(-90deg); }
-.ring circle { fill: none; stroke-width: 4; stroke: #ffffff1c; }
+.ring circle { fill: none; stroke-width: 4; stroke: color-mix(in srgb, var(--ink) 11%, transparent); }
 .ring .fg { stroke: var(--c, var(--a)); stroke-linecap: round; stroke-dasharray: 94.25; stroke-dashoffset: calc(94.25 * (1 - var(--v, 0))); transition: stroke-dashoffset 1.6s var(--ease); }
 .app { display: grid; grid-template-columns: 230px 1fr 1fr; height: 470px; font-size: 12.5px; }
-.side { border-right: 1px solid #ffffff10; padding: 14px 10px; background: #0d0d10; display: flex; flex-direction: column; gap: 3px; }
+.side { border-right: 1px solid color-mix(in srgb, var(--ink) 6%, transparent); padding: 14px 10px; background: var(--pop); display: flex; flex-direction: column; gap: 3px; }
 .side small { color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; padding: 4px 9px 7px; }
 .chat { display: grid; grid-template-columns: 14px 1fr; padding: 8px 9px; border-radius: 9px; }
-.chat.on { background: #ffffff0e; }
+.chat.on { background: color-mix(in srgb, var(--ink) 5%, transparent); }
 .chat b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat em { grid-column: 2; font-style: normal; color: var(--dim); font-size: 11px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; background: var(--dim); }
@@ -96,12 +96,12 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600
 .dot.need { background: var(--o); animation: breathe 1.4s ease-in-out infinite; }
 .dot.q { background: var(--a); }
 @keyframes breathe { 50% { opacity: .4; } }
-.pane { position: relative; display: flex; flex-direction: column; min-width: 0; border-right: 1px solid #ffffff0c; }
+.pane { position: relative; display: flex; flex-direction: column; min-width: 0; border-right: 1px solid color-mix(in srgb, var(--ink) 5%, transparent); }
 .pane:last-child { border-right: 0; }
-.ph { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid #ffffff0c; color: var(--mute); font-size: 11.5px; }
+.ph { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid color-mix(in srgb, var(--ink) 5%, transparent); color: var(--mute); font-size: 11.5px; }
 .ph b { color: var(--ink); font-weight: 500; }
-.ph .tag { margin-left: auto; font-size: 10.5px; padding: 2px 8px; border-radius: 99px; background: #ffffff0d; }
-.term { flex: 1; padding: 14px 16px; font: 11.5px/1.7 "Geist Mono", ui-monospace, Menlo, monospace; color: #c9c9d1; overflow: hidden; transition: opacity .5s ease; }
+.ph .tag { margin-left: auto; font-size: 10.5px; padding: 2px 8px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.term { flex: 1; padding: 14px 16px; font: 11.5px/1.7 var(--fm); color: var(--mute); overflow: hidden; transition: opacity .5s ease; }
 .term span { display: block; white-space: pre; opacity: 0; transform: translateY(3px); transition: opacity .35s ease, transform .35s ease; }
 .term span.on { opacity: 1; transform: none; }
 .term.fade { opacity: 0; }
@@ -109,9 +109,9 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600
 .ask { position: absolute; left: 14px; right: 14px; bottom: 14px; padding: 13px 14px; border-radius: 14px; background: #18181d; border: 1px solid #f2a65a55;
   box-shadow: 0 12px 30px #0009; display: grid; gap: 8px; opacity: 0; transform: translateY(14px); transition: opacity .5s var(--ease), transform .5s var(--ease); will-change: transform, opacity; }
 .ask.show { opacity: 1; transform: none; }
-.ask code { font-size: 11.5px; color: #ffd28a; background: #ffffff0a; padding: 6px 9px; border-radius: 7px; }
+.ask code { font-size: 11.5px; color: var(--code); background: color-mix(in srgb, var(--ink) 4%, transparent); padding: 6px 9px; border-radius: 7px; }
 .ask .row { display: flex; gap: 6px; justify-content: flex-end; }
-.ask .row i { font-style: normal; padding: 4px 13px; border-radius: 99px; background: #ffffff12; transition: transform .2s ease; }
+.ask .row i { font-style: normal; padding: 4px 13px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 7%, transparent); transition: transform .2s ease; }
 .ask .row i.ok { background: var(--a); color: var(--a-ink); }
 .ask.tap .row i.ok { transform: scale(.9); }
 
@@ -127,24 +127,24 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600
 .vis > * { position: relative; }
 
 /* menu bar dropdown */
-.menu { width: min(340px, 100%); background: #1c1c21f2; border: 1px solid #ffffff1f; border-radius: 14px; padding: 8px; box-shadow: 0 30px 60px #000a; font-size: 13px; }
+.menu { width: min(340px, 100%); background: #1c1c21f2; border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent); border-radius: 14px; padding: 8px; box-shadow: 0 30px 60px #000a; font-size: 13px; }
 .menu .mh { display: flex; justify-content: space-between; padding: 6px 8px 10px; color: var(--mute); font-size: 12px; }
 .acct { padding: 10px 8px; border-radius: 9px; display: grid; gap: 8px; }
-.acct + .acct { border-top: 1px solid #ffffff0c; }
+.acct + .acct { border-top: 1px solid color-mix(in srgb, var(--ink) 5%, transparent); }
 .acct .top { display: flex; justify-content: space-between; } .acct .top b { font-weight: 500; } .acct .top span { color: var(--dim); font-size: 12px; }
 .meter { display: grid; grid-template-columns: 56px 1fr 38px; gap: 10px; align-items: center; color: var(--mute); font-size: 11.5px; }
-.meter i { height: 6px; border-radius: 99px; background: #ffffff14; overflow: hidden; }
+.meter i { height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
 .meter i::after { content: ""; display: block; height: 100%; width: var(--v); border-radius: inherit; background: var(--c, var(--a)); transform: scaleX(0); transform-origin: left; transition: transform 1.4s var(--ease) var(--d, .2s); }
 .in .meter i::after { transform: none; }
 .meter b { color: var(--ink); font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
 .menu .move { margin: 6px 8px 4px; padding: 8px 10px; border-radius: 8px; background: #7c9cff1c; color: var(--a); font-size: 12px; }
 
 /* timeline */
-.tl { width: min(380px, 100%); border-left: 2px solid #ffffff1a; padding-left: 26px; display: grid; }
+.tl { width: min(380px, 100%); border-left: 2px solid color-mix(in srgb, var(--ink) 10%, transparent); padding-left: 26px; display: grid; }
 .tl div { position: relative; padding: 13px 0; display: flex; gap: 16px; font-size: 15px; color: var(--mute); opacity: 0; transform: translateY(10px); transition: opacity .7s ease, transform .7s ease; }
 .tl div:nth-child(2) { transition-delay: .25s; } .tl div:nth-child(3) { transition-delay: .5s; } .tl div:nth-child(4) { transition-delay: .75s; } .tl div:nth-child(5) { transition-delay: 1s; }
 .in .tl div { opacity: 1; transform: none; }
-.tl div::before { content: ""; position: absolute; left: -33px; top: 19px; width: 12px; height: 12px; border-radius: 50%; background: #111; border: 2px solid #ffffff38; }
+.tl div::before { content: ""; position: absolute; left: -33px; top: 19px; width: 12px; height: 12px; border-radius: 50%; background: #111; border: 2px solid color-mix(in srgb, var(--ink) 22%, transparent); }
 .tl div.a::before { border-color: var(--a); background: #7c9cff33; } .tl div.r::before { border-color: var(--r); }
 .tl em { font-style: normal; color: var(--dim); width: 46px; font-variant-numeric: tabular-nums; flex: none; }
 .tl .a span { color: var(--a); }
@@ -153,33 +153,33 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600
 .asks { width: min(360px, 100%); display: grid; gap: 10px; }
 .asks .ask { position: static; opacity: 1; transform: none; }
 .asks .ask small { color: var(--dim); font-size: 11.5px; }
-.asks .ask:nth-child(2) { border-color: #ffffff1a; opacity: .75; }
+.asks .ask:nth-child(2) { border-color: color-mix(in srgb, var(--ink) 10%, transparent); opacity: .75; }
 
 /* review */
-.diff { width: min(460px, 100%); border-radius: 14px; overflow: hidden; border: 1px solid #ffffff1a; background: #0d0d10; font: 12px/1.75 "Geist Mono", ui-monospace, monospace; }
-.diff .dh { display: flex; justify-content: space-between; padding: 9px 14px; background: #141418; color: var(--mute); font-family: Geist, system-ui, sans-serif; font-size: 12px; }
-.diff .ln { padding: 0 14px; white-space: pre; overflow: hidden; color: #b8b8c0; }
-.diff .add { background: #3ddc8414; color: #9df0c0; } .diff .del { background: #ff7a5914; color: #ffb4a0; }
-.keys { display: flex; gap: 10px; justify-content: center; padding: 14px; border-top: 1px solid #ffffff0f; font-family: Geist, system-ui, sans-serif; font-size: 12px; color: var(--mute); flex-wrap: wrap; }
-.keys kbd { font: 500 12px Geist, system-ui; border: 1px solid #ffffff26; border-bottom-width: 2px; border-radius: 6px; padding: 2px 8px; color: var(--ink); margin-right: 6px; }
+.diff { width: min(460px, 100%); border-radius: 14px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent); background: var(--pop); font: 12px/1.75 var(--fm); }
+.diff .dh { display: flex; justify-content: space-between; padding: 9px 14px; background: var(--fill); color: var(--mute); font-family: var(--ft); font-size: 12px; }
+.diff .ln { padding: 0 14px; white-space: pre; overflow: hidden; color: var(--mute); }
+.diff .add { background: #3ddc8414; color: var(--add); } .diff .del { background: #ff7a5914; color: var(--del); }
+.keys { display: flex; gap: 10px; justify-content: center; padding: 14px; border-top: 1px solid color-mix(in srgb, var(--ink) 6%, transparent); font-family: var(--ft); font-size: 12px; color: var(--mute); flex-wrap: wrap; }
+.keys kbd { font: 500 12px var(--ft); border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent); border-bottom-width: 2px; border-radius: 6px; padding: 2px 8px; color: var(--ink); margin-right: 6px; }
 
 /* lean */
 .lean { width: min(400px, 100%); display: grid; gap: 22px; }
 .lean .row { display: grid; gap: 8px; } .lean .row div { display: flex; justify-content: space-between; color: var(--mute); font-size: 14px; } .lean .row b { color: var(--ink); font-weight: 500; }
-.lean i { height: 14px; border-radius: 99px; background: #ffffff10; overflow: hidden; display: block; }
+.lean i { height: 14px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 6%, transparent); overflow: hidden; display: block; }
 .lean i::after { content: ""; display: block; height: 100%; width: var(--v); background: var(--c, var(--a)); border-radius: inherit; transform: scaleX(0); transform-origin: left; transition: transform 1.6s var(--ease) var(--d, .2s); }
 .in .lean i::after { transform: none; }
 .lean p { color: var(--dim); font-size: 12.5px; }
 
 /* phone */
-.phone { width: 230px; aspect-ratio: 9 / 19; border-radius: 40px; padding: 9px; background: linear-gradient(145deg, #3a3a3c, #1c1c1e 40%, #2c2c2e); box-shadow: 0 0 0 1px #ffffff1a inset, 0 40px 80px -20px #000; }
+.phone { width: 230px; aspect-ratio: 9 / 19; border-radius: 40px; padding: 9px; background: linear-gradient(145deg, #3a3a3c, #1c1c1e 40%, #2c2c2e); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent) inset, 0 40px 80px -20px #000; }
 .phone .s { height: 100%; border-radius: 32px; background: #0b0b0e; padding: 44px 14px 14px; display: grid; align-content: start; gap: 10px; font-size: 12px; position: relative; }
 .phone .s::before { content: ""; position: absolute; top: 10px; left: 50%; translate: -50% 0; width: 70px; height: 20px; border-radius: 12px; background: #000; }
 .phone .s > b { font-size: 18px; letter-spacing: -.02em; }
-.phone .card { background: #17171c; border: 1px solid #ffffff14; border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
+.phone .card { background: #17171c; border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
 .phone .card small { color: var(--dim); }
-.phone .card code { font-size: 10.5px; color: #ffd28a; }
-.phone .card .row { display: flex; gap: 6px; } .phone .card .row i { flex: 1; text-align: center; font-style: normal; padding: 6px; border-radius: 8px; background: #ffffff12; }
+.phone .card code { font-size: 10.5px; color: var(--code); }
+.phone .card .row { display: flex; gap: 6px; } .phone .card .row i { flex: 1; text-align: center; font-style: normal; padding: 6px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .phone .card .row i.ok { background: var(--a); color: var(--a-ink); }
 .phone .note { color: var(--dim); font-size: 11px; display: flex; gap: 6px; align-items: center; }
 .phone .note .dot { margin: 0; }
@@ -201,7 +201,7 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600
 /* bento */
 .bento { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 56px; text-align: left; }
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 26px 24px 28px; transition: border-color .3s, transform .4s var(--ease), opacity .9s var(--ease); }
-.tile:hover { border-color: #ffffff2a; }
+.tile:hover { border-color: color-mix(in srgb, var(--ink) 16%, transparent); }
 .tile .ic { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--glow); color: var(--a); margin-bottom: 18px; }
 .tile .ic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tile p { color: var(--mute); font-size: 15px; margin-top: 6px; line-height: 1.45; }
@@ -231,7 +231,7 @@ h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600
 .faq summary::after { content: "+"; color: var(--mute); font-weight: 300; font-size: 24px; line-height: 1; transition: transform .3s var(--ease); }
 .faq details[open] summary::after { transform: rotate(45deg); }
 .faq p { color: var(--mute); padding: 0 0 22px; font-size: 16px; max-width: 640px; }
-.faq code { font-size: 13px; background: #ffffff0f; border-radius: 5px; padding: 1px 6px; color: var(--ink); }
+.faq code { font-size: 13px; background: color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 5px; padding: 1px 6px; color: var(--ink); }
 
 .close { text-align: center; padding: 140px 0 130px; }
 .close img { width: 76px; height: 76px; margin: 0 auto 26px; display: block; }
@@ -271,22 +271,22 @@ html, body { overflow-x: clip; }
 
 /* agents + compare sections */
 .runs { width: min(460px, 100%); display: grid; gap: 10px; }
-.run { display: flex; align-items: center; gap: 12px; background: #16161bf2; border: 1px solid #ffffff17; border-radius: 14px; padding: 13px 14px; font-size: 14px; box-shadow: 0 18px 40px #0008; }
-.run .d { width: 8px; height: 8px; border-radius: 50%; background: var(--g); box-shadow: 0 0 12px var(--g); flex: none; }
-.run .d.w { background: var(--o); box-shadow: 0 0 12px var(--o); animation: pulse 1.6s ease-in-out infinite; }
-.run b { font-weight: 600; }
-.run small { color: var(--mute); font-size: 12px; display: block; margin-top: 2px; }
-.run .r { margin-left: auto; display: flex; gap: 6px; }
-.run .r span { font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 1px solid #ffffff24; color: var(--ink); }
-.run .r span.p { background: var(--ink); color: #0a0a0c; border-color: var(--ink); font-weight: 600; }
+.runs .run { display: flex; align-items: center; gap: 12px; background: #16161bf2; border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); border-radius: 14px; padding: 13px 14px; font-size: 14px; box-shadow: 0 18px 40px #0008; }
+.runs .run .d { width: 8px; height: 8px; border-radius: 50%; background: var(--g); box-shadow: 0 0 12px var(--g); flex: none; }
+.runs .run .d.w { background: var(--o); box-shadow: 0 0 12px var(--o); animation: pulse 1.6s ease-in-out infinite; }
+.runs .run b { font-weight: 600; }
+.runs .run small { color: var(--mute); font-size: 12px; display: block; margin-top: 2px; }
+.runs .run .r { margin-left: auto; display: flex; gap: 6px; }
+.runs .run .r span { font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); color: var(--ink); }
+.runs .run .r span.p { background: var(--ink); color: var(--a-ink); border-color: var(--ink); font-weight: 600; }
 @keyframes pulse { 50% { opacity: .45; } }
 .lanes { width: min(480px, 100%); display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.lane { background: #16161bf2; border: 1px solid #ffffff17; border-radius: 14px; padding: 14px; font-size: 13px; display: grid; gap: 8px; }
+.lane { background: #16161bf2; border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); border-radius: 14px; padding: 14px; font-size: 13px; display: grid; gap: 8px; }
 .lane.win { border-color: var(--g); box-shadow: 0 0 0 1px var(--g), 0 20px 50px #3ddc8422; }
 .lane .h { display: flex; justify-content: space-between; font-weight: 600; font-size: 14px; }
 .lane .t { color: var(--mute); }
 .lane .ok { color: var(--g); } .lane .no { color: var(--r); }
-.lane .bar { height: 5px; border-radius: 3px; background: #ffffff12; overflow: hidden; }
+.lane .bar { height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 7%, transparent); overflow: hidden; }
 .lane .bar i { display: block; height: 100%; width: var(--v); background: var(--c, var(--a)); border-radius: 3px; }
 .models { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
 .models span { font-size: 13px; color: var(--ink); border: 1px solid var(--line); border-radius: 99px; padding: 5px 12px; }
@@ -377,32 +377,225 @@ html, body { overflow-x: clip; }
 .lk[data-l="nokia"] .lk-side span.on { color: #c3d4a0; }
 #looks .lede { max-width: 680px; margin: 18px auto 0; }
 @media (max-width: 640px) { .lk { grid-template-columns: 1fr; aspect-ratio: auto; } .lk-side { display: none; } .lk-tiles { grid-template-columns: repeat(2, 1fr); } .lk-row { grid-template-columns: 1fr; } }
+
+/* ---------- The site is Corral: wallpaper, glass sidebar, panes, status bar, ⌘K ---------- */
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: var(--wall); }
+body { background: var(--bg); font-family: var(--ft); font-size: 16px; }
+h1, h2, h3 { font-family: var(--fh, inherit); letter-spacing: var(--tr, -.032em); text-wrap: balance; }
+h1 { font-size: clamp(38px, 5vw, 70px); line-height: 1.04; }
+h2 { font-size: clamp(26px, 3.1vw, 40px); line-height: 1.1; }
+h3 { font-size: 16px; letter-spacing: -.01em; }
+.lede { font-size: clamp(17px, 1.5vw, 19px); line-height: 1.5; }
+section { padding: 14px 0; scroll-margin-top: 14px; }
+section[id] { scroll-margin-top: 14px; }
+section.center { padding: 72px 0 14px; }
+:is(a, button, summary):focus-visible { outline: 2px solid var(--a); outline-offset: 3px; border-radius: 8px; }
+
+/* sidebar */
+.dock { display: none; }
+.nav { background: var(--glass); backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5); }
+.nav .wrap { gap: 10px; }
+.kbtn { margin-left: auto; font: inherit; font-size: 14px; color: var(--ink); background: var(--fill); border: 1px solid var(--line); border-radius: var(--rs); padding: 7px 14px; cursor: pointer; }
+.nav .btn { margin-left: 0 !important; }
+.btn { background: var(--a); color: var(--a-ink); border-radius: var(--rs); font-weight: 600; box-shadow: var(--bsh, inset 0 1px 0 #ffffff40); }
+.btn:hover { background: color-mix(in srgb, var(--a) 88%, #fff); }
+.btn.lg { font-size: 16px; padding: 13px 22px; }
+.ghost { color: var(--ink); font-size: 16px; background: var(--fill); border: 1px solid var(--line); border-radius: var(--rs); padding: 12px 20px; }
+.ghost:hover { text-decoration: none; background: var(--fill2); }
+@media (min-width: 1120px) {
+  .nav { display: none; }
+  body { padding-left: 268px; padding-bottom: 34px; }
+  .dock { display: flex; flex-direction: column; position: fixed; z-index: 21; left: 12px; top: 12px; bottom: 46px; width: 244px; background: var(--glass); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); backdrop-filter: blur(24px) saturate(1.6); -webkit-backdrop-filter: blur(24px) saturate(1.6); overflow: hidden; }
+}
+.dk-brand { display: flex; align-items: center; gap: 10px; padding: 8px 16px 10px; font-weight: 600; font-size: 15px; } .dk-brand img { width: 24px; height: 24px; }
+.dk-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; scrollbar-width: none; } .dk-list::-webkit-scrollbar { display: none; }
+.dk-row { display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: var(--rs); font-size: 14px; color: var(--mute); }
+.dk-row:hover { background: var(--fill); color: var(--ink); }
+.dk-row.on { background: var(--sel); color: var(--on, var(--ink)); }
+.dk-foot { border-top: 1px solid var(--line); padding: 8px; display: grid; gap: 2px; }
+.dk-foot button, .dk-foot a:not(.btn) { all: unset; box-sizing: border-box; cursor: pointer; display: flex; justify-content: space-between; align-items: center; height: 30px; padding: 0 10px; border-radius: var(--rs); font-size: 13.5px; color: var(--mute); }
+.dk-foot button:hover, .dk-foot a:not(.btn):hover { background: var(--fill); color: var(--ink); }
+.dk-foot button:focus-visible, .dk-foot a:focus-visible { outline: 2px solid var(--a); }
+.dk-foot kbd { font: 500 11.5px var(--fm); color: var(--dim); }
+
+/* hero: the pen */
+.hero { display: grid; grid-template-columns: 1.12fr .88fr; gap: 24px; align-items: center; text-align: left; padding: 44px 0 0; min-height: min(720px, calc(100svh - 40px)); }
+.hero::before { display: none; }
+.hero .lede { margin: 20px 0 0; max-width: 520px; } .hero .cta { justify-content: flex-start; gap: 10px; margin-top: 28px; }
+.hero .meta { margin-top: 18px; }
+.meta a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
+.grad { background: none; -webkit-background-clip: initial; background-clip: initial; color: inherit; }
+.pen { position: relative; }
+.pen canvas { display: block; width: 100%; aspect-ratio: 1; cursor: pointer; touch-action: manipulation; }
+.penbar { display: flex; align-items: center; gap: 10px; min-height: 46px; margin: 4px auto 0; max-width: 360px; padding: 7px 8px 7px 14px; font-size: 13.5px; color: var(--mute); background: var(--pop); border: 1px solid var(--line); border-radius: var(--r2); }
+.penbar i { width: 8px; height: 8px; border-radius: 50%; background: var(--g); flex: none; } .penbar.need i { background: var(--o); }
+.penbar span { flex: 1; min-width: 0; } .penbar b { color: var(--ink); font-weight: 600; }
+.penbar button { font: 600 13px var(--ft); color: var(--a-ink); background: var(--a); border: 0; border-radius: var(--rs); padding: 7px 14px; cursor: pointer; visibility: hidden; } .penbar.need button { visibility: visible; }
+.penbar button:active, .btn:active, .ghost:active { transform: scale(.97); }
+
+/* panes */
+.stage { margin: 20px auto 14px; }
+.win { width: 100%; background: var(--pop); border-radius: var(--rl); box-shadow: 0 0 0 1px var(--line), var(--sh); }
+.js .win { transform: translateY(24px); }
+.bar { background: var(--fill); border-bottom-color: var(--line); } .side { background: transparent; border-right-color: var(--line); }
+.feat { background: var(--pane); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); grid-template-columns: 1fr 1.08fr; gap: 0; align-items: stretch; overflow: hidden; }
+.pane-h { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 18px; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--fill); border-bottom: 1px solid var(--line); }
+.pane-h .dot { margin: 0; } .pane-h span { font-weight: 400; color: var(--mute); margin-left: auto; }
+.copy { padding: 40px 36px 44px; align-self: center; }
+.copy p { font-size: 16.5px; line-height: 1.55; letter-spacing: 0; margin-top: 14px; } .copy ul { font-size: 15px; margin-top: 18px; }
+.vis { background: var(--well); border: 0; border-left: 1px solid var(--line); border-radius: 0; min-height: 400px; } .vis::before { display: none; }
+.brainvis { min-height: 440px; } .brainvis canvas { height: 100%; min-height: 440px; position: absolute; inset: 0; }
+.menu, .runs .run, .lane, .asks .ask, .diff, .ask { background: var(--pop); border-color: var(--line); box-shadow: var(--sh2); border-radius: var(--r2); }
+.lane.win { box-shadow: 0 0 0 1px var(--g); border-color: var(--g); transform: none; opacity: 1; width: auto; margin: 0; }
+.lane .bar { padding: 0; border: 0; }
+.runs .run .r span, .ask .row i, .keys kbd, .models span, .req span, .looks > span, .copy .looks span { border-radius: var(--rs); }
+.ask .row i.ok, .runs .run .r span.p { background: var(--a); color: var(--a-ink); border-color: transparent; }
+
+/* one list instead of a wall of cards */
+.bento, .priv, .steps { gap: 0; background: var(--pane); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); overflow: hidden; margin-top: 32px; }
+.tile, .priv div, .steps li { background: none; border: 0; border-radius: 0; box-shadow: 0 1px 0 var(--line), 1px 0 0 var(--line); padding: 20px 22px 22px; }
+.tile { display: grid; grid-template-columns: 22px 1fr; column-gap: 12px; align-content: start; } .tile p { grid-column: 2; font-size: 14.5px; margin-top: 4px; }
+.tile .ic { width: 22px; height: 22px; background: none; margin: -1px 0 0; } .tile .ic svg { width: 19px; height: 19px; }
+.tile.wide { grid-column: auto; } .tile:hover { background: var(--fill); }
+.priv b { font-size: 16px; letter-spacing: -.01em; } .steps pre { background: var(--well); }
+.steps li::before { background: var(--fill2); color: var(--ink); border-radius: var(--rs); }
+.faq { background: var(--pane); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); margin-top: 28px; max-width: none; padding: 0 24px; } .faq details:last-child { border: 0; } .faq summary { font-size: 16.5px; padding: 18px 0; }
+#faq { padding-top: 72px; }
+.lk-pick button { border-radius: var(--rs); background: var(--fill); }
+.close { padding: 110px 0 90px; } .close .cta { justify-content: center; } footer { border-color: var(--line); }
+
+/* ⌘K */
+.pal { border: 1px solid var(--line); border-radius: var(--rl); background: var(--solid); color: var(--ink); box-shadow: 0 40px 100px -20px #000a; width: min(560px, calc(100vw - 32px)); padding: 0; margin: 12vh auto auto; overflow: hidden; }
+.pal::backdrop { background: #0007; }
+.pal[open] { animation: palin .18s var(--ease); } @keyframes palin { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+.pal input { width: 100%; font: 400 17px var(--ft); color: var(--ink); background: none; border: 0; border-bottom: 1px solid var(--line); padding: 17px 20px; outline: 0; } .pal input::placeholder { color: var(--dim); }
+.pal ul { list-style: none; max-height: min(400px, 56vh); overflow-y: auto; padding: 8px; }
+.pal li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--rs); font-size: 15px; cursor: pointer; } .pal li span { color: var(--mute); font-size: 13px; }
+.pal li[aria-selected="true"] { background: var(--sel); color: var(--on, var(--ink)); } .pal li[aria-selected="true"] span { color: inherit; opacity: .75; } .pal p { padding: 18px 20px; color: var(--mute); }
+
+@media (max-width: 1119px) { section[id], .stage { scroll-margin-top: 70px; } .nav .links { display: none; } }
+@media (max-width: 900px) {
+  .hero { grid-template-columns: 1fr; padding-top: 40px; min-height: 0; } .pen { max-width: 420px; width: 100%; margin: 0 auto; }
+  .feat { grid-template-columns: 1fr; gap: 0; } .vis { border-left: 0; border-top: 1px solid var(--line); min-height: 320px; } .copy { padding: 28px 22px 30px; }
+}
+@media (max-width: 620px) { h1 { font-size: clamp(36px, 10.6vw, 48px); } .hero .cta > * { flex: 1 1 100%; justify-content: center; text-align: center; } .faq { padding: 0 18px; } .pane-h span { display: none; } }
+@media (min-width: 600px) and (max-width: 900px) and (min-aspect-ratio: 3/4) {
+  .hero { grid-template-columns: 1.1fr .9fr; } .hero h1 { font-size: clamp(34px, 5.6vw, 48px); }
+  .feat { grid-template-columns: 1fr 1fr; gap: 0; } .vis { border-top: 0; border-left: 1px solid var(--line); }
+}
+@media (horizontal-viewport-segments: 2) { .hero { grid-template-columns: env(viewport-segment-width 0 0, 1fr) env(viewport-segment-width 1 0, 1fr); } }
+@media (vertical-viewport-segments: 2) { .hero { min-height: 0; } }
+
+/* the seven looks, for the whole page */
+:root {
+  --ft: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif; --fm: ui-monospace, "SF Mono", "Geist Mono", Menlo, monospace;
+  --bg: #0a0b11; --ink: #f2f3f7; --mute: #adb0bd; --dim: #8b8e9c; --line: #ffffff17; --a: #7c9cff; --a-ink: #070b1e;
+  --fill: #ffffff0b; --fill2: #ffffff16; --sel: #7c9cff2b; --glass: #14161fc2; --pane: #12141cb8; --pop: #171a23f0; --well: #07080d80; --solid: #171a23;
+  --code: #ffd28a; --add: #9df0c0; --del: #ffb4a0; --rl: 18px; --r2: 13px; --rs: 9px;
+  --sh: 0 24px 60px -34px #000, inset 0 1px 0 #ffffff12; --sh2: 0 16px 36px -18px #000c;
+  --wall: radial-gradient(52% 58% at 6% 0%, #2b3f8a80, transparent), radial-gradient(44% 52% at 100% 4%, #7a2a6c70, transparent), radial-gradient(60% 50% at 76% 106%, #0d6b6a70, transparent);
+}
+:root[data-l="glass"] { --bg: #05060a; --a: #3b9bff; --a-ink: #00132b; --sel: #3b9bff38; --glass: #ffffff14; --pane: #ffffff0f; --pop: #20232ee8; --line: #ffffff26; --rl: 26px; --r2: 18px; --rs: 99px;
+  --sh: 0 30px 70px -34px #000, inset 0 1px 0 #ffffff33;
+  --wall: radial-gradient(50% 60% at 8% 0%, #3b5bdba8, transparent), radial-gradient(46% 58% at 100% 20%, #d63384a0, transparent), radial-gradient(56% 56% at 55% 108%, #0ca678a0, transparent); }
+:root:is([data-l="glasswhite"], [data-l="vintage"], [data-l="win95"], [data-l="nokia"]) { color-scheme: light; --code: #7a4b00; --add: #0b6b3a; --del: #a32a12; --o: #b4600a; --g: #14804a; --b: #3355cc; --r: #b93a1c; }
+:root[data-l="glasswhite"] { --bg: #f2f3f8; --ink: #16171c; --mute: #4b4e5a; --dim: #62656f; --line: #0000001c; --a: #0066d6; --a-ink: #fff; --fill: #0000000a; --fill2: #00000014; --sel: #0066d622; --glass: #ffffffa6; --pane: #ffffffa0; --pop: #fffffff0; --well: #ffffff66; --solid: #fff; --rl: 26px; --r2: 18px; --rs: 99px;
+  --sh: 0 24px 60px -36px #2a3a6680, inset 0 1px 0 #fff; --sh2: 0 14px 30px -18px #2a3a6660;
+  --wall: radial-gradient(50% 60% at 8% 0%, #a5c8ff, transparent), radial-gradient(46% 58% at 100% 20%, #ffc2e2, transparent), radial-gradient(56% 56% at 55% 108%, #b8f0e4, transparent); }
+:root[data-l="vintage"] { --ft: "American Typewriter", "Courier New", Georgia, serif; --tr: -.02em; --bg: #f1e8d4; --ink: #2b2118; --mute: #5a4a38; --dim: #6b5a46; --line: #2b211845; --a: #96481f; --a-ink: #fff8ea; --fill: #2b21180d; --fill2: #2b21181c; --sel: #96481f26; --glass: #ebdfc6; --pane: #f7f0df; --pop: #fbf6ea; --well: #ebdfc6; --solid: #fbf6ea; --rl: 4px; --r2: 3px; --rs: 3px; --sh: 4px 4px 0 #2b211826; --sh2: 3px 3px 0 #2b211826; --bsh: 2px 2px 0 #2b211855; --wall: none; }
+:root[data-l="win11"] { --ft: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; --bg: #1b1b1d; --ink: #fff; --mute: #c8c8c8; --dim: #a0a0a0; --line: #ffffff14; --a: #4cc2ff; --a-ink: #00202f; --fill: #ffffff0a; --fill2: #ffffff17; --sel: #ffffff14; --glass: #202022e0; --pane: #262628; --pop: #2e2e31; --well: #1d1d1f; --solid: #2b2b2d; --rl: 8px; --r2: 7px; --rs: 5px; --sh: 0 8px 24px -14px #000; --sh2: 0 6px 16px -10px #000;
+  --wall: radial-gradient(60% 70% at 80% 110%, #0a4d8c90, transparent), radial-gradient(40% 40% at 10% 0%, #12395f80, transparent); }
+:root[data-l="win11"] .dk-row.on { box-shadow: inset 3px 0 0 var(--a); }
+:root[data-l="win95"] { --ft: "MS Sans Serif", Tahoma, Geneva, sans-serif; --tr: -.02em; --bg: #006e6e; --ink: #000; --mute: #222; --dim: #3c3c3c; --line: #808080; --a: #000080; --a-ink: #fff; --fill: #00000010; --fill2: #0000001c; --sel: #000080; --on: #fff; --glass: #c0c0c0; --pane: #c0c0c0; --pop: #d4d0c8; --well: #fff; --solid: #c0c0c0; --rl: 0px; --r2: 0px; --rs: 0px; --wall: none;
+  --bev: inset 1px 1px 0 #fff, inset -1px -1px 0 #000, inset 2px 2px 0 #dfdfdf, inset -2px -2px 0 #808080; --sh: var(--bev); --sh2: var(--bev); --bsh: var(--bev); }
+:root[data-l="win95"] .pane-h { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; margin: 3px 3px 0; height: 32px; padding: 0 10px; } :root[data-l="win95"] .pane-h span { color: #fff; }
+:root[data-l="win95"] .btn, :root[data-l="win95"] .ghost { background: #c0c0c0; color: #000; box-shadow: var(--bev); border: 0; }
+:root[data-l="win95"] :is(.hero, .center, .close, #faq) > :is(div:first-child, h2, .lede, .meta), :root[data-l="win95"] footer, :root[data-l="win95"] .hero :is(h1, .lede, .lede b, .meta), :root[data-l="win95"] .lk-note { color: #fff; }
+:root[data-l="nokia"] { --ft: Silkscreen, ui-monospace, Menlo, monospace; --fm: Silkscreen, ui-monospace, monospace; --tr: -.04em; --bg: #c3d4a0; --ink: #1b2410; --mute: #2c3a1c; --dim: #36452a; --line: #1b2410; --a: #1b2410; --a-ink: #c3d4a0; --fill: #1b241012; --fill2: #1b241024; --sel: #1b2410; --on: #c3d4a0; --glass: #b7c995; --pane: #c3d4a0; --pop: #cbdba9; --well: #b7c995; --solid: #c3d4a0; --rl: 0px; --r2: 0px; --rs: 0px; --sh: none; --sh2: none; --bsh: none; --code: #1b2410; --add: #1b2410; --del: #1b2410; --o: #1b2410; --g: #1b2410; --b: #1b2410; --r: #1b2410;
+  --wall: repeating-linear-gradient(0deg, #1b24100a 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, #1b24100a 0 1px, transparent 1px 3px); }
+:root[data-l="nokia"] :is(.lede, .copy p, .copy ul, .tile p, .priv span, .faq p, .steps li) { font-size: 14px; letter-spacing: -.02em; } :root[data-l="nokia"] h1 { font-size: clamp(30px, 4vw, 54px); }
+:root[data-l="win95"] .dk-row.on :is(i, em), :root[data-l="nokia"] .dk-row.on :is(i, em) { color: inherit; }
+/* the graph and the phone keep their own dark screens in every look */
+.brainvis, .phone { --ink: #f2f3f7; --mute: #adb0bd; --dim: #8b8e9c; --line: #ffffff17; --a: #7c9cff; --a-ink: #070b1e; --o: #f2a65a; --g: #3ddc84; --code: #ffd28a; color: var(--ink); }
+.brainvis { background: radial-gradient(70% 80% at 50% 45%, #121a2e, #05070c); }
+.hero .rv, .js .hero .rv { opacity: 1; transform: none; } .js .win { opacity: 1; transform: none; }
+.copy .looks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.lk .lk-bars span { border: 0; padding: 0; border-radius: 0; }
+.steps pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+@media (max-width: 400px) { .runs .run { flex-wrap: wrap; } .runs .run .r { margin-left: 20px; } }
+:root[data-l="win95"] h1 { font-size: clamp(32px, 4.2vw, 58px); } :root[data-l="win95"] .pen { --ink: #fff; --mute: #fff; --a: #b9c6ff; --b: #8fd3ff; --o: #ffc27a; --g: #8df0b4; } :root[data-l="win95"] .penbar { --ink: #000; --mute: #222; --a: #000080; --o: #b4600a; --g: #14804a; }
+:root[data-l="nokia"] .meter { grid-template-columns: 74px 1fr 42px; } .meter span { white-space: nowrap; }
+
+/* ---------- calmer: one column of words and pictures, no boxes around boxes ---------- */
+:root { --wall: radial-gradient(60% 55% at 78% 0%, #2b3f8a3d, transparent); }
+@media (min-width: 1120px) {
+  body { padding-left: 220px; padding-bottom: 0; }
+  .dock { left: 0; top: 0; bottom: 0; width: 220px; padding: 22px 12px 14px; background: none; border: 0; border-radius: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+.dk-brand { padding: 0 10px 22px; } .dk-list { padding: 0; } .dk-foot { border: 0; padding: 0; }
+.dk-row.on { background: none; color: var(--ink); font-weight: 600; }
+.nav { background: color-mix(in srgb, var(--bg) 82%, transparent); }
+.hero { padding-top: 0; min-height: min(700px, 92svh); } .hero .lede { max-width: 440px; }
+.penbar { background: none; border-color: transparent; justify-content: center; } .penbar.need { background: var(--pop); border-color: var(--line); } .penbar:not(.need) button { display: none; } .penbar:not(.need) span { flex: none; }
+.stage { margin: 0 auto; } .win { box-shadow: 0 0 0 1px var(--line); }
+section, section.center { padding: 84px 0 0; } section.wrap { padding-top: 84px; } .stage + section { padding-top: 110px; }
+.feat { background: none; border: 0; border-radius: 0; box-shadow: none; overflow: visible; grid-template-columns: 1fr 1.1fr; gap: 56px; align-items: center; }
+.copy { padding: 0; } .copy p { color: var(--mute); max-width: 420px; }
+.vis { background: none; border: 0; min-height: 0; padding: 24px 0; overflow: visible; }
+.brainvis { background: radial-gradient(70% 80% at 50% 45%, #121a2e, #05070c); border-radius: var(--rl); overflow: hidden; min-height: 420px; }
+.menu, .runs .run, .lane { box-shadow: none; }
+.lede { color: var(--mute); }
+.rest { display: grid; grid-template-columns: repeat(3, 1fr); gap: 34px 40px; margin-top: 40px; text-align: left; }
+.rest dt { font-weight: 600; } .rest dd { margin: 4px 0 0; color: var(--mute); font-size: 15px; line-height: 1.5; }
+.steps { background: none; border: 0; box-shadow: none; border-radius: 0; overflow: visible; gap: 40px; grid-template-columns: repeat(3, 1fr); text-align: left; }
+.steps li { box-shadow: none; padding: 0; } .steps li::before { background: none; color: var(--dim); width: auto; height: auto; justify-content: flex-start; }
+.faq { background: none; border: 0; box-shadow: none; border-radius: 0; padding: 0; max-width: 720px; margin-inline: auto; } .faq details { border-color: var(--line); }
+#faq { padding-top: 84px; } .close { padding: 130px 0 110px; }
+@media (max-width: 1119px) { .hero { padding-top: 24px; } }
+@media (max-width: 900px) { .feat { grid-template-columns: 1fr; gap: 20px; } .copy { padding: 0; } .vis { border: 0; min-height: 0; } .brainvis { min-height: 340px; } .rest { grid-template-columns: 1fr 1fr; gap: 26px; } .steps { grid-template-columns: 1fr; gap: 26px; } section.wrap { padding-top: 64px; } }
+@media (max-width: 520px) { .rest { grid-template-columns: 1fr; gap: 20px; } }
+@media (min-width: 600px) and (max-width: 900px) and (min-aspect-ratio: 3/4) { .feat { grid-template-columns: 1fr 1fr; gap: 32px; } .vis { border: 0; } }
+/* Windows 95 without windows would be wrong */
+:root[data-l="win95"] .penbar:not(.need) { --mute: #fff; --g: #8df0b4; }
+:root[data-l="win95"] :is(.feat, .rest, .steps, .faq) { background: var(--pane); box-shadow: var(--bev); padding: 28px; }
+@media (min-width: 1120px) { :root[data-l="win95"] .dock { background: var(--glass); box-shadow: var(--bev); } }
 </style>
 <script>document.documentElement.classList.add('js');</script>
 <script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};</script>
 <script defer src="/_vercel/insights/script.js"></script>
 </head>
 <body>
+<aside class="dock" aria-label="Sections">
+  <a class="dk-brand" href="#top"><img src="icon.png" alt="">Corral</a>
+  <nav class="dk-list">
+    <a class="dk-row" href="#stage">The app</a><a class="dk-row" href="#limits">Limits</a><a class="dk-row" href="#agents">Agents</a><a class="dk-row" href="#compare">Compare</a><a class="dk-row" href="#approvals">Approvals</a><a class="dk-row" href="#brain">Brain</a><a class="dk-row" href="#looks">Customize</a><a class="dk-row" href="#more">Everything else</a><a class="dk-row" href="#install">Install</a><a class="dk-row" href="#faq">Questions</a>
+  </nav>
+  <div class="dk-foot"><button type="button" data-pal>Jump to<kbd>⌘K</kbd></button><a href="https://github.com/ishanmalu/corral">GitHub</a></div>
+</aside>
 <nav class="nav"><div class="wrap">
   <a class="brand" href="#top"><img src="icon.png" alt="">Corral</a>
-  <div class="links"><a href="#limits">Limits</a><a href="#agents">Agents</a><a href="#compare">Compare</a><a href="#autopilot">Autopilot</a><a href="#approvals">Approvals</a><a href="#brain">Brain</a><a href="#looks">Customize</a><a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/ishanmalu/corral">GitHub</a></div>
+  <button class="kbtn" type="button" data-pal>Menu</button>
   <a class="btn" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download>Download</a>
 </div></nav>
 
 <main id="top">
   <header class="hero wrap">
-    <img class="logo rv" src="icon.png" alt="Corral icon">
+    <div>
     <h1 class="rv" style="--d:.06s">All your agents.<br><span class="grad">Finally in one pen.</span></h1>
-    <p class="lede rv" style="--d:.12s">Run Claude Code, Codex, Gemini and any model across every account you have, side by side. Corral <b>keeps every plan's limits in view, runs your agents on a schedule, answers permission prompts from your phone, and continues the work when a limit resets.</b></p>
+    <p class="lede rv" style="--d:.12s">Claude Code, Codex, Gemini and any other model, across every account you have, in one Mac app.</p>
     <div class="cta rv" style="--d:.18s">
-      <a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9-.1 0-2.7-1-2.7-4.1ZM13.9 5c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5Z"/></svg>Download for Mac</a>
-      <a class="ghost" href="#limits">See what it does ›</a>
+      <a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>Download for Mac</a>
+      <a class="ghost" href="#stage">See what it does</a>
     </div>
-    <p class="meta rv" style="--d:.22s">Free · <a href="https://github.com/ishanmalu/corral">Open source (MIT)</a> · v0.3.2 · Apple Silicon &amp; Intel · macOS 11+ · 15 MB</p>
-    <div class="works rv" style="--d:.26s"><span><i style="background:var(--o)"></i>Claude Code</span><span><i style="background:var(--g)"></i>Codex</span><span><i style="background:#4f8df9"></i>Gemini &amp; 15 more CLIs</span><span><i style="background:#b28cff"></i>Any model</span><span><i style="background:var(--a)"></i>As many accounts as you like</span></div>
+    <p class="meta rv" style="--d:.22s">Free and <a href="https://github.com/ishanmalu/corral">open source</a> · macOS 14 or later</p>
+    </div>
+    <div class="pen rv" style="--d:.1s">
+      <canvas id="pen" role="img" aria-label="Coding agents walking into one open pen"></canvas>
+      <div class="penbar"><i></i><span>Rounding them up</span><button type="button">Allow</button></div>
+    </div>
   </header>
 
-  <div class="stage wrap">
+  <div class="stage wrap" id="stage">
     <div class="win" id="win">
       <div class="bar"><i></i><i></i><i></i><span class="t">Corral</span><span class="sp"></span>
         <span class="ring"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/><circle class="fg" cx="18" cy="18" r="15"/></svg><span>Work 62%</span></span>
@@ -447,10 +640,8 @@ html, body { overflow-x: clip; }
   <section id="limits" class="wrap">
     <div class="feat">
       <div class="copy rv">
-        <p class="eyebrow">Limits</p>
-        <h2>Never get surprised by a limit again.</h2>
-        <p>One quiet logo in your menu bar. Click it for every account's <b>5-hour, weekly and Opus</b> limits, when each one runs out at your pace, and a week of history.</p>
-        <ul><li>One click to move a chat to an account with room, history and all</li><li>Accounts stay fully separate: own login, folders and settings</li><li>A heads-up before you hit the wall, not after</li></ul>
+        <h2>Never get surprised by a limit.</h2>
+        <p>Every account's limits in your menu bar, and when each one runs out at your pace. Move a chat to an account with room in one click.</p>
       </div>
       <div class="vis rv" style="--d:.1s">
         <div class="menu">
@@ -472,10 +663,8 @@ html, body { overflow-x: clip; }
   <section id="agents" class="wrap">
     <div class="feat">
       <div class="copy rv">
-        <p class="eyebrow">Agents · new</p>
         <h2>Agents that work while you sleep.</h2>
-        <p>Save an agent once: account, model, permissions, folder and instructions. Run it from ⌘K, <b>every night, when a GitHub issue opens or when CI fails.</b> Your Mac stays awake for it.</p>
-        <ul><li>A results feed: see what changed, then Merge or Discard</li><li>Daily caps, and it skips a run when the account is low</li><li>Undo any step, shared project notes, start from 5 ready-made agents</li><li>Run them on another machine over SSH, share them with your team</li></ul>
+        <p>Run them every night, when an issue opens or when CI fails. If a limit stops the work, Corral picks it up again at the reset.</p>
       </div>
       <div class="vis rv" style="--d:.1s">
         <div class="runs">
@@ -489,12 +678,10 @@ html, body { overflow-x: clip; }
   </section>
 
   <section id="compare" class="wrap">
-    <div class="feat flip">
+    <div class="feat">
       <div class="copy rv">
-        <p class="eyebrow">Compare · Design studio · Any model</p>
         <h2>Ask several. Keep the best.</h2>
-        <p>Give one task to <b>up to four agents</b>, each in its own git worktree. Corral runs your tests on every lane and you keep the best diff. The Design studio does the same for <b>logos, app icons and landing pages</b>, on your brand, with favicon export.</p>
-        <div class="models"><span>Claude Code</span><span>Codex</span><span>Gemini</span><span>Cursor</span><span>OpenRouter</span><span>OpenAI</span><span>Anthropic</span><span>Google</span><span>Groq</span><span>Ollama</span><span>Your own server</span></div>
+        <p>Give one task to up to four agents and keep the diff that passes your tests. The Design studio does the same for screens, logos and landing pages.</p>
       </div>
       <div class="vis rv" style="--d:.1s">
         <div class="lanes">
@@ -507,121 +694,36 @@ html, body { overflow-x: clip; }
     </div>
   </section>
 
-  <section id="autopilot" class="wrap">
-    <div class="feat flip">
-      <div class="copy rv">
-        <p class="eyebrow">Autopilot</p>
-        <h2>Hit a limit at midnight. Wake up to finished work.</h2>
-        <p>Corral spots the limit, waits for the reset and <b>picks the chat up exactly where it stopped.</b> Line up the next prompts and it works through them in order.</p>
-        <ul><li>Queue prompts per chat, or continue every chat at once</li><li>Run a task until your tests pass</li><li>Daily prompts and schedules, with a budget so nothing runs away</li></ul>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="tl">
-          <div class="r"><em>23:48</em><span>Limit reached · resets 03:00</span></div>
-          <div class="a"><em>03:00</em><span>Continued automatically</span></div>
-          <div><em>03:41</em><span>48 tests pass · committed</span></div>
-          <div class="a"><em>03:42</em><span>Next in queue: release notes</span></div>
-          <div><em>04:10</em><span>All done · phone notified</span></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
   <section id="approvals" class="wrap">
     <div class="feat">
       <div class="copy rv">
-        <p class="eyebrow">Approvals</p>
         <h2>Say yes from wherever you are.</h2>
-        <p>Every waiting permission prompt, from every chat, sits behind the menu bar icon <b>with the exact command and the code it touches.</b> Allow it there, from the notification, or from your phone.</p>
-        <ul><li>Allow and Deny right on the macOS notification</li><li>Optional phone page, paired with a one-time code</li><li>Nothing is approved on its own unless you set it up that way</li></ul>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="asks">
-          <div class="ask"><small>api · fix auth tests · Work</small><b>Wants to edit a file</b><code>src/session.ts  +12 −4</code><div class="row"><i>Deny</i><i class="ok">Allow</i></div></div>
-          <div class="ask"><small>site · new pricing · Personal</small><b>Wants to run a command</b><code>npm run build</code><div class="row"><i>Deny</i><i class="ok">Allow</i></div></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="brain" class="wrap">
-    <div class="feat flip">
-      <div class="copy rv">
-        <p class="eyebrow">Brain · new</p>
-        <h2>Everything your agents know, linked up.</h2>
-        <p>One live graph of your accounts, agents, projects and chats, plus the <b>CLAUDE.md rules, memory, skills and commands</b> that steer them. Links between notes show up like an Obsidian vault.</p>
-        <ul><li>See which folder each agent is working in, right now</li><li>Click anything to preview it, open the chat or show it in Finder</li><li>Read-only: Corral never changes these files</li></ul>
-        <div class="looks"><span>Constellation</span><span>Aurora</span><span>Neon</span><span>Atlas</span><span>Paper</span></div>
-      </div>
-      <div class="vis brainvis rv" style="--d:.1s">
-        <canvas id="brainc" aria-label="A moving graph of linked notes"></canvas>
-        <div class="bl"><span><i style="background:#7c9cff"></i>Accounts</span><span><i style="background:#dfe5ff"></i>Projects</span><span><i style="background:#8a93b3"></i>Memory</span><span><i style="background:#5ef08f"></i>Working</span><span><i style="background:#ffcf5c"></i>Needs you</span></div>
-      </div>
-    </div>
-  </section>
-
-  <section class="wrap">
-    <div class="feat flip">
-      <div class="copy rv">
-        <p class="eyebrow">Review mode</p>
-        <h2>Every change, one at a time.</h2>
-        <p>A full-screen review of what the agent changed, one piece at a time. <b>Arrow keys to accept or reject,</b> or send a piece back with a note.</p>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="diff">
-          <div class="dh"><span>src/session.ts</span><span>2 of 5</span></div>
-          <div class="ln">  const token = await store.get(id)</div>
-          <div class="ln del">- if (token.expired) return refresh(token)</div>
-          <div class="ln add">+ if (token.expired) {</div>
-          <div class="ln add">+   return refreshing.get(id) ?? refresh(token)</div>
-          <div class="ln add">+ }</div>
-          <div class="ln">  return token</div>
-          <div class="keys"><span><kbd>←</kbd>Reject</span><span><kbd>→</kbd>Accept</span><span><kbd>R</kbd>Redo with note</span></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="wrap">
-    <div class="feat">
-      <div class="copy rv">
-        <p class="eyebrow">Lean mode</p>
-        <h2>The same work, for a fraction of the usage.</h2>
-        <p>Lean mode leaves out the plugins, skills and extra tools that quietly fill every request. <b>In our tests the same task used 73% less,</b> and routine work can go to a cheaper model.</p>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="lean">
-          <div class="row"><div><span>Normal chat</span><b>100%</b></div><i style="--v:100%;--c:#ffffff40"></i></div>
-          <div class="row"><div><span>Lean mode</span><b>27%</b></div><i style="--v:27%;--d:.5s"></i></div>
-          <div class="row"><div><span>Lean + cheaper model, simple task</span><b>~3%</b></div><i style="--v:3%;--c:var(--g);--d:.8s"></i></div>
-          <p>Measured on the same tasks with real Claude Code runs. Your numbers will vary.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="wrap">
-    <div class="feat flip">
-      <div class="copy rv">
-        <p class="eyebrow">Phone companion</p>
-        <h2>Step away. Stay in the loop.</h2>
-        <p>Pair your phone once and see every chat, its limits and anything waiting for you. Get a push when a task finishes or needs you. <b>Off until you turn it on.</b></p>
+        <p>See the exact command and allow it from the menu bar, the notification or your iPhone. Nothing is approved on its own unless you set it up that way.</p>
       </div>
       <div class="vis rv" style="--d:.1s">
         <div class="phone"><div class="s">
           <b>Corral</b>
           <div class="note"><i class="dot run"></i>3 chats running</div>
           <div class="card"><small>site · new pricing</small><code>npm run build</code><div class="row"><i>Deny</i><i class="ok">Allow</i></div></div>
-          <div class="card"><small>api · fix auth tests</small><span>✓ Done · 3 commits</span></div>
-        </div></div>
       </div>
     </div>
   </section>
 
+  <section id="brain" class="wrap">
+    <div class="feat">
+      <div class="copy rv">
+        <h2>Everything your agents know, linked up.</h2>
+        <p>One live graph of your accounts, projects, chats and memory. Click anything to open it.</p>
+      </div>
+      <div class="vis brainvis rv" style="--d:.1s">
+        <canvas id="brainc" aria-label="A moving graph of linked notes"></canvas>
+              </div>
+    </div>
+  </section>
+
   <section id="looks" class="wrap center">
-    <p class="eyebrow rv">Customize</p>
     <h2 class="rv">Make it yours.</h2>
-    <p class="lede rv">Liquid Glass in black or white, Vintage paper, Windows 11, Windows 95, or a Nokia screen with Snake built in. Pick fonts and corners, move the sidebar, and hide anything you never use. Your phone can match.</p>
+    <p class="lede rv">Seven styles, one with Snake built in. Pick one and this page wears it too.</p>
     <div class="looks rv" style="--d:.08s">
       <div class="lk-pick" role="group" aria-label="Styles">
         <button aria-pressed="true" data-l="corral">Corral</button>
@@ -654,62 +756,36 @@ html, body { overflow-x: clip; }
           </div>
         </div>
       </div>
-      <p class="lk-note">Open it with ⌘⇧, in the app. Everything stays on your Mac.</p>
     </div>
   </section>
 
-  <section class="wrap center">
-    <h2 class="rv">And everything else a long day needs.</h2>
-    <div class="bento">
-      <div class="tile rv wide"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="10" rx="2"/></svg></div><h3>Task board</h3><p>Write tasks once. Corral hands each one to the account with the most room, in its own git worktree.</p></div>
-      <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 17 10 11 4 5M12 19h8"/></svg></div><h3>Real terminals</h3><p>The official <code>claude</code> and <code>codex</code>, up to four side by side.</p></div>
-      <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 7h4M4 12h8M4 17h6"/><path d="M15 5l5 5-5 5"/></svg></div><h3>/ commands</h3><p>Your own prompts and Corral's actions, a keystroke away in ⌘K.</p></div>
-      <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg></div><h3>Your week</h3><p>Turns, tokens, commits and limits, summed up every Monday.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9l5 3-5 3Z"/></svg></div><h3>Replay</h3><p>Scrub back through any session to see what the agent did.</p></div>
-      <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><path d="M6 3v12M18 9v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 9c0 4 12 0 12 6"/></svg></div><h3>PR comments</h3><p>Send your pull request's review comments straight to the agent.</p></div>
-      <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg></div><h3>Settings import</h3><p>Move your setup to a new Mac in one file, without your secrets.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div><h3>Voice &amp; drop</h3><p>Dictate a prompt, or drop files and screenshots into a chat.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><circle cx="12" cy="12" r="2.5"/><path d="M8 8l2.2 2.2M16 8l-2.2 2.2M8 16l2.2-2.2M16 16l-2.2-2.2"/></svg></div><h3>Any model</h3><p>OpenRouter, OpenAI, Anthropic, Google, Groq, Ollama or your own server, with a monthly cap per key.</p></div>
-      <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 12h6l3-7 3 14 3-7h3"/></svg></div><h3>Smart routing</h3><p>New chats start on the account with the most room left.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg></div><h3>Alerts anywhere</h3><p>Slack, Discord, your phone or Raycast: hear when a chat is done or needs you.</p></div>
-      <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div><h3>Talk to your agents</h3><p>Hold a key to speak, and hear replies read back by an on-device voice, including the free Kokoro model.</p></div>
-      <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 5h13v14H6a2 2 0 0 1-2-2zM17 9h3v8a2 2 0 0 1-2 2M8 9h5M8 13h5"/></svg></div><h3>Model news</h3><p>New models and lab posts in one feed, from free public sources, refreshed every half hour.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2"/></svg></div><h3>Corral on your iPhone</h3><p>A native Liquid Glass app: allow or deny from the lock screen, reply, add tasks, watch usage rings and the live Brain. Same seven looks as your Mac.</p></div>
-      <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="6" r="1.5"/><circle cx="19" cy="7" r="1.5"/><circle cx="6" cy="18" r="1.5"/><circle cx="18" cy="18" r="1.5"/><path d="M6.2 7l4 3.6M17.7 8l-4 2.8M7.3 17l3-3M16.7 17l-3-3"/></svg></div><h3>A live Brain</h3><p>See every project, chat and memory file as a graph, with what each agent is doing right now. Five looks.</p></div>
-      <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18h2"/></svg></div><h3>Live plan</h3><p>Each chat shows the agent's own todo list as it works: "3 of 5, fixing the tests".</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div><h3>Model per chat</h3><p>Pick Opus, Sonnet or Haiku and how much the agent may do, right from the chat header.</p></div>
-      <div class="tile rv"><div class="ic"><svg viewBox="0 0 24 24"><path d="M14 3h7v7M10 14 21 3M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg></div><h3>Click to open</h3><p>⌘-click a file path to open it in your editor at that line. Localhost links open in a preview window.</p></div>
-      <div class="tile rv" style="--d:.06s"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="3"/></svg></div><h3>Skills on and off</h3><p>Switch skills and plugins off for Corral's chats to keep context small. Your own settings stay untouched.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div><h3>Cost per project</h3><p>The weekly report shows what each project cost in tokens, dollars and hours.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9 5.5-.8z"/></svg></div><h3>Design studio</h3><p>One brief to several image models at once: logos, icons and hero art side by side. Keep the best, export clean SVG.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 9h18M8 5v4"/></svg></div><h3>Customize everything</h3><p>Seven styles, eleven fonts, corners, density, sidebar side and what shows in the sidebar and top bar. ⌘⇧, opens it.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M4 14h4v4H4zM8 14h4v4H8zM12 14h4v-4h-4zM12 10V6h4v4zM18 6h2v2h-2z"/></svg></div><h3>Snake, while you wait</h3><p>Pick the Nokia style and play the classic on an LCD-green screen while an agent finishes up.</p></div>
-      <div class="tile rv" style="--d:.12s"><div class="ic"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3"/></svg></div><h3>Undo a turn</h3><p>Every Claude and Codex turn is a checkpoint. Roll the files back to before the agent touched them, in one click.</p></div>
-    </div>
+  <section id="more" class="wrap center">
+    <h2 class="rv">And the rest.</h2>
+    <dl class="rest rv">
+      <div><dt>Lean mode</dt><dd>The same task on 73% less usage in our tests.</dd></div>
+      <div><dt>Review mode</dt><dd>Accept or reject each change with the arrow keys.</dd></div>
+      <div><dt>Task board</dt><dd>What a chat leaves undone lands here by itself.</dd></div>
+      <div><dt>Undo a turn</dt><dd>Every Claude and Codex turn is a checkpoint.</dd></div>
+      <div><dt>Real terminals</dt><dd>The official <code>claude</code> and <code>codex</code>, unchanged.</dd></div>
+      <div><dt>Model news</dt><dd>New models and lab posts, in one feed.</dd></div>
+      <div><dt>Voice</dt><dd>Hold a key to talk. Hear the reply.</dd></div>
+      <div><dt>/ commands</dt><dd>Your own prompts, a keystroke away.</dd></div>
+      <div><dt>Weekly report</dt><dd>Turns, tokens and cost for each project.</dd></div>
+    </dl>
   </section>
 
-  <section class="wrap center">
+  <section id="privacy" class="wrap center">
     <h2 class="rv">Your Mac. Your logins. Nothing else.</h2>
-    <p class="lede rv" style="--d:.08s">Corral runs the official tools with your own accounts. There's no Corral account and no server in the middle.</p>
-    <div class="priv rv" style="--d:.12s">
-      <div><b>No telemetry</b><span>Corral collects nothing about you or your code.</span></div>
-      <div><b>Tokens untouched</b><span>It never reads or sends your login tokens.</span></div>
-      <div><b>Off by default</b><span>The phone page and phone alerts stay off until you turn them on.</span></div>
-      <div><b>Keys in your Keychain</b><span>Model keys never leave your Mac except to their own provider, with a monthly cap.</span></div>
-      <div><b>Agents on a leash</b><span>Scheduled agents work in their own worktree, with daily caps and undo for every step.</span></div>
-      <div><b>Hardened phone link</b><span>Pairing codes expire in 10 minutes and unused phones are signed out after 30 days.</span></div>
-    </div>
+    <p class="lede rv" style="--d:.08s">Corral runs the official tools with your own accounts. No Corral account, no server in the middle, no telemetry. The phone link stays off until you turn it on.</p>
   </section>
 
   <section id="install" class="wrap center">
     <h2 class="rv">Up and running in two minutes.</h2>
-    <ol class="steps">
-      <li class="rv"><b>Download</b>Open the file and drag Corral into Applications.</li>
-      <li class="rv" style="--d:.06s"><b>Open it once</b>Right-click Corral, choose Open, then Open again. After that it opens normally.</li>
-      <li class="rv" style="--d:.12s"><b>"Is damaged"?</b>Corral isn't notarized yet. Run this once, then open it:<pre>xattr -cr /Applications/Corral.app</pre></li>
-      <li class="rv" style="--d:.18s"><b>Follow the guide</b>Corral checks for Claude Code, installs it if you want, and helps you sign in.</li>
+    <ol class="steps rv">
+      <li><b>Download</b>Drag Corral into Applications.</li>
+      <li><b>Allow it once</b>Corral isn't notarized yet, so macOS asks. Run this, then open it:<pre>xattr -cr /Applications/Corral.app</pre></li>
+      <li><b>Follow the guide</b>It finds Claude Code, or installs it, and helps you sign in.</li>
     </ol>
-    <div class="req rv"><span>macOS 11 or later</span><span>Apple Silicon or Intel</span><span>A Claude plan (Pro, Max, Team or API)</span><span>Codex, Gemini or a model key optional</span></div>
   </section>
 
   <section id="faq" class="wrap">
@@ -718,11 +794,8 @@ html, body { overflow-x: clip; }
       <details><summary>Is Corral free?</summary><p>Yes. Corral itself costs nothing. You use your own plans and keys, and Corral helps you get more out of them.</p></details>
       <details><summary>Which agents and models work?</summary><p>Claude Code, Codex, Gemini CLI, Cursor, Copilot, Grok, Qwen, Kimi, Amp, Goose, Aider, OpenCode and more, each in a real terminal. For chats and the Design studio: OpenRouter, OpenAI, Anthropic, Google, Groq, Ollama or any OpenAI-compatible server.</p></details>
       <details><summary>Is it safe to let agents run while I'm away?</summary><p>You decide how much each agent may do. Scheduled agents can work in their own git worktree, have a daily cap, skip runs when an account is low, and every step can be undone. Nothing lands in your branch until you press Merge.</p></details>
-      <details><summary>Does it replace Claude Code?</summary><p>No. Every chat runs the official <code>claude</code> or <code>codex</code> command in a real terminal, so everything you already use keeps working. Corral adds the window, the limits, the autopilot and the approvals around it.</p></details>
       <details><summary>How does it keep several accounts apart?</summary><p>Each account gets its own Claude Code config folder, so logins, settings and history never mix. You choose which folders each account may work in.</p></details>
-      <details><summary>Will the autopilot do things I didn't ask for?</summary><p>No. It only continues work you started, sends prompts you queued and runs schedules you set, each with a budget. Permission prompts still wait for you unless you choose otherwise.</p></details>
       <details><summary>Why does macOS warn me when I first open it?</summary><p>Corral isn't signed with an Apple Developer ID yet. Right-click → Open the first time, or run <code>xattr -cr /Applications/Corral.app</code> if macOS says it's damaged. Signed builds are coming.</p></details>
-      <details><summary>Is it made by Anthropic?</summary><p>No. Corral is an independent app by Ishan Malu. Claude and Claude Code belong to Anthropic; Codex belongs to OpenAI.</p></details>
     </div>
   </section>
 
@@ -730,11 +803,11 @@ html, body { overflow-x: clip; }
     <img class="rv" src="icon.png" alt="">
     <h2 class="rv" style="--d:.06s">Round them up.<br><span class="grad">Let them run.</span></h2>
     <div class="cta rv" style="--d:.12s"><a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download>Download Corral for Mac</a></div>
-    <p class="meta rv" style="--d:.16s">Free · <a href="https://github.com/ishanmalu/corral">Open source on GitHub</a> · v0.3.2 · 15 MB</p>
   </section>
 </main>
+<dialog class="pal" aria-label="Jump to"><input type="text" placeholder="Jump to a section or pick a look" aria-label="Search" autocomplete="off" spellcheck="false"><ul role="listbox"></ul></dialog>
 
-<footer><div class="wrap"><span>Corral is an independent app, not made by or affiliated with Anthropic or OpenAI.</span><span><a href="https://github.com/ishanmalu/corral">GitHub</a> · MIT · <a href="https://ishanmalu.dev">Made by Ishan Malu</a></span></div></footer>
+<footer><div class="wrap"><span>Corral is an independent app, not affiliated with Anthropic, OpenAI, Apple, Microsoft, Nokia or any other company named here. Names and marks belong to their owners.</span><span><a href="https://github.com/ishanmalu/corral">GitHub</a> · MIT · <a href="https://ishanmalu.dev">Made by Ishan Malu</a></span></div></footer>
 
 <script>
 (() => {
@@ -778,7 +851,7 @@ html, body { overflow-x: clip; }
       { n: 'Personal', c: '#7c9cff', a: -2.2 }, { n: 'Work', c: '#f0a868', a: -0.35 }, { n: 'Codex', c: '#5ad19a', a: 1.55 },
     ];
     const PRJ = [
-      { n: 'tapli', acc: 1, chats: ['menu editor', 'stripe webhooks', 'i18n'], mem: ['CLAUDE.md', 'pricing.md'] },
+      { n: 'harbor', acc: 1, chats: ['menu editor', 'stripe webhooks', 'i18n'], mem: ['CLAUDE.md', 'pricing.md'] },
       { n: 'northwind', acc: 1, chats: ['onboarding', 'push alerts'], mem: ['CLAUDE.md'] },
       { n: 'corral', acc: 0, chats: ['phone relay', 'brain view', 'usage rings'], mem: ['CLAUDE.md', 'memory', 'release skill'] },
       { n: 'portfolio', acc: 0, chats: ['intro pages'], mem: ['CLAUDE.md'] },
@@ -850,7 +923,7 @@ html, body { overflow-x: clip; }
         if (n.live) { const p = RM ? .5 : (t / 1300 + i * .3) % 1; x.globalAlpha = (dim ? .25 : 1) * (1 - p); x.strokeStyle = n.live === 'wait' ? '#ffcf5c' : '#5ef08f'; x.lineWidth = 1.5; x.beginPath(); x.arc(px, py, r + 3 + p * 13, 0, 7); x.stroke(); }
         x.globalAlpha = dim ? .25 : 1;
         const show = n.k === 'mac' || n.k === 'acc' || n.k === 'prj' || i === hover || (lit && lit.has(i)) 
-        if (show) { x.font = (n.k === 'chat' || n.k === 'mem' ? '500 10.5px ' : '600 11.5px ') + 'Inter, system-ui, sans-serif'; x.textAlign = 'center';
+        if (show) { x.font = (n.k === 'chat' || n.k === 'mem' ? '500 10.5px ' : '600 11.5px ') + '-apple-system, system-ui, sans-serif'; x.textAlign = 'center';
           const ty = py + r + 13; const tw = x.measureText(n.label).width; x.fillStyle = 'rgba(8,10,18,.72)'; x.fillRect(px - tw / 2 - 4, ty - 10, tw + 8, 14);
           x.fillStyle = n.k === 'mem' ? '#aab3cf' : '#eef1ff'; x.fillText(n.label, px, ty); }
         x.globalAlpha = 1; });
@@ -866,8 +939,102 @@ html, body { overflow-x: clip; }
   const lk = document.querySelector(".lk"), btns = document.querySelectorAll(".lk-pick button");
   btns.forEach((b) => b.addEventListener("click", () => {
     lk.dataset.l = b.dataset.l;
+    window.corralLook(b.dataset.l);
     btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
   }));
+})();
+</script>
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const RM = matchMedia('(prefers-reduced-motion: reduce)').matches, root = document.documentElement;
+  // looks: the whole page wears the one you pick
+  window.corralLook = (l) => {
+    if (l === 'nokia' && !$('#silk')) { const f = document.createElement('link'); f.id = 'silk'; f.rel = 'stylesheet'; f.href = 'https://fonts.googleapis.com/css2?family=Silkscreen&display=swap'; document.head.append(f); }
+    if (l === 'corral') delete root.dataset.l; else root.dataset.l = l;
+    $('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
+    paint();
+  };
+  const rows = $$('.dk-row'), secs = rows.map((r) => $(r.getAttribute('href')));
+  let cur = -2;
+  const where = () => {
+    let i = -1; const line = innerHeight * .4;
+    secs.forEach((s, k) => { if (s.getBoundingClientRect().top < line) i = k; });
+    if (innerHeight + scrollY >= root.scrollHeight - 60) i = secs.length - 1;
+    if (i === cur) return; cur = i;
+    rows.forEach((r, k) => { r.classList.toggle('on', k === i); k === i ? r.setAttribute('aria-current', 'true') : r.removeAttribute('aria-current'); });
+  };
+  let q = 0; const soon = () => { if (!q) q = requestAnimationFrame(() => { q = 0; where(); }); };
+  addEventListener('scroll', soon, { passive: true }); addEventListener('resize', soon); where();
+  const go = (i) => { const s = i < 0 ? $('#top') : secs[Math.min(i, secs.length - 1)]; s.scrollIntoView({ behavior: RM ? 'auto' : 'smooth' }); };
+  // ⌘K
+  const pal = $('.pal'), inp = $('input', pal), ul = $('ul', pal); let hits = [], at = 0;
+  const cmds = rows.map((r, i) => ({ t: r.textContent, k: 'Section', f: () => go(i) }))
+    .concat($$('.lk-pick button').map((b) => ({ t: b.textContent, k: 'Look', f: () => b.click() })))
+    .concat([{ t: 'Download for Mac', k: 'Free', f: () => { location.href = $('.hero .btn').href; } }, { t: 'GitHub', k: 'Source code', f: () => { location.href = 'https://github.com/ishanmalu/corral'; } }]);
+  const mark = () => $$('li', ul).forEach((l, i) => { l.setAttribute('aria-selected', String(i === at)); if (i === at) l.scrollIntoView({ block: 'nearest' }); });
+  const list = () => { const v = inp.value.trim().toLowerCase(); hits = cmds.filter((c) => (c.t + ' ' + c.k).toLowerCase().includes(v)); at = 0; ul.replaceChildren(...hits.map((c, i) => { const l = document.createElement('li'), s = document.createElement('span'); l.setAttribute('role', 'option'); s.textContent = c.k; l.append(c.t, s); l.onclick = () => run(i); l.onpointermove = () => { if (at !== i) { at = i; mark(); } }; return l; })); if (!hits.length) { const p = document.createElement('p'); p.textContent = 'Nothing by that name. Try "limits" or "vintage".'; ul.append(p); } mark(); };
+  const run = (i) => { const c = hits[i]; if (!c) return; pal.close(); c.f(); };
+  const open = () => { if (pal.open) return pal.close(); inp.value = ''; list(); pal.showModal(); inp.focus(); };
+  inp.addEventListener('input', list); $$('[data-pal]').forEach((b) => b.addEventListener('click', open));
+  pal.addEventListener('click', (e) => { if (e.target === pal) pal.close(); });
+  pal.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % (hits.length || 1); mark(); } else if (e.key === 'Enter') { e.preventDefault(); run(at); } });
+  addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return open(); }
+    if (pal.open || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === 'j') go(cur + 1); else if (e.key === 'k') go(cur - 1);
+  });
+  // the pen: Corral's own mark, with agents walking in through the gate
+  const cv = $('#pen'), x = cv.getContext('2d'), bar = $('.penbar'), say = $('span', bar);
+  const GATE = -.62, HALF = .42, IN = .8; // gate direction, half its width, how far out an agent may roam (ring = 1)
+  const WHO = [['Claude', 'Work', '--o', 'run npm test'], ['Codex', 'Personal', '--g', 'edit store.ts'], ['Claude', 'Personal', '--a', 'push to main'], ['Gemini', '', '--b', 'read docs/'], ['OpenCode', '', '--o', 'install zod'], ['Cursor', '', '--a', 'delete old.css'], ['Copilot', '', '--g', 'open a pull request']];
+  let W = 0, R = 0, C = {}, on = false, raf = 0, asker = null, nextAsk = 5200, said = '';
+  const A = WHO.map(([n, a, c, what], i) => { const d = 1.75 + i * .5; return { n, a, c, what, x: Math.cos(GATE) * d, y: Math.sin(GATE) * d + Math.sin(i * 9) * .1, vx: 0, vy: 0, inside: false, tx: 0, ty: 0, until: 0, wait: i * 420 }; });
+  const spot = (o) => { const t = Math.random() * 6.3, r = Math.sqrt(Math.random()) * IN * .82; o.tx = Math.cos(t) * r; o.ty = Math.sin(t) * r; };
+  A.forEach(spot);
+  // some are home already; the rest walk in
+  A.slice(0, 4).forEach((o, i) => { const t = i * 1.7 + 1.2, r = .46; o.x = Math.cos(t) * r; o.y = Math.sin(t) * r; o.inside = true; });
+  A.slice(4).forEach((o, i) => { const d = 1.32 + i * .34; o.x = Math.cos(GATE) * d; o.y = Math.sin(GATE) * d; o.wait = 500 + i * 900; });
+  if (RM) A.forEach((o, i) => { const t = i * .9 + .4, r = i ? .56 : 0; o.x = Math.cos(t) * r; o.y = Math.sin(t) * r; o.inside = true; });
+  const tell = () => { const n = A.filter((o) => o.inside).length; const t = asker ? 'need' + asker.n + asker.a : String(n); if (t === said) return; said = t; bar.classList.toggle('need', !!asker); say.replaceChildren();
+    if (asker) { const b = document.createElement('b'); b.textContent = asker.n; say.append(b, ` wants to ${asker.what}`); } else say.textContent = n < A.length ? `${n} in the pen, ${A.length - n} on the way` : `${n} agents working. All in one pen.`; };
+  const allow = () => { if (!asker) return; asker.glad = 1; asker = null; nextAsk = 0; tell(); };
+  $('button', bar).addEventListener('click', allow);
+  cv.addEventListener('click', (e) => { const b = cv.getBoundingClientRect(), px = (e.clientX - b.left - W / 2) / R, py = (e.clientY - b.top - W / 2) / R;
+    if (asker && Math.hypot(asker.x - px, asker.y - py) < .3) return allow();
+    A.forEach((o) => { const d = Math.hypot(o.x - px, o.y - py) || .01; if (o.inside && d < .6) { o.vx += (o.x - px) / d * .03; o.vy += (o.y - py) / d * .03; } }); if (RM) draw(0); });
+  const move = (t, dt) => {
+    if (!nextAsk) nextAsk = t + 4200;
+    if (!asker && t > nextAsk && A.every((o) => o.inside)) { asker = A[Math.floor(Math.random() * A.length)]; }
+    for (const o of A) {
+      if (t < o.wait) continue;
+      const gx = Math.cos(GATE), gy = Math.sin(GATE); let tx = o.tx, ty = o.ty;
+      if (!o.inside) { const along = o.x * gx + o.y * gy, off = Math.abs(-o.x * gy + o.y * gx); tx = off > .12 && along > 1.05 ? gx * 1.2 : gx * .55; ty = off > .12 && along > 1.05 ? gy * 1.2 : gy * .55; if (Math.hypot(o.x, o.y) < IN) o.inside = true; }
+      else if (t > o.until) { spot(o); o.until = t + 2600 + Math.random() * 3600; }
+      const dx = tx - o.x, dy = ty - o.y, d = Math.hypot(dx, dy) || 1, s = o === asker ? 0 : (o.inside ? .00042 : .0011) * Math.min(1, d * 3);
+      o.vx += dx / d * s * dt / 16; o.vy += dy / d * s * dt / 16;
+      if (o.inside) for (const p of A) { if (p === o || !p.inside) continue; const ex = o.x - p.x, ey = (o.y - p.y) * 1.15, e = Math.hypot(ex, ey) || .01; if (e < .46) { o.vx += ex / e * (.46 - e) * .0045; o.vy += ey / e * (.46 - e) * .0045; } }
+      o.vx *= .94; o.vy *= .94; o.x += o.vx * dt / 16; o.y += o.vy * dt / 16;
+      if (o.inside) { const r = Math.hypot(o.x, o.y); if (r > IN) { o.x *= IN / r; o.y *= IN / r; } }
+      if (o.glad) o.glad = Math.max(0, o.glad - dt / 700);
+    }
+  };
+  const draw = (t) => {
+    const T = (v) => W / 2 + v * R; x.clearRect(0, 0, W, W);
+    x.lineCap = root.dataset.l === 'win95' || root.dataset.l === 'nokia' ? 'butt' : 'round'; x.lineWidth = R * .085; x.strokeStyle = C['--ink']; x.beginPath(); x.arc(W / 2, W / 2, R, GATE + HALF, GATE - HALF + Math.PI * 2); x.stroke();
+    x.textAlign = 'center'; const fs = Math.max(11, R * .072);
+    for (const o of A) { const px = T(o.x), py = T(o.y), r = R * .075, need = o === asker;
+      if (px < -20 || py < -20 || px > W + 20) continue;
+      if (need || o.glad) { const f = need ? (RM ? .4 : (t / 1300) % 1) : 1 - o.glad; x.globalAlpha = 1 - f; x.strokeStyle = need ? C['--o'] : C['--g']; x.lineWidth = 2; x.beginPath(); x.arc(px, py, r + 3 + f * R * .12, 0, 7); x.stroke(); x.globalAlpha = 1; }
+      x.fillStyle = C[o.c]; x.beginPath(); if (root.dataset.l === 'nokia') x.rect(px - r * .8, py - r * .8, r * 1.6, r * 1.6); else x.arc(px, py, r, 0, 7); x.fill();
+      if (o.inside) { x.font = `600 ${fs}px ${C['--ft']}`; x.fillStyle = C['--ink']; x.fillText(o.n, px, py + r + fs * 1.15); if (o.a) { x.font = `400 ${fs * .88}px ${C['--ft']}`; x.fillStyle = C['--mute']; x.fillText(o.a, px, py + r + fs * 2.2); } } }
+  };
+  let last = 0, clock = 0;
+  const loop = (n) => { let gap = Math.min(600, n - last || 16); last = n; while (gap > 0) { const dt = Math.min(20, gap); clock += dt; move(clock, dt); gap -= 20; } tell(); draw(clock); if (on) raf = requestAnimationFrame(loop); };
+  function paint() { const s = getComputedStyle(cv); for (const k of ['--ink', '--mute', '--o', '--g', '--a', '--b', '--ft']) C[k] = s.getPropertyValue(k).trim(); if (W) draw(clock); }
+  const size = () => { const d = Math.min(2, devicePixelRatio || 1); W = cv.clientWidth; R = W * .4; cv.width = cv.height = W * d; x.setTransform(d, 0, 0, d, 0, 0); paint(); };
+  new ResizeObserver(size).observe(cv); size(); tell();
+  if (!RM) new IntersectionObserver(([e]) => { on = e.isIntersecting; cancelAnimationFrame(raf); if (on) { last = performance.now(); raf = requestAnimationFrame(loop); } }).observe(cv);
 })();
 </script>
 </body>

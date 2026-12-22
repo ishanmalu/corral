@@ -82,7 +82,7 @@ export function PrPanel(props: { chat: Chat; busy: boolean; onToast: (s: string)
               {sending ? "…" : `${props.busy ? "Queue" : "Send"} ${chosen.length || ""} to agent`}
             </button>
             <button className="c-x" title="Refresh PR" onClick={load}>↻</button>
-            <a className="dim small pr-link" href={pr.url} target="_blank" rel="noreferrer">open on GitHub ↗</a>
+            <a className="dim small pr-link" href={pr.url} onClick={(e) => { e.preventDefault(); api.openExternal(pr.url).catch((x) => props.onToast(String(x))); }}>open on GitHub ↗</a>
           </div>
         </>
       )}

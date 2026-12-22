@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import * as T from "./terms";
 
 export interface Prefs {
+  /** Which round of defaults this was saved with. */
+  v: number;
   fontSize: number;
   density: "compact" | "comfortable" | "spacious";
   accent: string;
@@ -47,6 +49,7 @@ export const DEFAULT_PREFS: Prefs = {
   fontSize: 13,
   density: "comfortable",
   accent: "#7c9cff",
+  v: 2,
   motion: true,
   theme: "dark",
   uiFont: "sans",
@@ -61,7 +64,7 @@ export const DEFAULT_PREFS: Prefs = {
   skin: "none",
   glassBlur: 22,
   glassClear: 30,
-  icons: false,
+  icons: true,
   smoothScroll: true,
   termFont: "JetBrains Mono",
   cursor: "block",
@@ -78,7 +81,7 @@ export type SkinId = "none" | "apple" | "vintage" | "windows" | "win95" | "nokia
 type Theme = { bg: string; side: string; line: string; hover: string; sel: string; t1?: string; onSel?: string; t2?: string; t3?: string };
 
 export const THEMES: Record<Exclude<ThemeId, "custom">, Theme & { label: string }> = {
-  dark: { label: "Dark", bg: "#0b0b0c", side: "#0e0e10", line: "#1c1c20", hover: "#151518", sel: "#1b1b20" },
+  dark: { label: "Dark", bg: "#0d0e11", side: "#121317", line: "#22242b", hover: "#191b20", sel: "#22242c", t1: "#eeeef1", t2: "#adaeb8", t3: "#8a8b96" },
   oled: { label: "Pure black", bg: "#000000", side: "#050506", line: "#18181b", hover: "#101013", sel: "#16161a" },
   dim: { label: "Dim", bg: "#16171b", side: "#1a1b20", line: "#2a2b31", hover: "#22232a", sel: "#2a2b33" },
   graphite: { label: "Graphite", bg: "#1c1c1e", side: "#232325", line: "#323236", hover: "#2c2c2f", sel: "#38383c", t1: "#f2f2f4", t2: "#b4b4bb", t3: "#8e8e96" },
@@ -87,8 +90,8 @@ export const THEMES: Record<Exclude<ThemeId, "custom">, Theme & { label: string 
   forest: { label: "Forest", bg: "#0e1512", side: "#121b17", line: "#203029", hover: "#18241f", sel: "#1f2f28", t1: "#e5f0ea", t2: "#a5bcb0", t3: "#83a091" },
   plum: { label: "Plum", bg: "#150f1a", side: "#1a1321", line: "#2c2236", hover: "#22192a", sel: "#2c2137", t1: "#efe6f5", t2: "#b9a9c6", t3: "#9a88a9" },
   apple: { label: "Glass", bg: "#101018", side: "#1c1c24", line: "#ffffff1f", hover: "#ffffff14", sel: "#ffffff24", t1: "#f5f5f7", t2: "#c7c7cc", t3: "#98989f" },
-  appleLight: { label: "Glass light", bg: "#eef0f6", side: "#ffffff", line: "#0000001a", hover: "#0000000d", sel: "#0000001a", t1: "#1d1d1f", t2: "#424245", t3: "#6e6e73" },
-  vintage: { label: "Vintage", bg: "#f1e8d4", side: "#e8dcc2", line: "#c9b994", hover: "#e2d4b6", sel: "#d8c7a2", t1: "#2b2118", t2: "#5a4a38", t3: "#6e5d49" },
+  appleLight: { label: "Glass light", bg: "#eef0f6", side: "#ffffff", line: "#0000001a", hover: "#0000000d", sel: "#0000001a", t1: "#1d1d1f", t2: "#424245", t3: "#5a5a60" },
+  vintage: { label: "Vintage", bg: "#f1e8d4", side: "#e8dcc2", line: "#c9b994", hover: "#e2d4b6", sel: "#d8c7a2", t1: "#2b2118", t2: "#4f4030", t3: "#5c4c3a" },
   windows: { label: "Windows", bg: "#202020", side: "#1c1c1c", line: "#2f2f2f", hover: "#2d2d2d", sel: "#383838", t1: "#ffffff", t2: "#c5c5c5", t3: "#9d9d9d" },
   win95: { label: "Win 95", bg: "#c0c0c0", side: "#c0c0c0", line: "#808080", hover: "#d4d0c8", sel: "#000080", onSel: "#ffffff", t1: "#000000", t2: "#202020", t3: "#404040" },
   nokia: { label: "Nokia", bg: "#c3d4a0", side: "#b7c995", line: "#43523d", hover: "#aabd88", sel: "#43523d", onSel: "#c3d4a0", t1: "#1b2410", t2: "#2c3a1e", t3: "#3c4a2e" },
@@ -125,7 +128,7 @@ export const FONTS: Record<UiFont, { label: string; stack: string }> = {
 
 /** Whole-app styles. Picking one sets its theme, type and shape; each can be changed after. */
 export const SKINS: { id: SkinId; label: string; hint: string; p: Partial<Prefs> }[] = [
-  { id: "none", label: "Corral", hint: "the standard look", p: { skin: "none", theme: "dark", uiFont: "sans", radius: "soft", sideStyle: "blend", glass: true, icons: false, accent: "#7c9cff" } },
+  { id: "none", label: "Corral", hint: "the standard look", p: { skin: "none", theme: "dark", uiFont: "sans", radius: "soft", sideStyle: "blend", glass: true, icons: true, accent: "#7c9cff" } },
   { id: "apple", label: "Liquid Glass", hint: "Apple-style glass, big corners, icons", p: { skin: "apple", theme: "apple", uiFont: "sans", radius: "round", sideStyle: "floating", glass: true, icons: true, accent: "#0a84ff", density: "comfortable" } },
   { id: "vintage", label: "Vintage", hint: "cream paper, typewriter type", p: { skin: "vintage", theme: "vintage", uiFont: "typewriter", radius: "sharp", sideStyle: "solid", glass: false, icons: false, accent: "#a0522d" } },
   { id: "windows", label: "Windows 11", hint: "Mica, Segoe, blue accent", p: { skin: "windows", theme: "windows", uiFont: "segoe", radius: "soft", sideStyle: "solid", glass: true, icons: true, accent: "#4cc2ff" } },
@@ -160,7 +163,10 @@ export function loadPrefs(): Prefs {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return DEFAULT_PREFS;
-    const p = { ...DEFAULT_PREFS, ...JSON.parse(raw) } as Prefs;
+    const saved = JSON.parse(raw);
+    const p = { ...DEFAULT_PREFS, ...saved } as Prefs;
+    // Icons became part of the standard look; a save from before that never chose to hide them.
+    if (saved.v !== 2) { p.v = 2; if ((saved.skin ?? "none") === "none") p.icons = true; }
     // Older saves: keep their pick, but fall back if a value no longer exists.
     if (!(p.uiFont in FONTS)) p.uiFont = DEFAULT_PREFS.uiFont;
     if (p.theme !== "custom" && !(p.theme in THEMES)) p.theme = DEFAULT_PREFS.theme;
@@ -234,5 +240,6 @@ export function applyPrefs(p: Prefs) {
   T.setFontSize(p.fontSize);
   // Terminal text is light, so light styles keep a dark terminal.
   const termBg = p.theme === "nokia" ? "#1b2410" : p.theme === "vintage" ? "#2b2118" : p.theme === "win95" ? "#000000" : light ? "#1d1d1f" : th.bg;
+  r.setProperty("--term-bg", p.backdrop !== "none" ? "transparent" : termBg);
   T.setLook({ fontFamily: p.termFont, cursor: p.cursor, bg: termBg, transparent: p.backdrop !== "none" });
 }

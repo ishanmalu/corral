@@ -28,9 +28,12 @@ export function ChatHeader(props: {
   onNextStep: (text: string) => void;
   onStopRun: () => void;
   onAutoMenu: (e: ReactMouseEvent) => void;
+  /** Everything that doesn't fit in a narrow header. */
+  onMore: (e: ReactMouseEvent) => void;
   onCommand: (id: string) => void;
   snap?: Snapshot | null;
   say?: (m: string) => void;
+  onChanged?: () => void;
 }) {
   const { chat, profile } = props;
   return (
@@ -73,9 +76,9 @@ export function ChatHeader(props: {
           </button>
         </span>
       )}
-      {profile.agent === "claude" && <ChatOptions chat={chat} running={props.isRunning} idle={props.isIdle} say={props.say ?? (() => {})} />}
+      {profile.agent === "claude" && <ChatOptions chat={chat} running={props.isRunning} idle={props.isIdle} say={props.say ?? (() => {})} onChanged={props.onChanged} />}
       {profile.agent === "claude" && <PlanChip chatId={chat.id} live={!props.isIdle} />}
-      {(profile.agent === "claude" || profile.agent === "codex") && <UndoTurns chatId={chat.id} />}
+      {(profile.agent === "claude" || profile.agent === "codex") && <UndoTurns chatId={chat.id} say={props.say} />}
       {props.context && (() => {
         const { used, window } = props.context;
         const pct = Math.min(100, Math.round((100 * used) / window));
@@ -107,6 +110,7 @@ export function ChatHeader(props: {
           <button className={props.review ? "on" : ""} title="Changes (⌘D)" onClick={() => props.onCommand("review")}>±</button>
         </span>
       )}
+      <button className="ch-more" title="More" aria-label="More for this chat" aria-haspopup="menu" onClick={props.onMore}>…</button>
       </div>
     </>
   );

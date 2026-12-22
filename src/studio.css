@@ -1,0 +1,32 @@
+/* Design studio: a canvas with designs lying on it, each at its own size with room around it. */
+.cs-stage { overflow: hidden; position: relative; background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--t1) 13%, transparent) 1px, transparent 1.4px) 0 0 / 22px 22px, color-mix(in srgb, var(--side) 72%, var(--bg)); }
+.cs-stage > .cs-start, .cs-stage > .cs-rounds { box-sizing: border-box; max-height: 100%; overflow: auto; }
+.cs-stage > .cs-rounds { height: 100%; align-content: start; padding: 20px 24px 32px; gap: 30px; }
+.bd { position: absolute; inset: 0; overflow: auto; }
+.bd-in { margin: 0; }
+.bd-in figcaption { display: flex; align-items: center; gap: 10px; height: 26px; font-size: var(--fs-s); color: var(--t2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bd-in figcaption b { color: var(--t1); font-weight: 600; overflow: hidden; text-overflow: ellipsis; } .bd-in figcaption span:last-child { margin-left: auto; }
+.bd-paper { position: relative; overflow: hidden; background: #fff; outline: 1px solid color-mix(in srgb, var(--t1) 18%, transparent); box-shadow: 0 18px 44px -20px #0009; }
+.bd-paper > .ds-frame { position: absolute; inset: 0; width: auto; aspect-ratio: auto; }
+.bd-paper > .cs-cmp { scrollbar-width: none; position: absolute; inset: 0; background: #fff; }
+.bd-paper .cs-pic { padding: 0; display: block; height: 100%; } .bd-paper .cs-pic > div { max-width: none !important; height: 100%; } .bd-paper .cs-pic img { border-radius: 0; height: 100%; }
+
+/* every option of one request, side by side */
+.cs-rounds .cs-options { gap: 26px 22px; align-items: start; }
+.cs-opt { border: 0; border-radius: 0; background: none; overflow: visible; }
+.cs-opt .cs-cap { order: -1; padding: 0 0 6px; } .cs-cap:last-child { padding-bottom: 6px; } .cs-opt .cs-cap b { font-size: var(--fs-m); color: var(--t1); }
+.cs-opt :is(.cs-thumb, .cs-wait, .ds-err) { aspect-ratio: var(--ar); border: 0; outline: 1px solid color-mix(in srgb, var(--t1) 16%, transparent); box-shadow: 0 12px 30px -18px #0009; }
+.cs-opt .cs-thumb .ds-frame { aspect-ratio: auto; height: 100%; } .cs-thumb { transition: outline-color .14s var(--ease); } .cs-thumb:hover { outline: 2px solid var(--accent, #3f6bff); }
+.cs-opt .ds-foot { background: none; border: 0; padding: 9px 0 0; gap: 6px; }
+.cs .ds-foot button { font-size: var(--fs-s); min-height: 26px; padding: 2px 9px; background: var(--bg); } .cs .ds-foot .strong { background: var(--sel); }
+
+/* one option up close, with the others in a strip underneath */
+.cs-look { position: absolute; inset: 0; } .cs-look:has(.cs-strip) .bd { bottom: 92px; }
+.cs-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 92px; box-sizing: border-box; display: flex; justify-content: safe center; align-items: center; gap: 10px; padding: 8px 16px; overflow: auto hidden; border-top: 1px solid var(--line); background: var(--side); }
+.cs-strip button { position: relative; flex: none; height: 70px; aspect-ratio: var(--ar); max-width: 130px; padding: 0; border: 0; background: #fff; outline: 1px solid var(--line); cursor: pointer; overflow: hidden; }
+.cs-strip button[aria-pressed="true"] { outline: 2px solid var(--accent, #3f6bff); } .cs-strip .ds-frame { height: 100%; aspect-ratio: auto; pointer-events: none; }
+.cs-strip i { position: absolute; left: 4px; bottom: 4px; font: 600 11px/18px system-ui, sans-serif; min-width: 18px; text-align: center; color: #fff; background: #000b; border-radius: 5px; }
+.cs-tools .ds-foot { background: none; border: 0; padding: 0; flex-wrap: nowrap; }
+@media (max-width: 960px) { .cs-tools .ds-foot { flex-wrap: wrap; } }
+.ds-big { max-width: min(760px, 80vw); max-height: 76vh; }
+.bd-paper > .cs-cmp::-webkit-scrollbar { display: none; }

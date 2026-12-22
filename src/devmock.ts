@@ -24,8 +24,8 @@ const chat = (cid: string, pid: string, title: string, cwd: string, extra: any =
   origin: null, branch: null, agentSession: null, hasConversation: true, model: null, base: null, structured: false, mode: null, order: 0, ...extra,
 });
 const chats: any[] = [
-  chat("c1", "p1", "kulku", "/Users/me/code/kulku", { auto: { queue: ["Run the tests"], resumeAt: null, run: { prompt: "make all tests pass", max: 10, done: 2 } } }),
-  chat("c2", "p2", "seedscape", "/Users/me/code/seedscape", { structured: true }),
+  chat("c1", "p1", "ferry", "/Users/me/code/ferry", { auto: { queue: ["Run the tests"], resumeAt: null, run: { prompt: "make all tests pass", max: 10, done: 2 } } }),
+  chat("c2", "p2", "meadow", "/Users/me/code/meadow", { structured: true }),
   chat("c3", "p3", "api", "/Users/me/work/api", { branch: "chat/api", origin: "/Users/me/work/api", auto: { queue: [], resumeAt: now + 1.4 * H, run: null } }),
   chat("c4", "p5", "ideas", "~", { model: "moonshotai/kimi-k2:free" }),
 ];
@@ -45,17 +45,18 @@ const agents = [
 const tok = { input: 1200000, output: 340000, cacheWrite: 90000, cacheRead: 5400000 };
 export const calls: string[] = [];
 let pendingAsks: any[] = [
-  { chatId: "c1", title: "kulku", account: "This Mac", color: "#7c9cff", folder: "kulku", tool: "Bash", detail: "rm -rf build && npm run build", message: "Claude needs your permission to use Bash", since: Date.now() - 40_000 },
+  { chatId: "c1", title: "ferry", account: "This Mac", color: "#7c9cff", folder: "ferry", tool: "Bash", detail: "rm -rf build && npm run build", message: "Claude needs your permission to use Bash", since: Date.now() - 40_000 },
   { chatId: "c3", title: "api", account: "Acme", color: "#4f8df9", folder: "api", tool: "Edit", detail: "src/server.ts\n- const port = 3000;\n+ const port = Number(process.env.PORT ?? 3000);", message: "Wants to use Edit", since: Date.now() - 5_000 },
 ];
 // Task board + templates (dev mock of crates/corral-core/src/tasks.rs, templates.rs).
 const tasks: any[] = [
-  { id: "t1", title: "Add dark mode toggle", prompt: "Add a dark mode toggle to settings", folder: "/Users/me/code/kulku", agent: "claude", check: "bun test", status: "todo", chatId: null, checkResult: null, note: null, order: 1, createdAt: now, updatedAt: now },
+  { id: "t1", title: "Add dark mode toggle", prompt: "Add a dark mode toggle to settings", folder: "/Users/me/code/ferry", agent: "claude", check: "bun test", status: "todo", chatId: null, checkResult: null, note: null, order: 1, createdAt: now, updatedAt: now },
   { id: "t2", title: "Fix flaky login test", prompt: "Find and fix the flaky login test", folder: "/Users/me/work/api", agent: "codex", check: null, status: "todo", chatId: null, checkResult: null, note: null, order: 2, createdAt: now, updatedAt: now },
   { id: "t3", title: "Rate-limit the API", prompt: "Add rate limiting", folder: "/Users/me/work/api", agent: "claude", check: "cargo test", status: "running", chatId: "c3", checkResult: null, note: "on Acme", order: 1, createdAt: now, updatedAt: now },
-  { id: "t4", title: "Port config to TOML", prompt: "Port config to TOML", folder: "/Users/me/code/kulku", agent: "claude", check: "bun test", status: "review", chatId: "c1", checkResult: { ok: true, output: "12 pass", at: now }, note: null, order: 1, createdAt: now, updatedAt: now },
+  { id: "t4", title: "Port config to TOML", prompt: "Port config to TOML", folder: "/Users/me/code/ferry", agent: "claude", check: "bun test", status: "review", chatId: "c1", checkResult: { ok: true, output: "12 pass", at: now }, note: null, order: 1, createdAt: now, updatedAt: now },
 ];
-const boardState: any = { tasks, autoDispatch: false, maxRunning: 2 };
+tasks.push(...[["Test the login page on a phone", false], ["Write the release notes", false], ["Sign in to the app store", true]].map(([title, yours], i) => ({ id: "l" + i, title, prompt: title, folder: "/Users/me/code/ferry", agent: "claude", check: null, status: "todo", chatId: null, checkResult: null, note: null, order: 10 + i, createdAt: now, updatedAt: now, from: "c1", fromTitle: "ferry", yours })));
+const boardState: any = { tasks, autoDispatch: false, maxRunning: 2, collectLeft: true };
 const templates: any[] = [{ id: "tp1", name: "Bug fix", agent: "claude", worktree: true, structured: true, mode: "acceptEdits", prompt: "Reproduce the bug first, then fix it", folder: null }];
 function taskMove(tid: string, status: string) {
   const t = tasks.find((x) => x.id === tid);
@@ -106,12 +107,24 @@ export function installDevMock() {
     if (together !== undefined) return together;
     const away = awayMock(cmd, a);
     if (away !== undefined) return away;
+    if (cmd === "login_item_get") return false;
     const br = brainMock(cmd, a);
     if (br !== undefined) return br;
     const sp = speedMock(cmd, a);
     if (sp !== undefined) return sp;
     switch (cmd) {
       case "get_state": return snapshot();
+      case "x_key_set": return false;
+      case "news_get": { const t = now / 1000; const p = (src: string, title: string, h: number, kind = "x", summary = "") => ({ title, url: `https://x.com/${src}/status/${h}`, source: src, at: t - h * 3600, kind, summary }); return { at: t, failed: [], live: false, items: [p("@OpenAI", "A new small model", 1, "x", "Half the price, same context."), p("anthropic", "Claude: Sonnet", 3, "model", "1000k context · $3.00/M in"), p("@GoogleDeepMind", "Robotics update", 5), p("Simon Willison", "Notes on tool use", 30, "post", "A long read.")] }; }
+      case "design_skills": return ["taste", "ui-ux", "frontend-design", "find-skills"].map((n, i) => ({ name: n, description: "A skill", design: i < 3, path: `/x/${n}/SKILL.md` }));
+      case "canvas_servers": return ["http://localhost:3000", "http://localhost:5173"];
+      case "canvas_open": return a.target;
+      case "designs_list": return [];
+      case "canvas_snapshot": return { w: 900, h: 600, top: 0, image: "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="#faf6ee"/><text x="50" y="110" font-size="48" font-family="system-ui">Old page</text></svg>`) };
+      case "canvas_window": return "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="#dde3ea"/><rect x="40" y="40" width="260" height="520" rx="12" fill="#fff"/><text x="340" y="110" font-size="40" font-family="system-ui">App window</text></svg>`);
+      case "design_ui": return new Promise((res, rej) => setTimeout(() => a.ask.n === 3 ? rej("You've hit your limit until 18:00.") : res(`<!doctype html><style>body{margin:0;font-family:${["Georgia", "system-ui", "monospace"][a.ask.n % 3]};background:${["#faf6ef", "#0f1220", "#e8f0ea"][a.ask.n % 3]};color:${["#222", "#eee", "#123"][a.ask.n % 3]};padding:80px}button{padding:14px 26px;font-size:18px}</style><h1 style="font-size:64px">Three calm plans</h1><p style="font-size:22px">Start free, pay when it helps.</p><button>Start free</button>`), 600 + 500 * a.ask.n));
+      case "design_svg": return new Promise((res) => setTimeout(() => res({ provider: a.provider, model: a.model, error: null, svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400"><rect width="800" height="400" fill="#f4efe6"/><circle cx="250" cy="200" r="${60 + 15 * a.n}" fill="#d97757"/><text x="360" y="225" font-size="80" font-family="Georgia">Lumen</text></svg>` }), 400 + 300 * a.n));
+      case "design_save_html": return `${a.folder}/design/${a.name}.html`;
       case "webhooks_status": return { slack: "hooks.slack.com/…/x9Qa", discord: null };
       case "webhooks_set": return { slack: a.kind === "slack" ? (a.url ? "hooks.slack.com/…/new" : null) : "hooks.slack.com/…/x9Qa", discord: a.kind === "discord" && a.url ? "discord.com/…/new" : null };
       case "webhooks_test": return null;
@@ -124,19 +137,16 @@ export function installDevMock() {
       case "delete_chat": { const i = chats.findIndex((x) => x.id === a.id); if (i >= 0) chats.splice(i, 1); return null; }
       case "rename_chat": { const c = chats.find((x) => x.id === a.id); if (c) c.title = a.title; return null; }
       case "chat_buffer": return { data: btoa("\x1b[32m> \x1b[0mready\r\n"), end: 10 };
-      case "suggest_folders": return ["/Users/me/code/kulku", "/Users/me/code/seedscape"];
-      case "folder_info": return [{ path: "/Users/me/code/kulku", name: "kulku", parent: "~/code", git: true, recent: true }];
+      case "folder_info": return [{ path: "/Users/me/code/ferry", name: "ferry", parent: "~/code", git: true, recent: true }];
       case "list_models": return [{ id: "moonshotai/kimi-k2:free", name: "Kimi K2", free: true, context: 128000 }];
       case "provider_status": return { openrouter: false, ollama: false };
       case "chat_history": return [{ role: "user", content: "Name three uses for a corral." }, { role: "assistant", content: "Holding horses, sorting cattle, and keeping coding agents in line." }];
       case "structured_history": return [];
-      case "structured_running": return [];
       case "chat_changes": return { isRepo: true, branch: "chat/api", base: "main", files: [{ path: "src/a.rs", status: "M", added: 12, deleted: 3 }], diff: "--- a/src/a.rs\n+++ b/src/a.rs\n@@\n-old\n+new\n", truncated: false, dirty: true, ahead: 1 };
-      case "token_stats": return { total: tok, messages: 812, byDay: [["2026-11-14", 40000], ["2026-11-15", 90000], ["2026-11-16", 60000]], byModel: [["claude-opus-5-5", tok]], byProject: [["kulku", tok]], byAccount: [["p1", tok]], firstDay: "2026-10-01", files: 120 };
+      case "token_stats": return { total: tok, messages: 812, byDay: [["2026-11-14", 40000], ["2026-11-15", 90000], ["2026-11-16", 60000]], byModel: [["claude-opus-5-5", tok]], byProject: [["ferry", tok]], byAccount: [["p1", tok]], firstDay: "2026-10-01", files: 120 };
       case "data_info": return ["/Users/me/Library/Application Support/dev.ishanmalu.corral", chats.filter((c) => c.archived).length];
       case "archived_chats": return chats.filter((c) => c.archived);
       case "restore_chat": { const c = chats.find((x) => x.id === a.id); if (c) c.archived = false; return null; }
-      case "search": return [];
       case "add_profile": { const p = { ...a.input, id: id(), createdAt: now, configDir: null, order: 9 }; profiles.push(p); return p; }
       case "update_profile": { const i = profiles.findIndex((p) => p.id === a.profile.id); if (i >= 0) profiles[i] = a.profile; return null; }
       case "delete_profile": { const i = profiles.findIndex((p) => p.id === a.id); if (i >= 0) profiles.splice(i, 1); return null; }
@@ -158,8 +168,9 @@ export function installDevMock() {
       case "stop_run": { const c = chats.find((x) => x.id === a.id); c.auto.run = null; return c.auto; }
       case "move_chat": { const c = chats.find((x) => x.id === a.id); c.profileId = a.to; if (c.auto) c.auto.resumeAt = null; return null; }
       case "approvals": return pendingAsks;
+      case "chat_todos": return a.id !== "c1" ? [] : [["Read the checkout code", "completed"], ["Fix the double charge", "completed"], ["Test the login page on a phone", "in_progress"], ["Write the release notes", "pending"]].map(([content, status]) => ({ content, status, activeForm: content }));
       case "chat_context": return { c1: { used: 142000, window: 200000, model: "claude-opus-5-5" } };
-      case "chat_review_count": return 0;
+      case "chat_review_count": return a.id === "c1" || a.id === "c3" ? 3 : 0;
       case "plan_status": return { p1: { target: 70, used: 63, pace: 40, projected: 88, over: true }, p2: { target: 90, used: 78, pace: 70, projected: 85, over: false } };
       case "review_notes": return { at: now, model: "haiku", findings: [{ file: "src/Sidebar.tsx", line: null, severity: "medium", note: "The new badge isn't keyboard-focusable; add a title or aria-label." }] };
       case "start_run_until": { const c = chats.find((x) => x.id === a.id); c.auto ??= { queue: [], resumeAt: null, run: null }; c.auto.run = { prompt: a.prompt, max: a.max, done: 0, check: a.check }; return c.auto; }
@@ -183,20 +194,23 @@ export function installDevMock() {
       case "task_move": return taskMove(a.id, a.status);
       case "task_done": { taskMove(a.id, "done"); return a.merge ? "Merged into main" : "Marked done"; }
       case "task_set_auto": boardState.autoDispatch = a.enabled; boardState.maxRunning = a.max; return structuredClone(boardState);
+      case "task_set_collect": boardState.collectLeft = a.on; return structuredClone(boardState);
+      case "left_continue": { const l = tasks.filter((t) => t.from === a.chat && t.status === "todo" && !t.yours); for (const t of l) { t.status = "running"; t.chatId = a.chat; } return l.length; }
       // lean mode + / commands (dev mock of corral-core lean.rs, commands.rs)
       case "lean_get": return lean[a.profile] ?? { enabled: false, routineModels: true, onlyChosenMcp: true, noSkills: false, autoCompact: true, compactAt: 60, cacheAware: true, shortPrompts: true, budgets: true, claudeMdCheck: true, claudeMdWarn: 200, plugins: [] };
       case "lean_set": lean[a.profile] = a.settings; prefs.lean = lean; return null;
       case "chat_lean_set": { const c = chats.find((x) => x.id === a.id); if (c) { c.auto = { ...(c.auto ?? {}), lean: { ...(c.auto?.lean ?? {}), on: a.on, mcp: a.mcp } }; return c.auto; } return null; }
       case "lean_budget": { const c = chats.find((x) => x.id === a.id); if (c) c.auto = { ...(c.auto ?? {}), lean: { ...(c.auto?.lean ?? {}), budget: a.budget } }; return c?.auto ?? null; }
       case "compact_chat": return null;
-      case "claude_md_check": return { files: [{ path: "/Users/me/.claude/CLAUDE.md", lines: 40 }, { path: "/Users/me/code/kulku/CLAUDE.md", lines: 230 }], total: 270, warnAt: 200, warn: true };
+      case "claude_md_check": return { files: [{ path: "/Users/me/.claude/CLAUDE.md", lines: 40 }, { path: "/Users/me/code/ferry/CLAUDE.md", lines: 230 }], total: 270, warnAt: 200, warn: true };
       case "commands_list": return userCommands;
       case "command_save": { const c = { ...a.command, id: a.command.id || id() }; if (!/^[a-z0-9_-]+$/.test(c.name)) throw "Name: lowercase letters, digits, - and _ (up to 40)."; userCommands.list = [...userCommands.list.filter((x: any) => x.id !== c.id), c]; return userCommands; }
       case "command_delete": userCommands.list = userCommands.list.filter((x: any) => x.id !== a.id); return userCommands;
-      case "command_expand": { const c = userCommands.list.find((x: any) => x.name === a.name); return (c?.prompt ?? "").replace("{branch}", "chat/api").replace("{folder}", "/Users/me/code/kulku").replace("{selection}", a.selection).replace("$ARGUMENTS", a.args).trim(); }
+      case "command_expand": { const c = userCommands.list.find((x: any) => x.name === a.name); return (c?.prompt ?? "").replace("{branch}", "chat/api").replace("{folder}", "/Users/me/code/ferry").replace("{selection}", a.selection).replace("$ARGUMENTS", a.args).trim(); }
       case "command_sync": userCommands.sync = a.on; return [["Max", { written: a.on ? ["tidy.md", "explain.md"] : [], removed: [], skipped: a.on ? ["tests.md"] : [] }]];
       case "templates_list": return templates;
-      case "agent_runs": return [];
+      case "artifacts_list": return [{ url: "https://claude.ai/artifact/DEMO1234abcd", title: "Launch plan", chatId: "c1", profileId: "", chat: "Demo chat" }];
+    case "agent_runs": return [];
       case "template_save": { const t = { ...a.template, id: a.template.id || id() }; templates.push(t); return t; }
       case "template_delete": { const i = templates.findIndex((x) => x.id === a.id); if (i >= 0) templates.splice(i, 1); return null; }
       case "template_from_chat": { const c = chats.find((x) => x.id === a.id); const t = { id: id(), name: a.name, agent: profiles.find((p) => p.id === c.profileId)?.agent, worktree: !!c.branch, structured: c.structured, mode: c.mode, prompt: a.prompt, folder: c.origin ?? c.cwd }; templates.push(t); return t; }
@@ -213,8 +227,8 @@ export function installDevMock() {
         return { from: now - 7 * 24 * H, to: now, turns: 214, turnsByAgent: [{ key: "claude", n: 188 }, { key: "codex", n: 26 }], turnsByAccount: [{ key: "Max", n: 120 }, { key: "This Mac", n: 61 }, { key: "Acme", n: 33 }],
           byDay: days.map((key, k) => ({ key, n: [18, 42, 25, 0, 37, 51, 41][k] })), tokens: T(2100000, 610000, 380000, 19000000),
           byModel: [["claude-opus-5-5", T(1500000, 450000, 300000, 15000000)], ["claude-sonnet-5-5", T(600000, 160000, 80000, 4000000)]],
-          byProject: [["kulku", T(1200000, 300000, 200000, 11000000)], ["api", T(900000, 310000, 180000, 8000000)]], byAccount: [],
-          commits: 17, commitsByChat: [{ chat: "c3", title: "api", commits: 11 }, { chat: "c1", title: "kulku", commits: 6 }], merges: 3, limits: 4, limitsByAccount: [{ key: "Acme", n: 3 }, { key: "Max", n: 1 }], continues: 4,
+          byProject: [["ferry", T(1200000, 300000, 200000, 11000000)], ["api", T(900000, 310000, 180000, 8000000)]], byAccount: [],
+          commits: 17, commitsByChat: [{ chat: "c3", title: "api", commits: 11 }, { chat: "c1", title: "ferry", commits: 6 }], merges: 3, limits: 4, limitsByAccount: [{ key: "Acme", n: 3 }, { key: "Max", n: 1 }], continues: 4,
           hours: [0, 0, 0, 0, 0, 0, 0, 2, 6, 14, 22, 19, 8, 12, 25, 31, 27, 18, 9, 6, 8, 4, 2, 1] };
       }
       case "chat_replay": {
@@ -234,12 +248,11 @@ export function installDevMock() {
       case "limit_forecasts": return { p1: { session: now + 1.3 * H, weekly: null, first: now + 1.3 * H, switchTo: ["p2", "Max"] } };
       case "smart_routing": return smartRouting;
       case "set_smart_routing": smartRouting = a.on; return null;
-      case "handoff_summary": return "Handoff from an earlier chat…";
       case "handoff_chat": { const o = chats.find((x) => x.id === a.id); const c = chat(id(), a.to ?? o.profileId, o.title, o.cwd); chats.push(c); return c; }
       // PR flow (prflow.rs): c3 has a PR; c1 has uncommitted work.
       case "pr_draft": return a.id === "c3"
         ? { branch: "chat/api", base: "main", changes: [], commits: ["Read the port from the environment"], commitMessage: "", title: "Read the port from the environment", body: "## Summary\n\n- Read the port from the environment\n\n## Testing\n\n- ", pushed: true, unpushed: 0, gh: true }
-        : { branch: "chat/kulku", base: "main", changes: [" M src/styles.css", "?? src/Toast.tsx"], commits: [], commitMessage: "Kulku\n\n- src/styles.css\n- src/Toast.tsx", title: "Kulku", body: "## Summary\n\n- Kulku\n\n## Testing\n\n- ", pushed: false, unpushed: 0, gh: true };
+        : { branch: "chat/ferry", base: "main", changes: [" M src/styles.css", "?? src/Toast.tsx"], commits: [], commitMessage: "Ferry\n\n- src/styles.css\n- src/Toast.tsx", title: "Ferry", body: "## Summary\n\n- Ferry\n\n## Testing\n\n- ", pushed: false, unpushed: 0, gh: true };
       case "pr_commit": return "abc1234";
       case "pr_push": return null;
       case "pr_create": return "https://github.com/acme/api/pull/129";

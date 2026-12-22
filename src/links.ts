@@ -14,3 +14,14 @@ export function parseLinks(text: string): { start: number; end: number; path?: s
   }
   return out;
 }
+
+/** A Claude artifact link: opens in Corral, signed in as the chat's account. */
+export const isArtifact = (url: string) =>
+  /^https:\/\/(?:www\.)?claude\.ai\/(?:artifact|artifacts|code\/artifacts?|public\/artifacts)\/[\w-]+/.test(url) || /^https:\/\/claude\.site\/(?:public\/)?artifacts\/[\w-]+/.test(url);
+export const isLocal = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/.test(url);
+/** Which command opens a link from a chat: your default browser, localhost too. Artifacts need a Claude account; without one they go to the browser. */
+export function linkCommand(url: string, claudeId?: string): [string, Record<string, string>] {
+  if (claudeId && isArtifact(url)) return ["artifact_open", { url, profileId: claudeId }];
+  // Dev servers often print 0.0.0.0, which not every browser opens.
+  return ["open_external", { url: isLocal(url) ? url.replace("//0.0.0.0", "//localhost") : url }];
+}

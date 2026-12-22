@@ -49,7 +49,7 @@ pub fn create(dir: &Path, base: &Path, title: &str, id: &str) -> Result<Worktree
     Ok(Worktree { root, path, branch, base: base_branch })
 }
 
-// ---- review: what changed, commit, merge back, open a PR -------------------
+// ---- review: what changed, commit, merge back -------------------
 
 #[derive(serde::Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +136,17 @@ pub fn commit(dir: &Path, message: &str) -> Result<String, String> {
     git(dir, &["rev-parse", "--short", "HEAD"])
 }
 
+/// Refuses a merge that would leave work behind: uncommitted edits, or no commits to merge.
+pub fn ready_to_merge(root: &Path, dir: &Path, branch: &str, base: &str) -> Result<(), String> {
+    if dir.is_dir() && !git(dir, &["status", "--porcelain"])?.is_empty() {
+        return Err("This chat has changes that aren't committed yet. Commit them first, then merge.".into());
+    }
+    if git(root, &["rev-list", "--count", &format!("{base}..{branch}")])? == "0" {
+        return Err(format!("Nothing to merge: {branch} has no commits that {base} doesn't have."));
+    }
+    Ok(())
+}
+
 /// Merges `branch` into `base` in the main checkout. Refuses if that checkout
 /// has uncommitted work or isn't on `base`; aborts cleanly on conflicts.
 pub fn merge(root: &Path, branch: &str, base: &str) -> Result<String, String> {
@@ -153,23 +164,6 @@ pub fn merge(root: &Path, branch: &str, base: &str) -> Result<String, String> {
     Ok(format!("Merged {branch} into {base}"))
 }
 
-/// Pushes the branch and opens a PR with GitHub's own `gh` CLI. Returns the URL.
-pub fn open_pr(dir: &Path, branch: &str, base: &str, gh: &Path) -> Result<String, String> {
-    git(dir, &["push", "-u", "origin", branch])?;
-    let out = Command::new(gh)
-        .current_dir(dir)
-        .args(["pr", "create", "--fill", "--head", branch, "--base", base])
-        .output()
-        .map_err(|e| format!("gh didn't run: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() {
-        Ok(text.lines().last().unwrap_or("PR opened").to_string())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("gh pr create failed").to_string())
-    }
-}
-
-/// Removes the worktree only when it's clean; the branch stays.
 /// Puts a removed worktree back at `path`, on its kept `branch` (restoring a chat).
 pub fn reattach(root: &Path, path: &Path, branch: &str) -> Result<(), String> {
     if path.exists() {
@@ -180,6 +174,7 @@ pub fn reattach(root: &Path, path: &Path, branch: &str) -> Result<(), String> {
     git(root, &["worktree", "add", "--", &p, branch]).map(|_| ())
 }
 
+/// Removes the worktree only when it's clean; the branch stays.
 pub fn remove(root: &Path, path: &Path) -> Result<(), String> {
     if !path.exists() {
         let _ = git(root, &["worktree", "prune"]);
@@ -211,6 +206,8 @@ mod tests {
         assert_eq!(wt.branch, "corral/my-app-abcdef");
 
         // Review flow: change, see it, commit, merge back.
+        let ready = || ready_to_merge(&repo, &wt.path, &wt.branch, &wt.base);
+        assert!(ready().unwrap_err().contains("Nothing to merge"));
         std::fs::write(wt.path.join("a.txt"), "a\nb\n").unwrap();
         std::fs::write(wt.path.join("new.txt"), "n").unwrap();
         let ch = changes(&wt.path, Some(&wt.base)).unwrap();
@@ -219,6 +216,7 @@ mod tests {
         assert!(ch.files.iter().any(|f| f.path == "new.txt" && f.status == "??"));
         assert!(ch.diff.contains("+b"));
         assert!(commit(&wt.path, "  ").is_err());
+        assert!(ready().unwrap_err().contains("aren't committed"));
         git(&wt.path, &["config", "user.name", "t"]).unwrap();
         git(&wt.path, &["config", "user.email", "t@t"]).unwrap();
         git(&repo, &["config", "user.name", "t"]).unwrap();
@@ -226,6 +224,7 @@ mod tests {
         commit(&wt.path, "work").unwrap();
         let ch = changes(&wt.path, Some(&wt.base)).unwrap();
         assert!(!ch.dirty && ch.ahead == 1 && ch.files.iter().any(|f| f.path == "new.txt"));
+        ready().unwrap();
         merge(&repo, &wt.branch, &wt.base).unwrap();
         assert!(repo.join("new.txt").exists(), "merged into base");
 

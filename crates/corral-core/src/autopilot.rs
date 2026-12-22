@@ -10,7 +10,7 @@
 use crate::{agents, now, safe_id, store, Core, CoreEvent, Sink};
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Claude ends a task run by putting this on its own line.
@@ -136,6 +136,19 @@ pub fn has_limit_line(text: &str) -> bool {
     })
 }
 
+/// The agent's question is still open at the end of this terminal text: "Do you want to …?",
+/// "Would you like to …?" or "Do you trust …?" over a numbered Yes. `pending`: it reported one.
+fn question_open(tail: &str, pending: bool) -> bool {
+    // The terminal text loses spaces when stripped, so compare without them.
+    let t: String = tail.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let asked = ["doyouwant", "wouldyoulike", "doyoutrust", "oneyoutrust"].iter().filter_map(|q| t.rfind(q)).max().filter(|i| t[*i..].contains("1.yes"));
+    match asked {
+        // Working again, or you pressed Esc.
+        Some(i) => !t[i..].contains("esctointerrupt") && !t[i..].contains("interrupted"),
+        None => pending && !t.contains("interrupted"),
+    }
+}
+
 /// True when Claude's last words in the terminal say the task run is done.
 pub fn says_done(tail: &str) -> bool {
     tail.lines().rev().take(40).any(|l| l.trim().trim_start_matches(['⏺', '●', ' ']).trim().eq_ignore_ascii_case(DONE_MARK))
@@ -159,10 +172,6 @@ fn hist_path(usage_dir: &Path, profile: &str) -> PathBuf {
     usage_dir.join(format!("{profile}.hist"))
 }
 
-fn read_hist(path: &Path) -> Vec<Sample> {
-    std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
-}
-
 /// Adds a sample when the numbers changed (or every 10 minutes), keeps 8 days.
 pub fn record(usage_dir: &Path, profile: &str, json: &str) {
     let l = limits(json);
@@ -171,7 +180,7 @@ pub fn record(usage_dir: &Path, profile: &str, json: &str) {
         return;
     }
     let path = hist_path(usage_dir, profile);
-    let mut all = read_hist(&path);
+    let mut all: Vec<Sample> = store::read_lines(&path);
     if let Some(last) = all.last() {
         if last.s == s.s && last.w == s.w && s.at.saturating_sub(last.at) < 10 * 60_000 {
             return;
@@ -195,6 +204,14 @@ pub struct State {
     pub sink: Option<Sink>,
     /// Permission requests waiting on you, per chat.
     pub pending: HashMap<String, crate::approvals::Pending>,
+    /// Terminal output offset at the last turn's end: a question before it is an old one.
+    pub asked_from: HashMap<String, u64>,
+    /// When a continue-at-reset was last set, per chat (ms).
+    pub armed: HashMap<String, u64>,
+    /// When a prompt last went to each chat, so an older turn's end can't send another.
+    sent: HashMap<String, u64>,
+    /// Chats whose turn just ended and whose file triggers aren't reset yet.
+    pub settling: HashSet<String>,
 }
 
 impl Core {
@@ -230,7 +247,7 @@ impl Core {
     /// Usage history for every account (last 8 days).
     pub fn usage_history(&self) -> HashMap<String, Vec<Sample>> {
         let ids: Vec<String> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).profiles.iter().map(|p| p.id.clone()).collect();
-        ids.into_iter().map(|id| (id.clone(), read_hist(&hist_path(&self.hooks.usage, &id)))).collect()
+        ids.into_iter().map(|id| (id.clone(), store::read_lines(&hist_path(&self.hooks.usage, &id)))).collect()
     }
 
     pub(crate) fn note_usage(&self, profile: &str, json: &str) {
@@ -283,7 +300,64 @@ impl Core {
         (crate::strip_ansi(&String::from_utf8_lossy(&bytes[keep..])), end)
     }
 
+    /// The chat is in the middle of a turn, as far as its events say.
+    pub(crate) fn mid_turn(&self, id: &str) -> bool {
+        (self.sessions.is_running(id) || self.structured.is_running(id)) && self.last_event(id).is_some_and(|e| e.0 == "working")
+    }
+
+    /// A turn ended (Stop hook).
+    pub(crate) fn turn_over(&self, id: &str) {
+        let end = self.sessions.end(id);
+        let mut st = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.asked_from.insert(id.into(), end);
+        st.settling.insert(id.into());
+    }
+
+    /// A new process: its output starts at 0 again.
+    pub(crate) fn fresh_terminal(&self, id: &str) {
+        self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).asked_from.remove(id);
+    }
+
+    /// A terminal chat has a question open (a permission, a plan, folder trust). Typing a prompt
+    /// and Enter there would pick an answer, so nothing may be sent until you've answered.
+    pub(crate) fn waiting_on_you(&self, id: &str) -> bool {
+        if !self.sessions.is_running(id) || self.chat_profile(id).is_none_or(|p| p.agent == agents::SHELL) {
+            return false;
+        }
+        let (from, pending) = {
+            let st = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (st.asked_from.get(id).copied().unwrap_or(0), st.pending.contains_key(id))
+        };
+        question_open(&self.tail_since(id, from).0, pending)
+    }
+
+    pub(crate) fn can_type(&self, id: &str) -> Result<(), String> {
+        if self.waiting_on_you(id) {
+            return Err("This chat is waiting for your answer. Allow or deny that first.".into());
+        }
+        Ok(())
+    }
+
+    /// Text first, Enter a moment later so it isn't read as a pasted newline.
+    pub(crate) fn type_prompt(&self, id: &str, text: &str) -> Result<(), String> {
+        // One prompt at a time: two at once would land on the same line.
+        static TYPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = TYPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.can_type(id)?;
+        self.mark_sent(id);
+        self.sessions.write(id, text.as_bytes())?;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        // A question that opened just now gets no Enter either.
+        self.can_type(id)?;
+        self.sessions.write(id, b"\r")
+    }
+
+    pub(crate) fn mark_sent(&self, id: &str) {
+        self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sent.insert(id.into(), now());
+    }
+
     /// Sends a prompt as if typed. Starts (resumes) the chat when it isn't running.
+    /// Refuses while the chat has a question open.
     pub fn send_prompt(&self, id: &str, text: &str) -> Result<(), String> {
         safe_id(id)?;
         let sink = self.auto_sink().ok_or("Not ready yet.")?;
@@ -291,10 +365,7 @@ impl Core {
             return self.structured_send(id, text, sink);
         }
         if self.sessions.is_running(id) {
-            // Claude's input: text first, Enter a moment later so it isn't read as a pasted newline.
-            self.sessions.write(id, text.as_bytes())?;
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            return self.sessions.write(id, b"\r");
+            return self.type_prompt(id, text);
         }
         let claude = self.auto_chat(id).map(|(_, p)| agents::find(&p.agent).map(|a| a.hooks == agents::Hooks::Claude).unwrap_or(false)).unwrap_or(true);
         if claude {
@@ -303,21 +374,51 @@ impl Core {
         // Other agents take no prompt on the command line: start, give the UI a moment, then type it.
         self.start_chat_with(id, 120, 34, true, None, sink)?;
         std::thread::sleep(std::time::Duration::from_secs(4));
-        self.sessions.write(id, text.as_bytes())?;
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        self.sessions.write(id, b"\r")
+        self.type_prompt(id, text)
+    }
+
+    /// Sends the next queued prompt, taken from the queue as it is now. Back in front if it couldn't go.
+    pub(crate) fn send_next_queued(&self, id: &str) -> Option<Result<(), String>> {
+        let mut next = None;
+        let _ = self.edit_auto(id, |a| {
+            if !a.queue.is_empty() {
+                next = Some(a.queue.remove(0));
+            }
+        });
+        let next = next?;
+        let r = self.send_routine(id, crate::automation::Kind::Queued, &next);
+        if r.is_err() {
+            let _ = self.edit_auto(id, |a| a.queue.insert(0, next));
+        }
+        Some(r)
     }
 
     /// Called after a turn ends (Stop hook), on its own thread.
     pub(crate) fn after_turn(&self, id: &str) {
+        let ended = now();
+        self.rebase_files(id);
         let Some((chat, prof)) = self.auto_chat(id) else { return };
         // Let the last frame land so a limit line is in the buffer.
         std::thread::sleep(std::time::Duration::from_millis(1200));
         if self.check_limit(id, &prof) {
             return;
         }
+        // A turn that ended normally: you've moved on, so nothing is left to continue at the reset.
+        // (Not the very turn that hit the limit, whose stop can arrive just after its limit line.)
+        let armed = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).armed.get(id).copied().unwrap_or(0);
+        if chat.auto.resume_at.is_some() && ended.saturating_sub(armed) >= 15_000 {
+            let _ = self.edit_auto(id, |a| a.resume_at = None);
+            self.auto_say(id, &format!("{} · working again, so it won't continue by itself at the reset", chat.title));
+        }
+        self.collect_left(id);
         self.refresh_account_usage(&prof.id);
         self.automation_after_turn(id, &chat, &prof);
+        // A prompt went out meanwhile: the end of that turn is the one to go by.
+        if self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sent.get(id).is_some_and(|t| *t > ended) {
+            return;
+        }
+        // That took seconds, or minutes with a second opinion: go by the queue and run as they are now.
+        let Some((chat, prof)) = self.auto_chat(id) else { return };
         // Lean: stop at the budget; compact between turns before more autopilot work.
         let busy_auto = !chat.auto.queue.is_empty() || chat.auto.run.is_some();
         if busy_auto && self.lean_budget_stops(id, &chat) {
@@ -331,13 +432,8 @@ impl Core {
         if (!auto.queue.is_empty() || auto.run.is_some()) && self.plan_holds(id, &prof.id) {
             return;
         }
-        if let Some(next) = auto.queue.first().cloned() {
-            let _ = self.edit_auto(id, |a| {
-                if !a.queue.is_empty() {
-                    a.queue.remove(0);
-                }
-            });
-            match self.send_routine(id, crate::automation::Kind::Queued, &next) {
+        if let Some(sent) = self.send_next_queued(id) {
+            match sent {
                 Ok(()) => self.auto_say(id, &format!("{} · sent the next queued prompt", chat.title)),
                 Err(e) => self.auto_say(id, &e),
             }
@@ -356,11 +452,14 @@ impl Core {
                 self.task_turn_ended(id);
                 return;
             }
-            let _ = self.edit_auto(id, |a| {
+            let on = self.edit_auto(id, |a| {
                 if let Some(r) = a.run.as_mut() {
                     r.done += 1;
                 }
             });
+            if !on.is_ok_and(|a| a.run.is_some()) {
+                return;
+            }
             let text = if self.chat_lean(id).is_some_and(|s| s.short_prompts) { crate::lean::short_continue(DONE_MARK) } else { run_prompt(&run.prompt) };
             if let Err(e) = self.send_prompt(id, &text) {
                 self.auto_say(id, &e);
@@ -381,7 +480,11 @@ impl Core {
         if !has_limit_line(&last) {
             return false;
         }
-        self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).seen_limit.insert(id.into(), end);
+        {
+            let mut st = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.seen_limit.insert(id.into(), end);
+            st.armed.insert(id.into(), now());
+        }
         if self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().any(|c| c.id == id && c.auto.resume_at.is_some()) {
             return true;
         }
@@ -446,6 +549,10 @@ impl Core {
             match resume_at {
                 Some(at) if at <= now() => {
                     let Some((chat, prof)) = self.auto_chat(&id) else { continue };
+                    // Busy again (its turn's end drops this), or asking you something: not now.
+                    if self.back_at_work(&id) || self.waiting_on_you(&id) {
+                        continue;
+                    }
                     self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refreshed.remove(&pid);
                     self.refresh_account_usage(&pid);
                     // Still out? Wait for the (new) reset instead of hitting the wall again.
@@ -454,7 +561,17 @@ impl Core {
                         let _ = self.edit_auto(&id, |a| a.resume_at = Some(next));
                         continue;
                     }
-                    let _ = self.edit_auto(&id, |a| a.resume_at = None);
+                    // Cancelled while the usage was read? Then it stays cancelled.
+                    let mut go = false;
+                    let _ = self.edit_auto(&id, |a| {
+                        go = a.resume_at == Some(at);
+                        if go {
+                            a.resume_at = None;
+                        }
+                    });
+                    if !go {
+                        continue;
+                    }
                     match self.send_prompt(&id, "continue") {
                         Ok(()) => {
                             self.log_event(&id, "continue");
@@ -478,6 +595,13 @@ impl Core {
         }
     }
 
+    /// Working since the continue was set. Only a recent sign counts: a turn cut off by the limit
+    /// may never report its end.
+    fn back_at_work(&self, id: &str) -> bool {
+        let armed = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).armed.get(id).copied().unwrap_or(0);
+        self.mid_turn(id) && self.last_event_full(id).is_some_and(|e| e.2 > armed && now().saturating_sub(e.2) < 30 * 60_000)
+    }
+
     /// Daily prompts whose time has come today: sent, or queued if the chat is mid-turn.
     fn run_dailies(&self) {
         let now_l = Local::now();
@@ -497,7 +621,7 @@ impl Core {
                     d.last_day = Some(today.clone());
                 }
             });
-            let busy = self.sessions.is_running(&id) && self.last_event_full(&id).map(|e| e.0 == "working").unwrap_or(false);
+            let busy = self.mid_turn(&id) || self.waiting_on_you(&id);
             let title = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == id).map(|c| c.title.clone()).unwrap_or_default();
             if busy {
                 let _ = self.edit_auto(&id, |a| a.queue.push(prompt.clone()));
@@ -522,6 +646,9 @@ impl Core {
         for (id, pid) in paused {
             self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refreshed.remove(&pid);
             self.refresh_account_usage(&pid);
+            if self.waiting_on_you(&id) {
+                continue;
+            }
             if self.account_limits(&pid).out().is_none() {
                 let _ = self.edit_auto(&id, |a| a.resume_at = None);
                 if self.send_prompt(&id, "continue").is_ok() {
@@ -585,6 +712,7 @@ impl Core {
             }
             x => x,
         };
+        self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).armed.insert(id.into(), now());
         self.edit_auto(id, |a| a.resume_at = at)
     }
 
@@ -596,6 +724,8 @@ impl Core {
             return Err("Say what to work on.".into());
         }
         self.auto_chat(id).ok_or("Task runs work with Claude chats.")?;
+        self.can_type(id)?;
+        self.mark_sent(id);
         let a = self.edit_auto(id, |a| a.run = Some(crate::TaskRun { prompt: prompt.into(), max: max.clamp(1, 50), done: 0, check: None }))?;
         self.lean_run_started(id);
         self.send_prompt(id, &run_prompt(prompt))?;
@@ -656,6 +786,19 @@ mod tests {
     }
 
     #[test]
+    fn spots_an_open_question() {
+        let ask = "✻ Thinking (esc to interrupt)\nBash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
+        assert!(question_open(ask, false) && question_open(ask, true));
+        assert!(question_open("Would you like to run the following command?\n› 1. Yes, proceed", false));
+        assert!(question_open("Do you trust the files in this folder?\n❯1.Yes,proceed", false));
+        assert!(!question_open(&format!("{ask}\n✻ Cooking… (3s · esc to interrupt)"), true), "answered: working again");
+        assert!(!question_open(&format!("{ask}\n⎿ Interrupted · What should Claude do instead?"), true), "Esc");
+        assert!(!question_open("Do you want me to fix the other one too?\n> ", false), "only words in a reply");
+        // Reported, but drawn in a way Corral doesn't know: don't type into it.
+        assert!(question_open("Pick one\n❯ 1. Red", true) && !question_open("Pick one\n❯ 1. Red", false));
+    }
+
+    #[test]
     fn history_keeps_changes_only() {
         let dir = std::env::temp_dir().join(format!("corral-hist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -663,7 +806,7 @@ mod tests {
         record(&dir, "p", &j(10.0));
         record(&dir, "p", &j(10.0));
         record(&dir, "p", &j(12.0));
-        assert_eq!(read_hist(&hist_path(&dir, "p")).len(), 2);
+        assert_eq!(store::read_lines::<Sample>(&hist_path(&dir, "p")).len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -876,9 +1019,34 @@ while IFS= read -r line; do handle "$line"; echo "> "; done
         // 5. Permission: the request shows up with its command, and answering sends "1".
         core.send_prompt(&chat.id, "do something danger").unwrap();
         wait("the approval to be listed", &|| core.approvals().iter().any(|a| a.chat_id == chat.id && a.tool == "Bash" && a.detail == "rm -rf build"));
+        // Nothing sent by itself may answer it.
+        assert!(core.send_prompt(&chat.id, "sneaky").unwrap_err().contains("waiting for your answer"));
+        core.queue_prompt(&chat.id, "after the answer").unwrap();
+        assert!(core.send_next_queued(&chat.id).unwrap().is_err());
+        assert_eq!(auto().queue, vec!["after the answer"], "kept for later");
+        assert!(core.start_run(&chat.id, "x", 2).is_err() && auto().run.is_none());
         core.answer_approval(&chat.id, true).unwrap();
         wait("the answer to reach the agent", &|| received().contains("answer:1"));
         assert!(core.approvals().is_empty());
+        wait("the kept prompt to go out once the turn ends", &|| received().contains("after the answer"));
+        assert!(!received().contains("sneaky"));
+
+        // 6. A continue set for the reset is dropped once a turn has ended normally.
+        std::thread::sleep(Duration::from_secs(2));
+        core.set_resume(&chat.id, Some(now() + 3_600_000)).unwrap();
+        core.auto.lock().unwrap().armed.insert(chat.id.clone(), now() - 60_000);
+        core.send_prompt(&chat.id, "carry on by hand").unwrap();
+        wait("the continue to be dropped", &|| auto().resume_at.is_none());
+
+        // 7. Due while it's mid-turn: waits, and stays set.
+        core.set_resume(&chat.id, Some(now() - 1)).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        core.note_event(&chat.id, "working", "");
+        assert!(core.back_at_work(&chat.id));
+        core.auto_tick();
+        assert!(auto().resume_at.is_some());
+        core.note_event(&chat.id, "stop", "");
+        assert!(!core.back_at_work(&chat.id));
 
         core.stop(&chat.id);
         *crate::env::TEST_BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;

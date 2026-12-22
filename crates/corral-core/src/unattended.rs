@@ -197,7 +197,7 @@ impl Core {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
         let tool = v["request"]["tool_name"].as_str().unwrap_or("");
         if self.safety_decide(id, tool, &v["request"]["input"]) == crate::safety::Decision::Allow {
-            let _ = self.answer_approval(id, true);
+            let _ = self.answer_request(id, v["request_id"].as_str(), true);
         }
     }
 

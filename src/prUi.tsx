@@ -4,7 +4,7 @@
 // Kept out of the shared files so parallel branches don't collide.
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onMenu, type Chat } from "./api";
+import { api, onMenu, type Chat } from "./api";
 import { insightsApi, type PrStatus } from "./insightsApi";
 import "./polish.css";
 
@@ -261,6 +261,7 @@ export function PrFlow(props: { chat: Chat; busy: boolean; onToast: (s: string) 
 export function PrChecks(props: { chat: Chat; pr: PrStatus; busy: boolean; onToast: (s: string) => void }) {
   const { chat, pr } = props;
   const [checks, setChecks] = useState<Check[] | null>(null);
+  const [failed, setFailed] = useState("");
   const [sending, setSending] = useState(false);
   const pending = useRef(false);
 
@@ -268,14 +269,15 @@ export function PrChecks(props: { chat: Chat; pr: PrStatus; busy: boolean; onToa
     prflowApi.checks(chat.id).then(
       (c) => {
         setChecks(c);
+        setFailed("");
         pending.current = c.some((x) => x.bucket === "pending");
       },
-      () => setChecks([]),
+      (e) => setFailed(errText(e)),
     );
   }, [chat.id]);
   useEffect(() => {
-    if (pr.state !== "OPEN") return;
     load();
+    if (pr.state !== "OPEN") return; // merged or closed: they won't change
     // Every minute while checks run, every five otherwise; never while hidden.
     let last = Date.now();
     const t = window.setInterval(() => {
@@ -321,8 +323,9 @@ export function PrChecks(props: { chat: Chat; pr: PrStatus; busy: boolean; onToa
           ↻
         </button>
       </div>
+      {failed && <div className="dim small" role="alert">Couldn't read the checks: {failed}</div>}
       {checks === null ? (
-        <div className="dim small">Reading checks…</div>
+        !failed && <div className="dim small">Reading checks…</div>
       ) : checks.length === 0 ? (
         <div className="dim small">No CI checks on this PR.</div>
       ) : (
@@ -333,7 +336,7 @@ export function PrChecks(props: { chat: Chat; pr: PrStatus; busy: boolean; onToa
               <span className="pf-cname">{c.workflow ? `${c.workflow} / ${c.name}` : c.name}</span>
               <span className="sr-only">{CHECK_WORD[c.bucket] ?? c.bucket}</span>
               {c.link && (
-                <a href={c.link} target="_blank" rel="noreferrer" className="dim small" aria-label={`Open the ${c.name} log`}>
+                <a href={c.link} onClick={(e) => { e.preventDefault(); api.openExternal(c.link).catch((x) => props.onToast(errText(x))); }} className="dim small" aria-label={`Open the ${c.name} log`}>
                   log ↗
                 </a>
               )}

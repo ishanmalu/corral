@@ -103,7 +103,7 @@ These tests resumed the finished `lean/feat` session, about 41k tokens of contex
 2. **RTK did nothing on this workload.** Sonnet already pipes noisy output itself (`npx jest … 2>&1 | tail -30`), and RTK leaves piped and compound commands alone (`rtk hook check "npx jest --env node 2>&1 | tail -30"` → "No rewrite"). Bare `git status` and `git diff` would have been rewritten, but the model never ran them. RTK may help on chats that run lots of bare `git`, `cargo` or `npm` commands, but we saw 0% here.
 3. **The router added overhead and never routed.** Its `UserPromptSubmit` classifier tagged 2 prompts "ambiguous" and 1 "standard". The main model never dispatched a subagent: the dispatch ledger is empty. Cost was +28% from the injected hints and the extra agent and skill definitions. Its config also hard-codes dated model IDs (`claude-sonnet-5`, `claude-opus-4-8`).
 4. **token-reducer added overhead and never compressed.** Its hook only acts on prompts over 800 words, and its skill was never invoked. Cost was +26% from the extra skill and agent text.
-5. **Gotcha: CLAUDE.md isn't loaded under `/tmp`.** A project `CLAUDE.md` under `/private/tmp/...` is silently ignored, even with default flags. The same file in `~/personal/...` loaded straight away (confirmed with a secret-word probe). Corral users won't hit this, but any test harness must avoid `/tmp`.
+5. **Gotcha: CLAUDE.md isn't loaded under `/tmp`.** A project `CLAUDE.md` under `/private/tmp/...` is silently ignored, even with default flags. The same file in a folder under `~` loaded straight away (confirmed with a secret-word probe). Corral users won't hit this, but any test harness must avoid `/tmp`.
 6. **Gotcha: `claude -p` started from the desktop app inherits its env.** That includes `CLAUDECODE=1`, `CLAUDE_CODE_CHILD_SESSION=1` and `CLAUDE_EFFORT=low`. All runs here had the same inherited env, so the comparisons are fair, but absolute numbers are at **low effort**. Corral already scrubs env (`env.rs`), which is correct.
 7. **Haiku is the biggest single lever after lean.** It passed all 3 tasks, and its explanation was tighter and more correct than Sonnet's. These tasks are easy, though, so quality on hard tasks is unmeasured.
 
@@ -156,19 +156,6 @@ A 63 KB CLAUDE.md made every run cost about 2.2× more: roughly 20k extra cache-
 - **RTK writes outside the chat:** `~/Library/Application Support/rtk/history.db`, which it creates on first use.
 - The router writes `~/.claude/router/*.jsonl` by default. In this benchmark its config was pointed at scratch.
 - Anything that proxies subscription traffic (claude-code-router, the RTK "proxy" pipelines) is out of bounds for subscription accounts.
-
-## Leftovers on this machine
-
-- `~/Library/Application Support/rtk/history.db`, created by RTK during the benchmark.
-- `~/personal/.lean-bench-runs/`, 12 throwaway repo copies.
-
-A safety hook blocked this session from deleting either one, so remove both by hand:
-
-```
-rm -rf ~/personal/.lean-bench-runs "$HOME/Library/Application Support/rtk"
-```
-
-The sessions created by benchmark runs also live under `~/.claude/projects/` (the folders for the scratch and `.lean-bench-runs` paths). Nothing global was installed: no brew, npm -g or plugin installs.
 
 ## Caveats
 

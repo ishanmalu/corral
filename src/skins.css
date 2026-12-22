@@ -206,7 +206,6 @@
 :root[data-light="on"] .spk-seg button.on { background: var(--sel); }
 :root[data-light="on"] :is(.row .chip.resume, .pn-resume, .st-link:hover) { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 :root[data-light="on"] :is(.row .fold:hover, .nw-x:hover) { background: var(--hover); }
-:root[data-light="on"] .mb-bar { background: var(--hover); }
 :root[data-light="on"] .nw-chips button.on { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 /* Design studio cards: white only behind the picture, so the label reads in every theme. */
 :root .ds-card { background: var(--side); }
@@ -215,3 +214,11 @@
 :root:is([data-skin="nokia"], [data-skin="win95"]) :is(.pi.on, .s-item.on, .qp-row[aria-selected="true"], .cz-mside div.on, .rp-s.on) * { color: inherit; }
 /* Status colours deep enough to read on paper, glass-white and LCD green. */
 :root[data-light="on"] { --green: #1f7a45; --red: #b2303f; --amber: #8f5a00; }
+/* …chips and shortcut hints included. */
+:root:is([data-skin="nokia"], [data-skin="win95"]) .side .row.on :is(.chip, .meta, .fold, .wt, .row-x) { color: inherit !important; border-color: currentColor !important; }
+:root[data-skin="nokia"] .foot.on * { color: inherit; }
+:root[data-light="on"] .ctx { background: var(--side); border-color: var(--line); color: var(--t1); }
+:root[data-light="on"] .ctx-sep { background: var(--line); }
+:root[data-light="on"] .nw-item.model .nw-kind { color: var(--t1); }
+:root[data-light="on"] .chip.md.hot { color: color-mix(in srgb, var(--amber) 55%, var(--t1)); }
+:root[data-light="on"] .us-chip.warm { color: color-mix(in srgb, var(--green) 55%, var(--t1)); }

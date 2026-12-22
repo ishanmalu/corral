@@ -118,10 +118,12 @@ function render() {
     const g = el("div", "grow"); g.append(el("div", "t", a.title), el("div", "tiny t", a.account + " · " + a.folder + " · " + rel(a.since)));
     r.append(d, g, el("span", "pill waiting", a.tool || "ask"));
     c.append(r);
-    if (a.detail || a.message) c.append(el("div", "detail", a.detail || a.message));
+    // Nothing to read means nothing to allow from here: look on the Mac first.
+    const words = (a.detail || a.message || "").trim();
+    c.append(el("div", "detail", words || "No details came with this request. Look at it on your Mac before you allow it."));
     const b = el("div", "btns"), no = el("button", "no", "Deny"), ok = el("button", "ok", "Allow");
     no.onclick = () => answer(a.chatId, false, b, a.since); ok.onclick = () => answer(a.chatId, true, b, a.since);
-    b.append(no, ok); c.append(b); m.append(c);
+    b.append(no); if (words) b.append(ok); c.append(b); m.append(c);
   }
   // Chats
   m.append(el("h2", "", "Chats"));

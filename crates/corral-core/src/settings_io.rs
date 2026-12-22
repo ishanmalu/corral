@@ -200,6 +200,13 @@ impl Core {
             self.mcp_save(McpServer { id: String::new(), name: m.name, command: m.command, args: m.args, url: m.url, env_keys: m.env_keys, profiles: vec![] }, Default::default())?;
         }
         for (mut x, m) in change_m {
+            // A different program or address must not inherit the old one's keys or stay on.
+            if x.command != m.command || x.args != m.args || x.url != m.url {
+                for k in &x.env_keys {
+                    let _ = crate::models::key_delete(&format!("mcp:{}:{k}", x.id));
+                }
+                x.profiles = vec![];
+            }
             x.command = m.command;
             x.args = m.args;
             x.url = m.url;

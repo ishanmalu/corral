@@ -18,11 +18,22 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: UI type-check and build
         run: bun run build
+      - name: UI tests
+        run: bun test
       - name: Rust lint
         run: cargo clippy --workspace -- -D warnings
       - name: Rust tests
         run: cargo test --workspace
+      - name: Mac app bundle
+        run: bun run app
       - name: Dependency audit
         run: |
           cargo install cargo-audit --locked
           cargo audit
+
+  iphone:
+    runs-on: macos-26 # Xcode 26, for the iOS 26 SDK
+    steps:
+      - uses: actions/checkout@v4
+      - name: iPhone app build
+        run: xcodebuild -project mobile/ios/CorralMobile.xcodeproj -scheme Corral -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

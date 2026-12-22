@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { api, b64 } from "./api";
+import { draftAfter } from "./termDraft";
 
 interface Entry {
   term: Terminal;
@@ -40,6 +41,9 @@ export function setFontSize(n: number) {
 }
 const lastOut = new Map<string, number>();
 const lastIn = new Map<string, number>();
+const drafts = new Map<string, boolean>();
+/** The terminal's prompt may hold words you haven't sent yet. */
+export const hasDraft = (id: string) => drafts.get(id) ?? false;
 
 const theme = {
   background: "#0b0b0c",
@@ -76,6 +80,8 @@ export function ensure(id: string, stage: HTMLElement): Entry {
     macOptionIsMeta: true,
     theme: { ...theme, background: look.transparent ? "#00000000" : look.bg, cursorAccent: look.bg },
   });
+  // Links an agent prints behind their text (OSC 8), e.g. a named artifact.
+  term.options.linkHandler = { activate: (_, url) => linkCb?.(id, { url }) };
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
@@ -91,6 +97,7 @@ export function ensure(id: string, stage: HTMLElement): Entry {
   }
   term.onData((d) => {
     lastIn.set(id, Date.now());
+    drafts.set(id, draftAfter(hasDraft(id), d));
     api.write(id, d).catch(() => {});
   });
   // Tell the shell its size once things settle: one clean SIGWINCH, not a burst.
@@ -212,6 +219,7 @@ export async function hydrate(id: string) {
 
 /** A new process starts its byte count at zero. */
 export function prepareStart(id: string) {
+  drafts.delete(id);
   const e = entries.get(id);
   if (!e) return;
   if (e.end > 0) e.term.write("\r\n\x1b[2m── new session ──\x1b[0m\r\n");
@@ -307,6 +315,7 @@ export function insertText(id: string, text: string) {
   if (!e || !text) return;
   if (e.term.modes.bracketedPasteMode) text = `\x1b[200~${text}\x1b[201~`;
   lastIn.set(id, Date.now());
+  drafts.set(id, true);
   api.write(id, text).catch(() => {});
   e.term.focus();
 }

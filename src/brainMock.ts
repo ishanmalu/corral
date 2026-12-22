@@ -4,6 +4,7 @@ const pick = <T,>(a: T[], i: number) => a[i % a.length];
 export function brainMock(cmd: string, a: Record<string, unknown>): unknown {
   if (cmd === "brain_file") return `# ${String(a.path).split("/").pop()}\n\nNotes the agents read on every turn.\n\n- Keep the API stable\n- Run \`bun test\` before committing\n- See [[corral-accounts]] and [[release]]\n`;
   if (cmd === "brain_reveal") return null;
+  if (cmd === "brain_activity") return [{ chatId: "c1", title: "ferry", project: "ferry", cwd: "/Users/me/code/ferry", state: "working", since: Date.now() / 1000 - 90, tool: "Edit", action: "Edit · checkout.ts", file: "/Users/me/code/ferry/src/checkout.ts", changed: [{ path: "src/checkout.ts", status: "M", added: 42, deleted: 6 }, { path: "src/cart.ts", status: "A", added: 22, deleted: 0 }] }];
   if (cmd !== "brain_graph") return undefined;
   const nodes: any[] = [], edges: any[] = [];
   const now = Date.now();
@@ -12,9 +13,9 @@ export function brainMock(cmd: string, a: Record<string, unknown>): unknown {
   const accts = [["p1", "Personal · This Mac", "claude"], ["p2", "Work · Acme", "claude"], ["p3", "Personal · Max", "claude"], ["p4", "Personal · Codex", "codex"]];
   for (const ag of ["claude", "codex"]) n(`agent:${ag}`, "agent", ag === "claude" ? "Claude Code" : "Codex");
   for (const [id, label, ag] of accts) { n(`acct:${id}`, "account", label, { path: `/Users/me/.corral/${id}` }); e(`agent:${ag}`, `acct:${id}`, "runs"); }
-  const projects = ["kulku", "api", "seedscape", "corral", "dash", "brew"];
+  const projects = ["ferry", "api", "meadow", "corral", "dash", "brew"];
   for (const p of projects) n(`proj:/Users/me/code/${p}`, "project", p, { path: `/Users/me/code/${p}` });
-  const chats = [["c1", "kulku", "p1", "kulku"], ["c2", "api", "p2", "api"], ["c3", "seedscape", "p3", "seedscape"], ["c4", "ideas", "p1", "corral"], ["c5", "Fix flaky login", "p4", "api"], ["c6", "Release notes", "p1", "corral"], ["c7", "Dark mode", "p2", "dash"]];
+  const chats = [["c1", "ferry", "p1", "ferry"], ["c2", "api", "p2", "api"], ["c3", "meadow", "p3", "meadow"], ["c4", "ideas", "p1", "corral"], ["c5", "Fix flaky login", "p4", "api"], ["c6", "Release notes", "p1", "corral"], ["c7", "Dark mode", "p2", "dash"]];
   for (const [id, title, acct, proj] of chats) {
     n(`chat:${id}`, "chat", title, { chatId: id, path: `/Users/me/code/${proj}`, active: id === "c1" || id === "c5" });
     e(`acct:${acct}`, `chat:${id}`, "runs"); e(`chat:${id}`, `proj:/Users/me/code/${proj}`, "in");

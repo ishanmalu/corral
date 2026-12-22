@@ -1,5 +1,5 @@
 /* The Brain view: a full-bleed canvas with glass controls floating over it. */
-.brain { position: absolute; inset: 0; z-index: 22; overflow: hidden; background: #05070c; animation: br-in .45s var(--ease, ease) both; --br-a: #9fb4ff; --br-glass: rgba(12, 14, 22, .72); --br-line: rgba(255, 255, 255, .09); }
+.brain { position: absolute; inset: 0; z-index: 22; overflow: hidden; background: #05070c; animation: br-in .45s var(--ease, ease) both; --br-a: #9fb4ff; --br-glass: rgba(12, 14, 22, .72); --br-line: rgba(255, 255, 255, .09); --t1: #e7e7ea; --t2: #b4b6c2; --t3: #9094a3; color: var(--t1); }
 .brain.st-aurora { --br-a: #7dffd4; --br-glass: rgba(6, 20, 20, .74); }
 .brain.st-paper { --br-a: #3b6cff; --br-glass: rgba(255, 255, 255, .84); --br-line: rgba(0, 0, 0, .1); --t1: #1d1f27; --t2: #4a4e5c; --t3: #7a7f8e; background: #efeee8; color: #1d1f27; }
 .brain.st-paper .br-search, .brain.st-paper .br-icon, .brain.st-paper .br-styles button, .brain.st-paper .br-chip { color: #1d1f27; }
@@ -27,7 +27,7 @@
 .br-styles button { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px; font-size: 11.5px; color: var(--t2); transition: background .15s, color .15s; }
 .br-styles button:hover { color: var(--t1); }
 .br-styles button.on { background: rgba(255, 255, 255, .1); color: var(--t1); }
-.sw { width: 10px; height: 10px; border-radius: 50%; }
+.brain .sw { width: 10px; height: 10px; border-radius: 50%; }
 .sw-constellation { background: radial-gradient(circle, #fff, #6f8dff); }
 .sw-aurora { background: radial-gradient(circle, #b9fff0, #3fbf9f 60%, #6f5bd6); }
 .sw-paper { background: radial-gradient(circle, #ffffff, #d8d5cc); }
@@ -123,3 +123,6 @@
 .br-panel { animation: br-slide .32s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes br-slide { from { opacity: 0; transform: translateX(14px); } }
 @media (prefers-reduced-motion: reduce) { .br-opts, .br-panel, .br-files { animation: none; } }
+
+/* small windows: the title gives way to the search, and the hint to the activity card */
+@media (max-width: 1000px) { .br-title { flex: 0 1 auto; overflow: hidden; } .br-hint { display: none; } }
