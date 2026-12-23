@@ -13,8 +13,8 @@ Download the app from [corral.ishanmalu.dev](https://corral.ishanmalu.dev), or b
 (about 5 minutes, see below) and copy `Corral.app` into `/Applications`.
 
 Corral is not notarized yet (an Apple Developer account is on the way). If macOS
-says the app is damaged, run `xattr -cr /Applications/Corral.app` once, or
-right-click it and choose Open.
+blocks it, run `xattr -cr /Applications/Corral.app` once, or open it, then choose
+**Open Anyway** in System Settings › Privacy & Security.
 
 ## What it does
 
@@ -156,7 +156,8 @@ bun run release   # universal (Apple Silicon + Intel) Corral.app + .dmg
 ```
 
 The app isn't signed or notarized yet, so a copy built on another Mac has to be
-opened once with **right-click → Open**. If macOS says it's "damaged":
+allowed once: open it, then choose **Open Anyway** in System Settings › Privacy &
+Security. If macOS says it's "damaged":
 
 ```bash
 xattr -cr /Applications/Corral.app
