@@ -345,6 +345,10 @@ html, body { overflow-x: clip; }
 .lk-msg { background: var(--cd); border: 1px solid var(--ln); border-radius: var(--rd); padding: 12px 14px; color: var(--t1); }
 .lk-msg em { font-style: normal; color: var(--ac); font-weight: 600; }
 .lk-btn { justify-self: start; background: var(--ac); color: var(--on, #fff); border-radius: var(--rd); padding: 7px 14px; font-weight: 600; font-size: 12px; }
+/* Minimal: the Corral colours with the extras put away */
+.lk[data-l="minimal"] :is(.lk-side small, .lk-bar i, .lk-tiles, .lk-bars) { display: none; }
+.lk[data-l="minimal"] .lk-row { grid-template-columns: 1fr; } .lk[data-l="minimal"] .lk-body { align-content: center; padding: 18px 9% 60px; } .lk[data-l="minimal"] .lk-msg { font-size: 15px; padding: 18px 20px; }
+.lk[data-l="minimal"] :is(.lk-side, .lk-bar) { border-color: transparent; background: none; }
 /* Liquid Glass */
 .lk[data-l="glass"] { --bg: #0d0f16; --sd: #ffffff12; --cd: #ffffff10; --ln: #ffffff22; --ac: #0a84ff; --rd: 14px; --ft: -apple-system, "SF Pro Display", system-ui, sans-serif;
   background: radial-gradient(60% 70% at 10% 0%, #3b5bdb88, transparent), radial-gradient(50% 60% at 100% 100%, #d6338488, transparent), radial-gradient(40% 50% at 60% 40%, #0ca67855, transparent), #0d0f16; }
@@ -495,6 +499,7 @@ section.center { padding: 72px 0 14px; }
   --sh: 0 24px 60px -34px #000, inset 0 1px 0 #ffffff12; --sh2: 0 16px 36px -18px #000c;
   --wall: radial-gradient(52% 58% at 6% 0%, #2b3f8a80, transparent), radial-gradient(44% 52% at 100% 4%, #7a2a6c70, transparent), radial-gradient(60% 50% at 76% 106%, #0d6b6a70, transparent);
 }
+:root[data-l="minimal"] { --wall: none; --sh: none; }
 :root[data-l="glass"] { --bg: #05060a; --a: #3b9bff; --a-ink: #00132b; --sel: #3b9bff38; --glass: #ffffff14; --pane: #ffffff0f; --pop: #20232ee8; --line: #ffffff26; --rl: 26px; --r2: 18px; --rs: 99px;
   --sh: 0 30px 70px -34px #000, inset 0 1px 0 #ffffff33;
   --wall: radial-gradient(50% 60% at 8% 0%, #3b5bdba8, transparent), radial-gradient(46% 58% at 100% 20%, #d63384a0, transparent), radial-gradient(56% 56% at 55% 108%, #0ca678a0, transparent); }
@@ -587,7 +592,7 @@ section, section.center { padding: 84px 0 0; } section.wrap { padding-top: 84px;
       <a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>Download for Mac</a>
       <a class="ghost" href="#stage">See what it does</a>
     </div>
-    <p class="meta rv" style="--d:.22s">Free and <a href="https://github.com/ishanmalu/corral">open source</a> · macOS 14 or later · <a href="https://github.com/ishanmalu/corral/releases/latest">new in 0.4</a></p>
+    <p class="meta rv" style="--d:.22s">Free and <a href="https://github.com/ishanmalu/corral">open source</a> · macOS 14 or later · <a href="https://github.com/ishanmalu/corral/releases/latest">new in 0.4.1</a></p>
     </div>
     <div class="pen rv" style="--d:.1s">
       <canvas id="pen" role="img" aria-label="Coding agents walking into one open pen"></canvas>
@@ -698,7 +703,7 @@ section, section.center { padding: 84px 0 0; } section.wrap { padding-top: 84px;
     <div class="feat">
       <div class="copy rv">
         <h2>Say yes from wherever you are.</h2>
-        <p>See the exact command and allow it from the menu bar, the notification or your iPhone. Nothing is approved on its own unless you set it up that way.</p>
+        <p>See the exact command and allow it from the menu bar, the notification or your iPhone, where every chat reads as plain text. Nothing is approved on its own unless you set it up that way.</p>
       </div>
       <div class="vis rv" style="--d:.1s">
         <div class="phone"><div class="s">
@@ -723,10 +728,11 @@ section, section.center { padding: 84px 0 0; } section.wrap { padding-top: 84px;
 
   <section id="looks" class="wrap center">
     <h2 class="rv">Make it yours.</h2>
-    <p class="lede rv">Seven styles, one with Snake built in. Pick one and this page wears it too.</p>
+    <p class="lede rv">Seven styles, one with Snake built in, and a Minimal look that puts the extras away. Pick one and this page wears it.</p>
     <div class="looks rv" style="--d:.08s">
       <div class="lk-pick" role="group" aria-label="Styles">
         <button aria-pressed="true" data-l="corral">Corral</button>
+        <button aria-pressed="false" data-l="minimal">Minimal</button>
         <button aria-pressed="false" data-l="glass">Liquid Glass</button>
         <button aria-pressed="false" data-l="glasswhite">Glass White</button>
         <button aria-pressed="false" data-l="vintage">Vintage</button>
