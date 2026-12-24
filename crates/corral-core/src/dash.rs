@@ -65,7 +65,7 @@ impl Core {
         }
         let chats = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.clone();
         let mine: Vec<&crate::Chat> = chats.iter().filter(|c| !c.archived && (c.origin.as_deref().map(|o| o.trim_end_matches('/') == repo).unwrap_or(false) || under(&c.cwd, &repo))).collect();
-        let out = std::process::Command::new("git").args(["-C", &repo, "worktree", "list", "--porcelain"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let out = crate::env::tool("git").args(["-C", &repo, "worktree", "list", "--porcelain"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         let worktrees: Vec<WorktreeInfo> = parse_worktrees(&out)
             .into_iter()
             .filter(|(p, _)| p.trim_end_matches('/') != repo)

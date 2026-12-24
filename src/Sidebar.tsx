@@ -144,7 +144,7 @@ export function Sidebar(props: SidebarProps) {
         <div data-part="pinned"><PinnedProjects snap={snap} profileById={profileById} onOpenChat={props.onOpenChat} onNewHere={props.onNewHere} /></div>
         {byProject && (
           <ProjectView
-            chats={ordered.filter((c) => profileById.get(c.profileId)?.agent !== "chat")}
+            chats={ordered}
             home={snap?.home ?? ""}
             active={settings ? null : active}
             profileById={profileById}
@@ -157,6 +157,7 @@ export function Sidebar(props: SidebarProps) {
             onRenamed={props.onRenamed}
           />
         )}
+        {!byProject && !groups.length && <div className="dim small" style={{ padding: "4px 16px" }}>No accounts yet. Add one in Settings → Accounts.</div>}
         {!byProject && groups.map(([group, ps]) => (
           <div key={group} className="grp">
             <div className="grp-h">{group}</div>

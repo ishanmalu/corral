@@ -58,7 +58,7 @@ pub struct LineComment {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::env::tool("git")
         .arg("-C")
         .arg(dir)
         .args(args)

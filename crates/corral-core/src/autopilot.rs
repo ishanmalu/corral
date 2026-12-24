@@ -61,6 +61,10 @@ fn win(o: &serde_json::Value) -> Option<Win> {
         .iter()
         .find_map(|k| o.get(*k).and_then(as_ms))
         .or_else(|| o.get("resets_text").and_then(|v| v.as_str()).and_then(|t| parse_reset_text(t, Local::now())));
+    // Past its reset the window is fresh, whatever the last reading said (Codex only reports on a turn).
+    if resets_at.is_some_and(|t| t <= now()) {
+        return Some(Win { used: 0.0, resets_at: None });
+    }
     Some(Win { used: used.clamp(0.0, 100.0), resets_at })
 }
 
@@ -214,6 +218,12 @@ pub struct State {
     pub settling: HashSet<String>,
 }
 
+/// Text with no control characters but newline and tab: a pasted comment or a line of someone's
+/// code must arrive as words, never as key presses (Esc, Shift+Tab, Enter).
+pub(crate) fn plain_text(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 impl Core {
     fn auto_sink(&self) -> Option<Sink> {
         self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sink.clone()
@@ -315,7 +325,9 @@ impl Core {
 
     /// A new process: its output starts at 0 again.
     pub(crate) fn fresh_terminal(&self, id: &str) {
-        self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).asked_from.remove(id);
+        let mut st = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.asked_from.remove(id);
+        st.seen_limit.remove(id);
     }
 
     /// A terminal chat has a question open (a permission, a plan, folder trust). Typing a prompt
@@ -345,7 +357,7 @@ impl Core {
         let _one = TYPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.can_type(id)?;
         self.mark_sent(id);
-        self.sessions.write(id, text.as_bytes())?;
+        self.sessions.write(id, plain_text(text).as_bytes())?;
         std::thread::sleep(std::time::Duration::from_millis(150));
         // A question that opened just now gets no Enter either.
         self.can_type(id)?;
@@ -539,6 +551,7 @@ impl Core {
         self.run_dailies();
         self.run_schedules();
         self.run_agent_schedules();
+        self.tasks_left_behind();
         self.run_agent_triggers();
         self.lean_tick();
         let chats: Vec<(String, String, Option<u64>)> = {
@@ -766,13 +779,24 @@ mod tests {
 
     #[test]
     fn reads_limits_including_model_weekly() {
-        let j = r#"{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1794700000},"seven_day":{"used_percentage":40},"seven_day_opus":{"used_percentage":85}}}"#;
+        let j = r#"{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":4102444800},"seven_day":{"used_percentage":40},"seven_day_opus":{"used_percentage":85}}}"#;
         let l = limits(j);
         assert_eq!(l.session.unwrap().used, 100.0);
-        assert_eq!(l.session.unwrap().resets_at, Some(1794700000000));
+        assert_eq!(l.session.unwrap().resets_at, Some(4102444800000));
         assert_eq!(l.weekly.unwrap().used, 40.0);
         assert_eq!(l.model_weekly.unwrap().used, 85.0);
         assert_eq!(l.out().unwrap().used, 100.0);
+    }
+
+    #[test]
+    fn a_window_past_its_reset_is_fresh() {
+        let l = limits(r#"{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1000000000}}}"#);
+        assert!(l.out().is_none() && l.session.unwrap().used == 0.0);
+    }
+
+    #[test]
+    fn typed_text_carries_no_key_presses() {
+        assert_eq!(plain_text("fix\u{1b}[Zthis\r\nand\rthat\t!\u{3}\u{7f}"), "fix[Zthis\nand\nthat\t!");
     }
 
     #[test]
@@ -1063,8 +1087,9 @@ mod real {
 
     #[test]
     fn real_usage_text_parses() {
-        let t = "You are currently using your subscription\n\nCurrent session: 61% used · resets Nov 27 at 5:30pm (Europe/Helsinki)\nCurrent week (all models): 16% used · resets Dec 3 at 4pm (Europe/Helsinki)\n";
-        let j = crate::parse_usage_text(t).unwrap();
+        let day = |n| (chrono::Local::now() + chrono::Duration::days(n)).format("%b %-d").to_string();
+        let t = format!("You are currently using your subscription\n\nCurrent session: 61% used · resets {} at 5:30pm (Europe/Helsinki)\nCurrent week (all models): 16% used · resets {} at 4pm (Europe/Helsinki)\n", day(1), day(6));
+        let j = crate::parse_usage_text(&t).unwrap();
         let l = limits(&j);
         assert_eq!(l.session.unwrap().used, 61.0);
         assert_eq!(l.weekly.unwrap().used, 16.0);

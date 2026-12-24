@@ -1,10 +1,10 @@
 // The Customize window (⌘⇧,): looks, type, layout, sidebar and top bar, with a
 // live mini preview. Every change applies instantly and is saved on this Mac.
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_PREFS, FONTS, PRESETS, SKINS, THEMES, themeFrom, useLivePrefs, type Prefs, type ThemeId, type UiFont } from "./prefs";
+import { DEFAULT_PREFS, FONTS, PRESETS, SKINS, THEMES, TOP_SETS, themeFrom, topSet, useLivePrefs, type Prefs, type ThemeId, type UiFont } from "./prefs";
 
-type Tab = "looks" | "type" | "layout" | "sidebar" | "topbar";
-const TABS: [Tab, string][] = [["looks", "Looks"], ["type", "Type"], ["layout", "Layout"], ["sidebar", "Sidebar"], ["topbar", "Top bar"]];
+export type CustomizeTab = "looks" | "type" | "layout" | "sidebar" | "topbar" | "home";
+const TABS: [CustomizeTab, string][] = [["looks", "Looks"], ["type", "Type"], ["layout", "Layout"], ["sidebar", "Sidebar"], ["topbar", "Top bar"], ["home", "Home"]];
 
 export const SIDE_PARTS: [string, string, string?][] = [
   ["groupby", "Account / project switch"],
@@ -24,18 +24,47 @@ export const TOP_PARTS: [string, string, string?][] = [
   ["search", "Search"],
   ["rings", "Usage rings", "limits left per agent"],
 ];
+export const CHAT_PARTS: [string, string, string?][] = [
+  ["options", "Model and permissions"],
+  ["changes", "Changes"],
+  ["plan", "Plan progress", "the agent's own to-do list"],
+  ["context", "Context meter", "always shown when nearly full"],
+  ["branch", "Branch"],
+  ["view", "Chat / terminal switch"],
+  ["next", "Next steps", "Continue and Run tests, when the agent is idle"],
+  ["auto", "Auto menu", "queue, schedules, move account"],
+  ["undo", "Undo a turn"],
+  ["split", "Add a pane"],
+  ["cost", "Tokens and cost"],
+  ["account", "Account name"],
+  ["path", "Folder"],
+  ["badges", "Model and CLAUDE.md badges"],
+  ["turn", "Last turn's cost and cache", "a second row under the bar"],
+];
+export const HOME_PARTS: [string, string, string?][] = [
+  ["tasks", "Left to do"],
+  ["usage", "Usage", "limits per account"],
+  ["recent", "Recent chats"],
+  ["start", "Start", "one card per account"],
+  ["tiles", "Big numbers", "needs you, working, turns"],
+  ["activity", "Last 14 days"],
+  ["tokens", "Token history"],
+  ["web", "Web chats"],
+];
 
-const LOOK_KEYS: (keyof Prefs)[] = ["theme", "accent", "uiFont", "uiSize", "radius", "density", "sideSide", "sideStyle", "glass", "glassBlur", "glassClear", "sideHide", "topHide", "skin", "icons", "smoothScroll", "customBg", "motion"];
+const LOOK_KEYS: (keyof Prefs)[] = ["theme", "accent", "uiFont", "uiSize", "radius", "density", "sideSide", "sideStyle", "glass", "glassBlur", "glassClear", "sideHide", "sideTools", "topHide", "topQuiet", "homeHide", "statusLine", "skin", "icons", "smoothScroll", "customBg", "motion"];
+
+type PartKey = "sideHide" | "topHide" | "homeHide";
 
 const ACCENTS = ["#7c9cff", "#9bb4ff", "#b28cff", "#e07a9a", "#d97757", "#f2b56b", "#6fcf97", "#10a37f", "#6cc7d9", "#e7e7ea"];
 
-export function Customize({ onClose }: { onClose: () => void }) {
+export function Customize({ onClose, start = "looks" }: { onClose: () => void; start?: CustomizeTab }) {
   const [p, set] = useLivePrefs();
-  const [tab, setTab] = useState<Tab>("looks");
+  const [tab, setTab] = useState<CustomizeTab>(start);
   const box = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  const flip = (key: "sideHide" | "topHide", id: string) =>
+  const flip = (key: PartKey, id: string) =>
     set({ [key]: p[key].includes(id) ? p[key].filter((x) => x !== id) : [...p[key], id] } as Partial<Prefs>);
 
   useEffect(() => {
@@ -70,7 +99,7 @@ export function Customize({ onClose }: { onClose: () => void }) {
   const toggle = (on: boolean, change: () => void, label: string) => (
     <button className={"cz-toggle" + (on ? " on" : "")} role="switch" aria-checked={on} aria-label={label} onClick={change} />
   );
-  const parts = (key: "sideHide" | "topHide", list: [string, string, string?][]) =>
+  const parts = (key: PartKey, list: [string, string, string?][]) =>
     list.map(([id, label, hint]) => (
       <div className="cz-row" key={id}>
         <span>
@@ -257,6 +286,11 @@ export function Customize({ onClose }: { onClose: () => void }) {
                 <span>Style<small>solid panel, blended into the window, or a floating card</small></span>
                 {seg("sideStyle", [["solid", "Solid"], ["blend", "Blend"], ["floating", "Floating"]])}
               </div>
+              <h4>Window</h4>
+              <div className="cz-row">
+                <span>Status line<small>counts and shortcuts along the bottom</small></span>
+                {toggle(p.statusLine, () => set({ statusLine: !p.statusLine }), "Status line")}
+              </div>
               <h4>Shape</h4>
               <div className="cz-row">
                 <span>Corners</span>
@@ -272,6 +306,11 @@ export function Customize({ onClose }: { onClose: () => void }) {
 
           {tab === "sidebar" && (
             <>
+              <h4>Tools at the bottom</h4>
+              <div className="cz-row">
+                <span>Show as<small>a row of icons leaves more room for chats</small></span>
+                {seg("sideTools", [["list", "List"], ["icons", "Icons"]])}
+              </div>
               <h4>Show in the sidebar</h4>
               {parts("sideHide", SIDE_PARTS)}
               <p className="dim small" style={{ marginTop: 10 }}>New chat and Settings always stay. Everything you hide is still in ⌘K.</p>
@@ -280,8 +319,37 @@ export function Customize({ onClose }: { onClose: () => void }) {
 
           {tab === "topbar" && (
             <>
-              <h4>Show in the top bar</h4>
+              <h4>How much it shows</h4>
+              <div className="cz-grid">
+                {TOP_SETS.map((s) => (
+                  <button key={s.id} className={"cz-card" + (topSet(p) === s.id ? " on" : "")} aria-pressed={topSet(p) === s.id} onClick={() => set(s.p)}>
+                    <span className="cz-bar" aria-hidden>
+                      <u />
+                      <em />
+                      {(s.id === "all" ? [18, 12, 22, 9, 9, 9, 9] : s.id === "simple" ? [18, 9, 9] : []).map((w, i) => <i key={i} style={{ width: w }} />)}
+                    </span>
+                    <span>{s.label}</span>
+                    <small>{s.hint}</small>
+                  </button>
+                ))}
+              </div>
+              <p className="dim small" style={{ marginTop: 10 }}>What you hide stays in the bar's … menu and in ⌘K. Right-click the bar to switch any time.</p>
+              <h4>Everywhere</h4>
+              <div className="cz-row">
+                <span>Only when it matters<small>leaves out an empty inbox, an idle counter and a half-empty context meter</small></span>
+                {toggle(p.topQuiet, () => set({ topQuiet: !p.topQuiet }), "Only when it matters")}
+              </div>
               {parts("topHide", TOP_PARTS)}
+              <h4>In a chat</h4>
+              {parts("topHide", CHAT_PARTS)}
+            </>
+          )}
+
+          {tab === "home" && (
+            <>
+              <h4>Show on Home</h4>
+              {parts("homeHide", HOME_PARTS)}
+              <p className="dim small" style={{ marginTop: 10 }}>Chats that need you always show.</p>
             </>
           )}
         </div>
@@ -310,13 +378,24 @@ function Mini({ p }: { p: Prefs }) {
         <em>Personal</em>
         <div>Portfolio copy</div>
         <div className="sp" />
-        {!hide("agents") && <div>Agents</div>}
-        {!hide("brain") && <div>Brain</div>}
-        <div>Settings</div>
+        {p.sideTools === "icons" ? (
+          <div className="ic">{["brain", "news", "design", "agents", "board"].filter((x) => !hide(x)).map((x) => <i key={x} />)}<i /></div>
+        ) : (
+          <>
+            {!hide("agents") && <div>Agents</div>}
+            {!hide("brain") && <div>Brain</div>}
+            <div>Settings</div>
+          </>
+        )}
       </div>
       <div className="cz-mmain">
         <div className="cz-mbar">
-          {top("activity") && <s>2 working</s>}
+          <span>Fix login redirect</span>
+          {top("options") && <s className="q">Opus</s>}
+          {top("auto") && <s className="q">Auto</s>}
+          {top("changes") && <i />}
+          {top("split") && <i />}
+          {top("activity") && <s>2</s>}
           {top("inbox") && <i />}
           {top("search") && <i />}
           {top("rings") && <i className="g" />}

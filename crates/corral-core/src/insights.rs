@@ -207,7 +207,7 @@ fn branch_commits(dir: &Path, base: &str, since_secs: u64) -> u64 {
     if base.starts_with('-') {
         return 0;
     }
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::env::tool("git");
     cmd.arg("-C").arg(dir).args(["log", "--no-merges", "--format=%ct", &format!("--since={since_secs}"), &format!("{base}..HEAD"), "--"]);
     run_with_timeout(&mut cmd, Duration::from_secs(5)).map(|o| String::from_utf8_lossy(&o).lines().filter(|l| !l.trim().is_empty()).count() as u64).unwrap_or(0)
 }

@@ -217,7 +217,7 @@ impl Core {
             (ch.cwd.clone(), ch.branch.clone())
         };
         let branch = branch.or_else(|| {
-            let o = std::process::Command::new("git").args(["-C", &folder, "branch", "--show-current"]).stderr(std::process::Stdio::null()).output().ok()?;
+            let o = crate::env::tool("git").args(["-C", &folder, "branch", "--show-current"]).stderr(std::process::Stdio::null()).output().ok()?;
             Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
         });
         Ok(expand(&tpl, &Ctx { selection, branch: branch.as_deref().unwrap_or("the current branch"), folder: &folder }, args))

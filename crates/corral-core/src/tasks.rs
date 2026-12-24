@@ -353,6 +353,29 @@ impl Core {
         self.task_auto_dispatch();
     }
 
+    /// Running tasks whose chat has gone or stopped (deleted, crashed, Corral quit) go to Review,
+    /// so they don't hold a place, or keep the Mac awake, for ever.
+    pub(crate) fn tasks_left_behind(&self) {
+        let alone: Vec<String> = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let going = |id: &str| {
+                self.sessions.is_running(id) || self.structured.is_running(id) || db.chats.iter().any(|c| c.id == id && !c.archived && (c.auto.resume_at.is_some() || !c.auto.queue.is_empty()))
+            };
+            // A little while, so one that's just starting or moving account isn't taken for stopped.
+            db.tasks.tasks.iter().filter(|t| t.status == RUNNING && now().saturating_sub(t.updated_at) > 120_000 && !t.chat_id.as_deref().is_some_and(going)).map(|t| t.id.clone()).collect()
+        };
+        for id in &alone {
+            let _ = self.edit_task(id, |t| {
+                if t.status == RUNNING {
+                    (t.status, t.note) = (REVIEW.into(), Some("Its chat stopped before saying it was done.".into()));
+                }
+            });
+        }
+        if !alone.is_empty() {
+            self.task_auto_dispatch();
+        }
+    }
+
     /// With auto-dispatch on: start To do tasks (top first) until `max_running` run.
     pub(crate) fn task_auto_dispatch(&self) {
         loop {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { api, type Chat, type ModelInfo, type Profile } from "./api";
+import { api, PROVIDER_NAMES, type Chat, type ModelInfo, type Profile } from "./api";
 import { PixelLogo } from "./Logo";
 import { InterfaceStudio } from "./InterfaceStudio";
 import { usePage } from "./usePage";
@@ -10,7 +10,6 @@ type Variant = { id: string; provider: string; model: string; svg: string; error
 type Brand = { name: string; colors: string[]; fonts: string[]; voice: string; logo: string | null };
 const FONTS = ["system-ui, sans-serif", "Georgia, serif", "ui-monospace, monospace", "'Helvetica Neue', Arial, sans-serif", "'Avenir Next', sans-serif"];
 const KINDS: [string, string][] = [["logo", "Logo"], ["icon", "App icon"], ["hero", "Landing hero"], ["card", "Social card"]];
-const NAMES: Record<string, string> = { openrouter: "OpenRouter", openai: "OpenAI", anthropic: "Anthropic", google: "Google", groq: "Groq", custom: "Your endpoint", ollama: "Ollama" };
 /** Good first picks per provider, used when they're in the list. */
 const PREFER = ["anthropic/claude-sonnet", "openai/gpt-5", "google/gemini-2.5-pro", "claude-sonnet", "gpt-5", "gemini-2.5-pro", "x-ai/grok", "deepseek/deepseek-chat", "qwen/qwen3-coder"];
 
@@ -73,7 +72,7 @@ export function DesignStudio(props: { folders: string[]; profiles: Profile[]; ch
     const mine = accounts.find((p) => p.id === props.chat?.profileId) ?? accounts[0];
     if (mine) setPicks([{ provider: ACCOUNT + mine.id, model: "" }]);
     api.providers().then(async (st) => {
-      const r = Object.keys(NAMES).filter((p) => st[p]);
+      const r = Object.keys(PROVIDER_NAMES).filter((p) => st[p]);
       setReady(r);
       const all: Record<string, ModelInfo[]> = {};
       await Promise.all(r.map(async (p) => { all[p] = await api.models(p).catch(() => []); }));
@@ -101,9 +100,8 @@ export function DesignStudio(props: { folders: string[]; profiles: Profile[]; ch
   const go = (moreLike: string | null) => {
     if (!brief.trim() || !runs.length || busy) return;
     const made: Variant[] = runs.slice(0, 8).map(([provider, model]) => ({ id: Math.random().toString(36).slice(2), provider, model, svg: "", error: null, busy: true }));
-    kept.out = moreLike ? [...made, ...out] : made;
+    kept.out = [...made, ...out].slice(0, 60); // earlier ones stay: a new idea never throws away your designs
     setOut(kept.out);
-    if (!moreLike) { setStars(new Set()); setSaved({}); }
     made.forEach((v, n) => {
       const done = (x: Partial<Variant>) => { finish(v.id, x); if (!kept.tell && !kept.out.some((o) => o.busy)) props.say("Your designs are ready in the Design studio."); };
       invoke<Variant>("design_svg", { job: v.id, provider: v.provider, model: v.model, brief, kind, n, moreLike, folder: useBrand && hasBrand ? folder : null })
@@ -133,7 +131,7 @@ export function DesignStudio(props: { folders: string[]; profiles: Profile[]; ch
           </optgroup>
         ))}
         {ready.map((p) => (
-          <optgroup key={p} label={NAMES[p]}>
+          <optgroup key={p} label={PROVIDER_NAMES[p]}>
             {(models[p] ?? []).slice(0, 200).map((m) => <option key={m.id} value={`${p}|${m.id}`}>{m.name}{m.free ? " · free" : ""}</option>)}
           </optgroup>
         ))}

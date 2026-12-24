@@ -135,8 +135,8 @@ export function SpeakSetting() {
           <div className="spk-row">
             <span className="dim small">Engine</span>
             <div className="spk-seg">
-              <button className={p.engine === "system" ? "on" : ""} onClick={() => set({ engine: "system" })}>Mac voices</button>
-              <button className={p.engine === "kokoro" ? "on" : ""} onClick={() => set({ engine: "kokoro" })}>Kokoro · local AI</button>
+              <button className={p.engine === "system" ? "on" : ""} aria-pressed={!!(p.engine === "system")} onClick={() => set({ engine: "system" })}>Mac voices</button>
+              <button className={p.engine === "kokoro" ? "on" : ""} aria-pressed={!!(p.engine === "kokoro")} onClick={() => set({ engine: "kokoro" })}>Kokoro · local AI</button>
             </div>
           </div>
           {p.engine === "system" ? (

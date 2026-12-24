@@ -219,6 +219,12 @@ export interface NewProfile {
 }
 
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed"; activeForm: string };
+/** What each model provider is called. */
+export const PROVIDER_NAMES: Record<string, string> = { openrouter: "OpenRouter", openai: "OpenAI", anthropic: "Anthropic", google: "Google", groq: "Groq", custom: "Your endpoint", ollama: "Ollama" };
+export const providerName = (id?: string | null) => PROVIDER_NAMES[id ?? "openrouter"] ?? id ?? "OpenRouter";
+
+let saving: Promise<void> = Promise.resolve();
+
 export const api = {
   chatOptions: (id: string, opts: { model?: string; mode?: string }) => invoke<void>("chat_options", { id, model: opts.model ?? null, mode: opts.mode ?? null }),
   artifacts: () => invoke<Artifact[]>("artifacts_list"),
@@ -284,7 +290,12 @@ export const api = {
   structuredSend: (id: string, text: string) => invoke<void>("structured_send", { id, text }),
   structuredAnswer: (id: string, requestId: string, allow: boolean, input: unknown, always: unknown = null) =>
     invoke<void>("structured_answer", { id, requestId, allow, input, always }),
-  setClaudePrefs: (prefs: ClaudePrefs) => invoke<void>("set_claude_prefs", { prefs }),
+  /** Changes only what `f` returns, on top of what's saved now, one change at a time: two quick clicks can't undo each other. */
+  changeClaudePrefs: (f: (c: ClaudePrefs) => Partial<ClaudePrefs>): Promise<void> =>
+    (saving = saving.catch(() => {}).then(async () => {
+      const { claude } = await invoke<Snapshot>("get_state");
+      await invoke<void>("set_claude_prefs", { prefs: { ...claude, ...f(claude) } });
+    })),
   folderInfo: (profileId: string) =>
     invoke<{ path: string; name: string; parent: string; git: boolean; recent: boolean; lastUsed: number; chats: number }[]>("folder_info", { profileId }),
   structuredStop: (id: string) => invoke<void>("structured_stop", { id }),

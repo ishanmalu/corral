@@ -129,7 +129,7 @@ export function StructuredView(props: { chat: Chat; profile: Profile; working: b
     try {
       await api.structuredSend(chat.id, text);
     } catch (e) {
-      setDraft(text);
+      setDraft((d) => (d.trim() ? `${text}\n\n${d}` : text)); // anything typed since stays
       props.onError(String(e));
     }
   };

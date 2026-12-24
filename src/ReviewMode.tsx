@@ -36,13 +36,13 @@ type Props = {
   /** Called after a successful apply with what happened. */
   onApplied?: (r: ApplyResult) => void;
   /** Changes marked "redo": a prompt for the agent describing them, with your notes. */
-  onRedo?: (prompt: string) => void;
+  onRedo?: (prompt: string) => Promise<unknown>;
   /** Reviewing several chats in a row: "2 of 3". */
   queue?: { at: number; of: number };
   /** Second-opinion findings (file + optional new line number). */
   notes?: ReviewNote[];
   /** Line and hunk comments, sent back to the agent as one prompt on apply. */
-  onComments?: (comments: LineComment[]) => void;
+  onComments?: (comments: LineComment[]) => Promise<unknown>;
 };
 
 /** Decisions not applied yet, by chat, so closing the review loses nothing. Dropped when the changes themselves change. */
@@ -139,21 +139,28 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
     [item, items.length],
   );
 
+  /** Applied, but its notes haven't reached the agent yet: applying again only sends those. */
+  const unsent = useRef<{ r: ApplyResult; redo: string | null; comments: LineComment[] | null } | null>(null);
   const apply = useCallback(async () => {
     if (!review || busy || (decided === 0 && !commentList.length)) return;
     setBusy(true);
     setError(null);
     try {
-      const decisions = Object.entries(dec).map(([id, accept]) => ({ id, accept }));
-      const r = decisions.length ? await api.applyReview(chatId, review.fingerprint, decisions) : { kept: 0, reverted: 0, untouched: items.length };
-      if (redoCount) onRedo?.(redoPrompt(items.filter((it) => it.id in redo), redo));
-      if (commentList.length) onComments?.(commentList);
+      if (!unsent.current) {
+        const decisions = Object.entries(dec).map(([id, accept]) => ({ id, accept }));
+        const r = decisions.length ? await api.applyReview(chatId, review.fingerprint, decisions) : { kept: 0, reverted: 0, untouched: items.length };
+        unsent.current = { r, redo: redoCount ? redoPrompt(items.filter((it) => it.id in redo), redo) : null, comments: commentList.length ? commentList : null };
+      }
+      const u = unsent.current;
+      if (u.redo) { await onRedo?.(u.redo); u.redo = null; }
+      if (u.comments) { await onComments?.(u.comments); u.comments = null; }
+      unsent.current = null;
       kept.delete(chatId);
       setReview(null);
-      onApplied?.(r);
+      onApplied?.(u.r);
       onClose();
     } catch (e) {
-      setError(String(e));
+      setError(unsent.current ? `Your choices are applied, but the notes didn't reach the agent: ${e}. Apply again to resend them.` : String(e));
     } finally {
       setBusy(false);
     }

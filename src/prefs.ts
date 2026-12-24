@@ -23,6 +23,14 @@ export interface Prefs {
   sideHide: string[];
   /** Top bar parts the user turned off. */
   topHide: string[];
+  /** Counters stay out of the top bar until they have something to say. */
+  topQuiet: boolean;
+  /** Home sections the user turned off. */
+  homeHide: string[];
+  /** The line of counts and shortcuts at the bottom of the window. */
+  statusLine: boolean;
+  /** Brain, news, design and so on: named rows, or one row of icons. */
+  sideTools: "list" | "icons";
   /** Background colour of the Custom theme. */
   customBg: string;
   /** A whole-app style: shapes, materials and type, on top of the theme. */
@@ -45,11 +53,23 @@ export interface Prefs {
   reviewAuto: boolean;
 }
 
+/** Three sizes of top bar. What a set hides is always in the bar's "…" menu. */
+const SIMPLE = ["reset", "view", "next", "auto", "undo", "cost", "split", "path", "account", "badges", "turn"];
+export const TOP_SETS: { id: "simple" | "title" | "all"; label: string; hint: string; p: Pick<Prefs, "topHide" | "topQuiet"> }[] = [
+  { id: "simple", label: "Simple", hint: "the chat, its model and what needs you", p: { topHide: SIMPLE, topQuiet: true } },
+  { id: "title", label: "Title only", hint: "just the name, and what needs you", p: { topHide: [...SIMPLE, "activity", "search", "rings", "options", "plan", "context", "changes", "branch"], topQuiet: true } },
+  { id: "all", label: "Everything", hint: "every button and counter", p: { topHide: [], topQuiet: false } },
+];
+/** Which set the bar matches now, if any. */
+export const topSet = (p: Pick<Prefs, "topHide" | "topQuiet">) =>
+  TOP_SETS.find((s) => s.p.topQuiet === p.topQuiet && s.p.topHide.length === p.topHide.length && s.p.topHide.every((x) => p.topHide.includes(x)))?.id;
+const HOME_HIDE = ["tiles", "activity", "tokens", "web"];
+
 export const DEFAULT_PREFS: Prefs = {
   fontSize: 13,
   density: "comfortable",
   accent: "#7c9cff",
-  v: 2,
+  v: 3,
   motion: true,
   theme: "dark",
   uiFont: "sans",
@@ -59,7 +79,11 @@ export const DEFAULT_PREFS: Prefs = {
   sideStyle: "blend",
   glass: true,
   sideHide: [],
-  topHide: [],
+  topHide: SIMPLE,
+  topQuiet: true,
+  homeHide: HOME_HIDE,
+  statusLine: false,
+  sideTools: "list",
   customBg: "#14161c",
   skin: "none",
   glassBlur: 22,
@@ -141,7 +165,8 @@ export const PRESETS: { id: string; label: string; hint: string; p: Partial<Pref
   { id: "modern", label: "Modern", hint: "SF Pro, soft corners, frosted", p: { theme: "dark", uiFont: "sans", radius: "soft", sideStyle: "blend", glass: true, density: "comfortable", accent: "#7c9cff" } },
   { id: "terminal", label: "Terminal", hint: "mono, sharp, pure black", p: { theme: "oled", uiFont: "mono", radius: "sharp", sideStyle: "solid", glass: false, density: "compact", accent: "#6fcf97" } },
   { id: "cozy", label: "Cozy", hint: "rounded type, warm, roomy", p: { theme: "mocha", uiFont: "rounded", radius: "round", sideStyle: "floating", glass: true, density: "spacious", accent: "#f2b56b" } },
-  { id: "focus", label: "Focus", hint: "hides everything but chats", p: { sideHide: ["brain", "news", "design", "agents", "board", "pinned", "groupby"], topHide: ["reset", "rings"], density: "compact" } },
+  { id: "minimal", label: "Minimal", hint: "simple bar, icon row, quiet Home", p: { sideHide: ["meta", "shortcuts"], sideTools: "icons", topHide: SIMPLE, topQuiet: true, homeHide: [...HOME_HIDE, "start"], statusLine: false, sideStyle: "blend" } },
+  { id: "focus", label: "Focus", hint: "hides everything but chats", p: { sideHide: ["brain", "news", "design", "agents", "board", "pinned", "groupby"], topHide: TOP_SETS[1].p.topHide, topQuiet: true, statusLine: false, density: "compact" } },
   { id: "night", label: "Midnight", hint: "deep blue, floating sidebar", p: { theme: "midnight", uiFont: "sans", radius: "round", sideStyle: "floating", glass: true, accent: "#9bb4ff" } },
 ];
 const KEY = "corral.prefs";
@@ -166,12 +191,20 @@ export function loadPrefs(): Prefs {
     const saved = JSON.parse(raw);
     const p = { ...DEFAULT_PREFS, ...saved } as Prefs;
     // Icons became part of the standard look; a save from before that never chose to hide them.
-    if (saved.v !== 2) { p.v = 2; if ((saved.skin ?? "none") === "none") p.icons = true; }
+    if (!(saved.v >= 2) && (saved.skin ?? "none") === "none") p.icons = true;
+    // The top bar became simpler: keep what was already hidden, and start from the simple set.
+    if (!(saved.v >= 3)) p.topHide = [...new Set([...SIMPLE, ...(Array.isArray(saved.topHide) ? saved.topHide : [])])];
+    p.v = DEFAULT_PREFS.v;
     // Older saves: keep their pick, but fall back if a value no longer exists.
     if (!(p.uiFont in FONTS)) p.uiFont = DEFAULT_PREFS.uiFont;
     if (p.theme !== "custom" && !(p.theme in THEMES)) p.theme = DEFAULT_PREFS.theme;
     if (!Array.isArray(p.sideHide)) p.sideHide = [];
-    if (!Array.isArray(p.topHide)) p.topHide = [];
+    if (!Array.isArray(p.topHide)) p.topHide = SIMPLE;
+    if (!Array.isArray(p.homeHide)) p.homeHide = HOME_HIDE;
+    p.homeHide = p.homeHide.filter((x) => typeof x === "string");
+    p.topQuiet = p.topQuiet !== false;
+    p.statusLine = p.statusLine === true;
+    if (p.sideTools !== "icons") p.sideTools = "list";
     if (!SKINS.some((k) => k.id === p.skin)) p.skin = "none";
     // A hand-edited or corrupted save can't break the layout.
     const hex = /^#[0-9a-f]{6}$/i;
@@ -219,6 +252,9 @@ export function applyPrefs(p: Prefs) {
   d.sidestyle = p.sideStyle;
   d.glass = p.glass ? "on" : "off";
   d.sidehide = p.sideHide.join(" ");
+  d.sidetools = p.sideTools;
+  // A light bar has room in narrow windows, so it keeps its few buttons.
+  d.top = p.topHide.includes("auto") && p.topHide.includes("view") ? "light" : "full";
   d.skin = p.skin;
   d.icons = p.icons ? "on" : "off";
   d.scroll = p.smoothScroll ? "smooth" : "off";

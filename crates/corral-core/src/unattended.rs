@@ -157,7 +157,13 @@ impl Core {
     /// Every core event passes here (from track_approval).
     pub(crate) fn unattended_event(&self, e: &CoreEvent) {
         match e {
-            CoreEvent::Agent { id, kind, .. } if kind == "working" => self.turn_starting(id),
+            CoreEvent::Agent { id, kind, message } if kind == "working" => {
+                // Chat view took its checkpoint when it sent the prompt.
+                if message == "prompt" && !self.chat_is_structured(id) {
+                    lock(live()).in_turn.remove(id);
+                }
+                self.turn_starting(id)
+            }
             CoreEvent::Agent { id, kind, .. } if kind == "stop" => {
                 if lock(live()).in_turn.remove(id) {
                     self.away_log("finished", id, &self.chat_title(id), "");

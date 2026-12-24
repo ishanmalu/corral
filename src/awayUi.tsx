@@ -3,7 +3,9 @@
 // Core: crates/corral-core/src/{safety,checkpoints,unattended}.rs.
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { Profile } from "./api";
+import { useKept } from "./useKept";
 import type { Task } from "./boardApi";
 import "./awayUi.css";
 
@@ -60,21 +62,24 @@ function RulesEditor({ r, set }: { r: Rules; set: (r: Rules) => void }) {
 
 export function UnattendedSettings({ say }: { say: (m: string) => void }) {
   const [awake, setAwake] = useState<AwakeStatus | null>(null);
-  const [p, setP] = useState<SafetyPrefs | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [saved, setP] = useState<SafetyPrefs | null>(null);
+  // Edits not saved yet stay while Settings is closed or on another page.
+  const [mine, setMine] = useKept<SafetyPrefs | null>("settings:safety", null);
+  const p = mine ?? saved;
+  const dirty = !!mine;
   const [newProj, setNewProj] = useState("");
   useEffect(() => {
     awayApi.awake().then(setAwake).catch(() => {});
     awayApi.safety().then(setP).catch((e) => say(String(e)));
   }, [say]);
-  const edit = (next: SafetyPrefs) => { setP(next); setDirty(true); };
+  const edit = (next: SafetyPrefs) => setMine(next);
   const clean = (r: Rules): Rules => ({ allow: r.allow.map((s) => s.trim()).filter(Boolean), ask: r.ask.map((s) => s.trim()).filter(Boolean) });
   const save = async (next = p) => {
     if (!next) return;
     try {
       const projects = Object.fromEntries(Object.entries(next.projects).map(([k, r]) => [k, clean(r)]));
       setP(await awayApi.setSafety({ ...next, global: clean(next.global), projects }));
-      setDirty(false);
+      setMine(null);
       say("Safe-command lists saved");
     } catch (e) {
       say(String(e));
@@ -152,26 +157,32 @@ export function UnattendedSettings({ say }: { say: (m: string) => void }) {
 
 // ---------------- Chat header: per-turn undo ----------------
 
-export function UndoTurns({ chatId, say }: { chatId: string; say?: (m: string) => void }) {
+export function UndoTurns({ chatId, say, hidden }: { chatId: string; say?: (m: string) => void; hidden?: boolean }) {
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<Checkpoint[] | null>(null);
+  const [failed, setFailed] = useState("");
+  const pop = useRef<HTMLDivElement>(null);
   const [arm, setArm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [at, setAt] = useState<{ top: number; right: number }>({ top: 40, right: 12 });
   const box = useRef<HTMLSpanElement>(null);
   const tell = say ?? ((m: string) => console.log(m));
-  const load = useCallback(() => awayApi.checkpoints(chatId).then(setList).catch(() => setList([])), [chatId]);
+  const load = useCallback(() => awayApi.checkpoints(chatId).then((l) => { setList(l); setFailed(""); }).catch((e) => setFailed(String(e))), [chatId]);
   useEffect(() => {
     if (!open) return;
     load();
-    const close = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setOpen(false); };
+    const was = document.activeElement;
+    pop.current?.focus();
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpen(false); if (was instanceof HTMLElement) was.focus(); } };
     document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    document.addEventListener("keydown", esc, true);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc, true); };
   }, [open, load]);
   useEffect(() => { setOpen(false); setArm(null); }, [chatId]);
   // The header's "…" menu opens it when the button itself doesn't fit.
   useEffect(() => {
-    const h = (e: Event) => { if ((e as CustomEvent<string>).detail === chatId) setOpen(true); };
+    const h = (e: Event) => { if ((e as CustomEvent<string>).detail !== chatId) return; setAt({ top: (box.current?.parentElement?.getBoundingClientRect().bottom ?? 36) + 10, right: 12 }); setOpen(true); };
     window.addEventListener("corral-undo", h);
     return () => window.removeEventListener("corral-undo", h);
   }, [chatId]);
@@ -192,18 +203,20 @@ export function UndoTurns({ chatId, say }: { chatId: string; say?: (m: string) =
 
   return (
     <span className="aw-undo" ref={box}>
-      <button title="Checkpoints: put the files back as they were before a turn" onClick={(e) => {
-          // The header clips overflow, so the popover is fixed under the button.
+      {!hidden && <button title="Checkpoints: put the files back as they were before a turn" onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           setAt({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
           setOpen((o) => !o);
         }} aria-expanded={open}>
         ↶ Undo
-      </button>
-      {open && (
-        <div className="aw-pop" style={at} role="dialog" aria-label="Undo a turn">
+      </button>}
+      {/* On the page itself: the bar clips what hangs out of it. */}
+      {open && createPortal(
+        <div className="aw-pop" style={at} role="dialog" aria-label="Undo a turn" ref={pop} tabIndex={-1}>
           <div className="aw-pop-h">Before each turn <span className="dim small">· your branch and commits aren't touched</span></div>
-          {list === null ? (
+          {failed ? (
+            <div className="small aw-pad" role="alert">Couldn't read the checkpoints: {failed}</div>
+          ) : list === null ? (
             <div className="dim small aw-pad">Loading…</div>
           ) : list.length === 0 ? (
             <div className="dim small aw-pad">No checkpoints yet. One is taken at the start of each turn when the chat's folder is a git repo.</div>
@@ -231,7 +244,8 @@ export function UndoTurns({ chatId, say }: { chatId: string; say?: (m: string) =
               </div>
             ))
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </span>
   );

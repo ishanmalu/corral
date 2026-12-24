@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Chat, type Profile, type Snapshot, type Tok, type TokenStats } from "./api";
+import { api, providerName, type Chat, type Profile, type Snapshot, type Tok, type TokenStats } from "./api";
 import { cost, dollars, until, WEEK_MS, type Usage } from "./usage";
 import { logoFor, logoKey, LOGO_COLOR, PixelLogo } from "./Logo";
 import { board, todoOrder, type Task } from "./boardApi";
@@ -85,8 +85,11 @@ export function Home(props: {
   paused?: number;
   onContinueAll?: () => void;
   onTasks: () => void;
+  /** Sections turned off in Customize › Home. */
+  hide?: string[];
 }) {
   const { snap, profiles, usage } = props;
+  const show = (id: string) => !props.hide?.includes(id);
   const installed = new Set(snap.agents.filter((a) => a.installed).map((a) => a.id));
   const agentLabel = (id: string) => snap.agents.find((a) => a.id === id)?.label ?? id;
   const starters = profiles.filter((p) => p.agent !== "web" && installed.has(p.agent));
@@ -126,7 +129,7 @@ export function Home(props: {
   }, [props.working]);
 
   const sub = (p: Profile) => {
-    if (p.agent === "chat") return `${p.provider === "ollama" ? "Ollama" : "OpenRouter"} · models`;
+    if (p.agent === "chat") return `${providerName(p.provider)} · models`;
     const login = snap.agents.find((a) => a.id === p.agent)?.separateLogin ? (p.configDir ? " · own login" : " · shared login") : "";
     return p.name === agentLabel(p.agent) ? `${p.group}${login}` : `${agentLabel(p.agent)}${login}`;
   };
@@ -138,7 +141,14 @@ export function Home(props: {
           <div>
             <div className="h-title">{greeting()}</div>
             <div className="h-sub dim">
-              {new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}
+              {[
+                new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }),
+                ...(show("tiles") ? [] : [
+                  props.needYou.length ? `${props.needYou.length} need${props.needYou.length === 1 ? "s" : ""} you` : "",
+                  props.working ? `${props.working} working` : "",
+                  stats.today ? `${stats.today} turn${stats.today === 1 ? "" : "s"} today` : "",
+                ]),
+              ].filter(Boolean).join(" · ")}
             </div>
           </div>
           <div className="h-actions">
@@ -158,7 +168,7 @@ export function Home(props: {
           </div>
         </div>
 
-        <div className="h-tiles">
+        {show("tiles") && <div className="h-tiles">
           <div className={"h-tile" + (props.needYou.length || props.paused ? " hot" : "")}>
             <div className="tl">Needs you</div>
             <div className="tv-big">{props.needYou.length + (props.paused ?? 0)}</div>
@@ -177,7 +187,7 @@ export function Home(props: {
             <div className="tv-big">{stats.week}</div>
             <div className="dim small">turns · {stats.created} new chat{stats.created === 1 ? "" : "s"}</div>
           </div>
-        </div>
+        </div>}
 
         {props.needYou.length > 0 && (
           <div className="h-list need">
@@ -191,7 +201,7 @@ export function Home(props: {
           </div>
         )}
 
-        {todo.length > 0 && (
+        {show("tasks") && todo.length > 0 && (
           <>
             <div className="h-sec h-left">Left to do <span className="dim">{todo.length}</span><button className="btn small" onClick={props.onTasks}>Open tasks</button></div>
             <div className="h-list">
@@ -206,8 +216,8 @@ export function Home(props: {
           </>
         )}
 
-        <div className="h-two">
-          <div className="h-panel">
+        {(show("usage") || show("activity")) && <div className={"h-two" + (show("usage") && show("activity") ? "" : " one")}>
+          {show("usage") && <div className="h-panel">
             <div className="h-sec">Usage</div>
             {claude.length === 0 && <div className="dim small">Add a Claude or Codex account to track its limits.</div>}
             {(() => {
@@ -253,9 +263,9 @@ export function Home(props: {
                 );
               });
             })()}
-          </div>
+          </div>}
 
-          <div className="h-panel">
+          {show("activity") && <div className="h-panel">
             <div className="h-sec">Last 14 days</div>
             <div className="spark" title="Completed turns per day">
               {stats.perDay.map((n, i) => (
@@ -276,12 +286,12 @@ export function Home(props: {
                 );
               })}
             </div>
-          </div>
-        </div>
+          </div>}
+        </div>}
 
-        <TokensPanel />
+        {show("tokens") && <TokensPanel />}
 
-        <div className="h-sec">Start</div>
+        {(show("start") || !snap.chats.length) && <><div className="h-sec">Start</div>
         <div className="h-grid">
           {starters.map((p) => {
             const b = brand(p.agent);
@@ -293,9 +303,9 @@ export function Home(props: {
               </button>
             );
           })}
-        </div>
+        </div></>}
 
-        <div className="h-sec">
+        {show("web") && <><div className="h-sec">
           Web chats <span className="dim">· the real site, your sign-in, its free or paid usage</span>
         </div>
         <div className="h-grid">
@@ -313,9 +323,9 @@ export function Home(props: {
               <span className="h-kind dim">add</span>
             </button>
           ))}
-        </div>
+        </div></>}
 
-        {props.recent.length > 0 && (
+        {show("recent") && props.recent.length > 0 && (
           <>
             <div className="h-sec">Recent</div>
             <div className="h-list">
@@ -340,6 +350,7 @@ export function Home(props: {
           <span><kbd>⌘J</kbd> next that needs you</span>
           <span><kbd>⌘0</kbd> home</span>
           <button className="link" onClick={() => props.onSettings("Accounts")}>Add an account</button>
+          <button className="link" onClick={() => window.dispatchEvent(new CustomEvent("corral-customize", { detail: "home" }))}>Choose what's on Home</button>
           {missing > 0 && (
             <button className="link" onClick={() => props.onSettings("Agents")}>{missing} more agent{missing === 1 ? "" : "s"} you can install</button>
           )}

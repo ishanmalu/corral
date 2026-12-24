@@ -681,6 +681,7 @@ struct ChatDetail: View {
     @State private var sent = 0
     @FocusState private var focused: Bool
     @State private var showSummary = false
+    @State private var stopping = false
     /// Follow new output only while you're at the bottom, so you can read back while the agent works.
     @State private var atEnd = true
     /// Output came in while you were reading further up.
@@ -703,7 +704,7 @@ struct ChatDetail: View {
                             if loaded { Text("Send a message and Corral starts this chat on your Mac.").font(.subheadline).foregroundStyle(Color.ink2).multilineTextAlignment(.center) }
                         }.frame(maxWidth: .infinity).padding(.top, 120).padding(.horizontal, 30)
                     } else {
-                        Transcript(text: text)
+                        Transcript(text: text, shell: ["shell", "ssh"].contains(chat?.agent ?? ""))
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -729,7 +730,11 @@ struct ChatDetail: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .safeAreaInset(edge: .bottom) { composer }
+        // Not for a chat that never loaded: that says so itself.
+        .safeAreaInset(edge: .top) { if loaded { ConnectionBanner().padding(.horizontal, 12).padding(.top, 4) } }
         .background(BackdropView())
+        .onAppear { if draft.isEmpty { draft = store.drafts[chatId] ?? "" } }
+        .onDisappear { store.drafts[chatId] = draft }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
@@ -739,7 +744,7 @@ struct ChatDetail: View {
                         if let c = chat { PixelLogo(key: Logo.key(agent: c.agent, provider: c.provider), size: 14, tint: Color.tint(c.color)) }
                         Text(chat?.title ?? "Chat").font(.subheadline.weight(.semibold)).lineLimit(1)
                     }
-                    HStack(spacing: 5) { StateDot(state: chat?.state ?? "idle"); Text(label).font(.caption2).foregroundStyle(Color.ink2) }
+                    HStack(spacing: 5) { StateDot(state: store.error == nil ? chat?.state ?? "idle" : "idle"); Text(label).font(.caption2).foregroundStyle(Color.ink2) }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -747,8 +752,11 @@ struct ChatDetail: View {
             }
             if chat?.state == "working" {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .destructive) { Task { await store.act("Stopped") { try await API.shared.stop(chatId) } } } label: { Image(systemName: "stop.fill") }
+                    Button(role: .destructive) { stopping = true } label: { Image(systemName: "stop.fill") }
                         .tint(.red).accessibilityLabel("Stop")
+                        .confirmationDialog("Stop \(chat?.title ?? "this chat")?", isPresented: $stopping, titleVisibility: .visible) {
+                            Button("Stop", role: .destructive) { Task { await store.act("Stopped") { try await API.shared.stop(chatId) } } }
+                        } message: { Text("The agent stops in the middle of what it's doing. The chat stays.") }
                 }
             }
         }
@@ -769,7 +777,8 @@ struct ChatDetail: View {
     }
 
     var label: String {
-        switch chat?.state { case "working": "Working"; case "waiting": "Needs you"; default: chat?.running == true ? "Ready" : "Stopped" }
+        if store.error != nil { return "Not connected" }
+        return switch chat?.state { case "working": "Working"; case "waiting": "Needs you"; default: chat?.running == true ? "Ready" : "Stopped" }
     }
 
     var composer: some View {
@@ -830,7 +839,8 @@ struct ChatDetail: View {
         sending = true
         Task {
             let ok = await store.act(queue ? "Queued" : "Sent") { try await API.shared.prompt(chatId, t, queue: queue) }
-            if ok { draft = ""; sent += 1; atEnd = true; unseen = false }
+            // What you typed while it was sending stays.
+            if ok { if draft.trimmingCharacters(in: .whitespacesAndNewlines) == t { draft = "" }; sent += 1; atEnd = true; unseen = false }
             sending = false
         }
     }
@@ -1229,24 +1239,38 @@ struct LookPicker: View {
 /// A chat's output as messages: "You:" lines as your bubbles, the agent's replies as plain readable text.
 struct Transcript: View {
     let text: String
+    /// A terminal: fixed-width letters, and nothing in it is formatting.
+    var shell = false
     struct Msg: Identifiable { let id: Int; let mine: Bool; let body: String }
+    /// Messages say who's speaking. Without that it's what an agent's screen shows, as it stands there.
+    var screen: Bool { shell || !["You: ", "Claude: ", "AI: "].contains { text.hasPrefix($0) || text.contains("\n\n" + $0) } }
     var msgs: [Msg] {
         var out: [Msg] = []
+        var mine = false
         for (i, block) in text.components(separatedBy: "\n\n").enumerated() {
             let b = block.components(separatedBy: "\n")
                 .filter { l in let t = l.trimmingCharacters(in: .whitespaces); return !(t.hasPrefix("[") && t.hasSuffix("]") && !t.contains(" ")) && !t.allSatisfy({ "─━│┃┌┐└┘├┤┬┴┼╭╮╯╰ ".contains($0) }) || t.isEmpty }
                 .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if b == "Claude:" || b == "AI:" { mine = false }
             if b.isEmpty || b == "Claude:" || b == "AI:" { continue }
-            if b.hasPrefix("You: ") { out.append(.init(id: i, mine: true, body: String(b.dropFirst(5)))); continue }
+            if b.hasPrefix("You: ") { mine = true; out.append(.init(id: i, mine: true, body: String(b.dropFirst(5)))); continue }
             var body = b
-            for p in ["Claude: ", "AI: "] where body.hasPrefix(p) { body = String(body.dropFirst(p.count)) }
-            // Join with the previous reply so one answer reads as one block.
-            if let last = out.last, !last.mine { out[out.count - 1] = .init(id: last.id, mine: false, body: last.body + "\n\n" + body) }
-            else { out.append(.init(id: i, mine: false, body: body)) }
+            for p in ["Claude: ", "AI: "] where body.hasPrefix(p) { body = String(body.dropFirst(p.count)); mine = false }
+            // A paragraph without a name belongs to whoever was speaking.
+            if let last = out.last, last.mine == mine { out[out.count - 1] = .init(id: last.id, mine: mine, body: last.body + "\n\n" + body) }
+            else { out.append(.init(id: i, mine: mine, body: body)) }
         }
         return out
     }
     var body: some View {
+        if screen {
+            Text(verbatim: text)
+                .font(shell ? .footnote.monospaced() : .callout).lineSpacing(shell ? 2 : 4)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+                .textSelection(.enabled)
+        } else { messages }
+    }
+    private var messages: some View {
         LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(msgs) { m in
                 if m.mine {
@@ -1285,6 +1309,7 @@ struct SummarySheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let s {
+                        ConnectionBanner()
                         if let q = s.question { question(q) }
                         if let a = store.approval(for: chatId) { ApprovalCard(a: a) }
                         section("Now") {

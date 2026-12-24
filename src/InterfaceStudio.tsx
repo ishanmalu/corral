@@ -515,7 +515,7 @@ export function InterfaceStudio(props: {
         <div className="scrim cs-over" onMouseDown={(e) => { if (e.target === e.currentTarget) setMsg(null); }}>
           <div className="ag-edit" role="dialog" aria-label="Send to a chat">
             <h3>Send to a chat</h3>
-            <label>Chat<select value={target} onChange={(e) => { setTarget(e.target.value); setMsg(compose(e.target.value, design.current)); }}>
+            <label>Chat<select value={target} onChange={(e) => { setTarget(e.target.value); if (msg === compose(target, design.current)) setMsg(compose(e.target.value, design.current)); /* yours stays */ }}>
               {here.map((c) => <option key={c.id} value={c.id}>{c.title} · {props.profiles.find((p) => p.id === c.profileId)?.name}</option>)}
               {accounts.map((p) => <option key={p.id} value={`new:${p.id}`}>New chat · {p.name}{props.folder ? ` in ${short(props.folder)}` : ""}</option>)}
             </select></label>

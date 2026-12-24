@@ -150,7 +150,7 @@ fn update(b: &mut Board, id: &str, chat_title: &str, folder: &str, agent: &str, 
     });
     for (source, l) in n.open {
         let k = key(&l.text);
-        let known = b.tasks.iter().any(|t| mine(t) && t.status != DONE && t.left.as_ref() == Some(&k));
+        let known = b.tasks.iter().any(|t| mine(t) && t.left.as_ref() == Some(&k));
         if known || b.hidden.contains(&format!("{id}|{k}")) {
             continue;
         }

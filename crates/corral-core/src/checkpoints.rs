@@ -8,7 +8,7 @@
 use crate::{now, safe_id, Core};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const ROOT: &str = "refs/corral/checkpoints";
 const KEEP: usize = 30;
@@ -24,7 +24,7 @@ pub struct Checkpoint {
 }
 
 fn git(repo: &Path, index: Option<&Path>, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
-    let mut c = Command::new("git");
+    let mut c = crate::env::tool("git");
     c.arg("-C").arg(repo).args(["-c", "core.quotepath=off"]).args(args);
     c.env("GIT_AUTHOR_NAME", "Corral").env("GIT_AUTHOR_EMAIL", "corral@localhost").env("GIT_COMMITTER_NAME", "Corral").env("GIT_COMMITTER_EMAIL", "corral@localhost");
     if let Some(i) = index {
@@ -65,7 +65,12 @@ impl Drop for TempIndex {
 /// The tree of every tracked and untracked (not ignored) file as it is now.
 pub fn snapshot_tree(repo: &Path) -> Result<String, String> {
     let idx = TempIndex::new(repo)?;
-    if git(repo, Some(&idx.0), &["read-tree", "HEAD"], None).is_err() {
+    // Start from the repo's own index: git then only reads files that changed. Same time stamp, or
+    // git would trust entries written in the very moment a file changed.
+    let real = idx.0.with_file_name("index");
+    let seeded = std::fs::copy(&real, &idx.0).is_ok()
+        && real.metadata().and_then(|m| m.modified()).and_then(|t| std::fs::File::options().write(true).open(&idx.0)?.set_modified(t)).is_ok();
+    if !seeded && git(repo, Some(&idx.0), &["read-tree", "HEAD"], None).is_err() {
         git(repo, Some(&idx.0), &["read-tree", "--empty"], None)?;
     }
     git(repo, Some(&idx.0), &["add", "-A", "--", "."], None)?;
@@ -211,6 +216,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn repo(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("corral-ckpt-{name}-{}", std::process::id()));

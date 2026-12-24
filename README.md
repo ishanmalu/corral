@@ -42,6 +42,9 @@ blocks it, run `xattr -cr /Applications/Corral.app` once, or open it, then choos
   left undone lands there by itself: continue it in the same chat with one click.
 - **iPhone app.** Approve requests, chat, run tasks and saved agents, make designs,
   read the news and see what your Mac is working on, over Tailscale.
+- **As simple or as full as you like.** The top bar starts with just the chat's name; everything
+  else is in its "…" menu. Settings › Appearance › Customize picks what the top bar, Home and the
+  sidebar show, plus skins (Liquid Glass, Vintage, Windows, Nokia…), fonts and spacing.
 - **Extras.** Brain map of accounts, projects and memory, model news (new models, lab
   posts and posts on X; no key needed, your own X API key makes it live), a terminal
   (⌘T), full-text search, worktrees with commit / merge / PR, MCP per account, a
@@ -89,6 +92,8 @@ Tauri dependency, so it's testable on its own (`cargo test`).
   local API is a Unix socket inside that folder. The iPhone connection is off until
   you turn it on; then Corral listens on port 7428 at the address you choose, for
   paired devices only.
+- A project that brings its own Claude setup (a `.claude` folder or `.mcp.json`) can run commands,
+  so Corral never trusts it for you: you answer Claude's own question once, in the terminal.
 - Agents never see Corral's own environment: only a short allow-list of variables,
   so API keys in your shell don't leak into a chat.
 - API keys for model chats are stored in the macOS Keychain.

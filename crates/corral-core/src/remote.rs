@@ -556,6 +556,10 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
             if core.chat_profile(id).is_none_or(|p| matches!(p.agent.as_str(), "shell" | "ssh")) {
                 return err(403, "Prompts from the phone go to agent chats only.");
             }
+            // "!" runs the rest as a shell command in Claude, without asking.
+            if crate::autopilot::plain_text(text).trim_start().starts_with('!') {
+                return err(403, "Shell commands (!) can't be sent from the phone.");
+            }
             let r = if b.get("queue").and_then(|v| v.as_bool()).unwrap_or(false) { core.queue_prompt(id, text).map(|_| ()) } else { core.send_prompt(id, text) };
             match r {
                 Ok(()) => json(200, &serde_json::json!({ "ok": true })),
@@ -617,7 +621,7 @@ fn state(core: &Core) -> serde_json::Value {
 /// Last `n` lines of a chat as plain text.
 fn tail(core: &Core, id: &str, n: usize) -> String {
     let text = if core.chat_is_structured(id) {
-        core.structured_history(id).iter().filter_map(|l| structured_line(l)).collect::<Vec<_>>().join("\n")
+        messages(core.structured_history(id).iter().map(String::as_str))
     } else {
         let hist = core.chat_history(id);
         if !hist.is_empty() {
@@ -625,98 +629,128 @@ fn tail(core: &Core, id: &str, n: usize) -> String {
         } else if let Some(t) = claude_transcript(core, id) {
             t
         } else {
-            let (buf, _) = core.buffer(id);
-            readable_screen(&String::from_utf8_lossy(&buf))
+            screen_text(core, id)
         }
     };
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// What a terminal chat shows, to read on a phone. Kept until there's new output: the phone asks every few seconds.
+fn screen_text(core: &Core, id: &str) -> String {
+    static LAST: Mutex<Option<(String, u64, String)>> = Mutex::new(None);
+    let end = core.sessions.end(id);
+    if let Some((i, e, t)) = &*lock(&LAST) {
+        if i == id && *e == end {
+            return t.clone();
+        }
+    }
+    let Some(out) = core.sessions.output(id) else { return String::new() };
+    let agent = {
+        let db = lock(&core.db);
+        db.chats.iter().find(|c| c.id == id).and_then(|c| db.profiles.iter().find(|p| p.id == c.profile_id)).is_some_and(|p| p.agent != "shell" && p.agent != "ssh")
+    };
+    let end = out.start + out.data.len() as u64;
+    let text = crate::screen::readable(&crate::screen::replay(&out), agent);
+    *lock(&LAST) = Some((id.into(), end, text.clone()));
+    text
+}
+
+/// How much of a log's end the phone reads (logs can be over 100 MB), and how far back it goes when
+/// that was nearly all tool output.
+const LOG_TAIL: u64 = 8 * 1024 * 1024;
+const LOG_FAR: u64 = 48 * 1024 * 1024;
+
+/// A log's last messages.
+fn log_messages(path: &std::path::Path) -> Option<String> {
+    let read = |max| Some(messages(crate::replay::tail(path, max)?.lines()));
+    let out = read(LOG_TAIL)?;
+    if out.lines().count() < 200 && std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_TAIL) {
+        return read(LOG_FAR);
+    }
+    Some(out)
+}
+
 /// A terminal Claude chat's own transcript (Claude's .jsonl, named in its hook input), as messages.
 /// Far more readable on a phone than the screen, which Claude draws with cursor moves.
 fn claude_transcript(core: &Core, id: &str) -> Option<String> {
-    let raw = std::fs::read_to_string(core.hooks.stop_for(id)).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let path = Path::new(v.get("transcript_path")?.as_str()?);
+    let named = std::fs::read_to_string(core.hooks.stop_for(id)).ok().and_then(|raw| {
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        Some(PathBuf::from(v.get("transcript_path")?.as_str()?))
+    });
+    // During a chat's first turn no hook has named it yet: find it by the session.
+    let path = named.or_else(|| {
+        let (p, session) = {
+            let db = lock(&core.db);
+            let c = db.chats.iter().find(|c| c.id == id)?;
+            (db.profiles.iter().find(|p| p.id == c.profile_id && p.agent == "claude")?.clone(), c.agent_session.clone()?)
+        };
+        crate::replay::find_log(&p, &session)
+    })?;
     // Only ever a Claude session log, never another file a hook input might name.
     if path.extension()? != "jsonl" || !path.components().any(|c| c.as_os_str() == "projects") {
         return None;
     }
-    let body = std::fs::read_to_string(path).ok()?;
-    let out: Vec<String> = body
-        .lines()
-        .filter(|l| !l.contains("\"isMeta\":true"))
-        .filter_map(structured_line)
-        .filter(|l| !l.starts_with("You: <") && !l.starts_with("You: Caveat:"))
-        .filter_map(|l| phone_text(&l))
-        .collect();
-    (!out.is_empty()).then(|| out.join("\n\n"))
+    // Kept until the log grows: the phone asks every few seconds.
+    static LAST: Mutex<Option<(PathBuf, u64, String)>> = Mutex::new(None);
+    let len = std::fs::metadata(&path).ok()?.len();
+    if let Some((p, l, t)) = &*lock(&LAST) {
+        if *p == path && *l == len {
+            return (!t.is_empty()).then(|| t.clone());
+        }
+    }
+    let out = log_messages(&path)?;
+    *lock(&LAST) = Some((path, len, out.clone()));
+    (!out.is_empty()).then_some(out)
+}
+
+/// Events as messages with a blank line between them, which is how the phone tells them apart.
+fn messages<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut out: Vec<String> = vec![];
+    for m in lines.filter_map(structured_line).filter_map(|l| phone_text(&l)) {
+        if out.last() != Some(&m) {
+            out.push(m);
+        }
+    }
+    out.join("\n\n")
 }
 
 /// A message for the phone: tool calls ([Bash], [Read]…) and runs of blank lines dropped.
 fn phone_text(msg: &str) -> Option<String> {
+    let who = ["You: ", "Claude: ", "AI: "].into_iter().find(|w| msg.starts_with(w)).unwrap_or("");
     let mut out: Vec<&str> = vec![];
-    for l in msg.lines() {
+    for l in msg[who.len()..].lines() {
         let t = l.trim();
-        let tool = t.starts_with('[') && t.ends_with(']') && t[1..t.len() - 1].chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-');
-        let tool = tool || t.strip_prefix("Claude: ").is_some_and(|r| r.starts_with('[') && r.ends_with(']') && !r.contains(' '));
+        let tool = t.len() > 2 && t.starts_with('[') && t.ends_with(']') && t[1..t.len() - 1].chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-');
         if tool || (t.is_empty() && out.last().is_none_or(|x| x.trim().is_empty())) {
             continue;
         }
         out.push(l.trim_end());
     }
-    while out.last().is_some_and(|x| x.trim().is_empty()) {
-        out.pop();
-    }
     let s = out.join("\n");
-    (!s.trim().is_empty() && s.trim() != "Claude:" && s.trim() != "You:").then_some(s)
+    let s = s.trim();
+    (!s.is_empty()).then(|| format!("{who}{s}"))
 }
 
-/// Screen output as plain text: cursor moves become the spaces and line breaks they stand for,
-/// and box-drawing frames are dropped.
-fn readable_screen(s: &str) -> String {
-    let mut pre = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' && it.peek() == Some(&'[') {
-            it.next();
-            let mut arg = String::new();
-            let mut fin = ' ';
-            for d in it.by_ref() {
-                if ('@'..='~').contains(&d) {
-                    fin = d;
-                    break;
-                }
-                arg.push(d);
-            }
-            let n: usize = arg.split(';').next().and_then(|x| x.parse().ok()).unwrap_or(1);
-            match fin {
-                'C' => pre.extend(std::iter::repeat_n(' ', n.min(200))),
-                'B' | 'E' | 'H' | 'f' | 'd' => pre.push('\n'),
-                _ => {}
-            }
-        } else {
-            pre.push(c);
+/// What you typed, without the notes Claude Code adds to it for the model.
+fn typed(text: &str) -> String {
+    let between = |s: &str, tag: &str| Some(s.split_once(&format!("<{tag}>"))?.1.split_once(&format!("</{tag}>"))?.0.trim().to_string());
+    if let Some(cmd) = between(text, "command-name") {
+        return format!("{cmd} {}", between(text, "command-args").unwrap_or_default()).trim().to_string();
+    }
+    let mut s = text.to_string();
+    for tag in ["system-reminder", "task-notification", "local-command-caveat", "local-command-stdout", "local-command-stderr", "command-message", "bash-stdout", "bash-stderr"] {
+        while let Some(a) = s.find(&format!("<{tag}>")) {
+            let end = format!("</{tag}>");
+            let b = s[a..].find(&end).map_or(s.len(), |i| a + i + end.len());
+            s.replace_range(a..b, "");
         }
     }
-    let clean = crate::strip_ansi(&pre);
-    let box_char = |c: char| ('\u{2500}'..='\u{259f}').contains(&c);
-    let mut out: Vec<String> = vec![];
-    for line in clean.lines() {
-        let l: String = line.chars().map(|c| if box_char(c) { ' ' } else { c }).collect();
-        let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
-        if l.is_empty() {
-            if out.last().is_some_and(|x| !x.is_empty()) {
-                out.push(String::new());
-            }
-            continue;
-        }
-        if out.last() != Some(&l) {
-            out.push(l);
-        }
+    let t = s.trim();
+    if t.starts_with("[Request interrupted by user") || t.starts_with("Caveat: The messages below") {
+        return String::new();
     }
-    out.join("\n")
+    t.to_string()
 }
 
 /// Readable text from one stream-json event (user and assistant text, tool calls).
@@ -729,21 +763,29 @@ fn structured_line(line: &str) -> Option<String> {
     if kind != "assistant" && kind != "user" {
         return None;
     }
+    // Notes to the model, a subagent's own talk, and the summary Claude writes itself when a chat gets long.
+    let set = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+    if ["isMeta", "isSidechain", "isCompactSummary", "isVisibleInTranscriptOnly"].into_iter().any(set) || v.get("parent_tool_use_id").is_some_and(|p| p.is_string()) {
+        return None;
+    }
+    let user = kind == "user";
     let content = v.get("message")?.get("content")?;
+    let say = |s: &str| if user { typed(s) } else { s.to_string() };
     let parts: Vec<String> = match content {
-        serde_json::Value::String(s) => vec![s.clone()],
+        serde_json::Value::String(s) => vec![say(s)],
         serde_json::Value::Array(a) => a
             .iter()
             .filter_map(|b| match b.get("type")?.as_str()? {
-                "text" => b.get("text")?.as_str().map(str::to_string),
+                "text" => b.get("text")?.as_str().map(say),
                 "tool_use" => Some(format!("[{}]", b.get("name")?.as_str()?)),
                 _ => None,
             })
+            .filter(|s| !s.trim().is_empty())
             .collect(),
         _ => vec![],
     };
     let s = parts.join("\n");
-    (!s.trim().is_empty()).then(|| format!("{}: {}", if kind == "user" { "You" } else { "Claude" }, s))
+    (!s.trim().is_empty()).then(|| format!("{}: {}", if user { "You" } else { "Claude" }, s))
 }
 
 #[cfg(test)]
@@ -764,13 +806,41 @@ mod tests {
     #[test]
     fn phone_drops_tools() {
         assert_eq!(phone_text("Claude: [Bash]"), None);
+        assert_eq!(phone_text("Claude: [Bash]\nDone."), Some("Claude: Done.".into()), "still says who");
         assert_eq!(phone_text("Claude: Done.\n[Read]\n\n\n\nAll good."), Some("Claude: Done.\n\nAll good.".into()));
     }
 
+    /// Counts what's left in a real log, without showing it: LOG=file cargo test -p corral-core real_log -- --ignored --nocapture
     #[test]
-    fn screen_text() {
-        let raw = "\u{1b}[1mHello\u{1b}[1Cthere\u{1b}[2;1H\u{2500}\u{2500}\u{2500}\u{1b}[3;1H\u{2502} Dragging\u{1b}[3Cpanes \u{2502}";
-        assert_eq!(readable_screen(raw), "Hello there\n\nDragging panes");
+    #[ignore]
+    fn real_log() {
+        let Ok(f) = std::env::var("LOG") else { return };
+        let t = std::time::Instant::now();
+        let out = log_messages(std::path::Path::new(&f)).unwrap();
+        let msgs: Vec<&str> = out.split("\n\n").collect();
+        println!("{} blocks, {} chars, {:?}", msgs.len(), out.len(), t.elapsed());
+        println!("back to back repeats: {}", msgs.windows(2).filter(|w| w[0] == w[1]).count());
+        for k in ["<system-reminder>", "<task-notification>", "<command-name>", "<local-command", "[Request interrupted", "This session is being continued", "Caveat: The messages"] {
+            println!("{k}: {}", out.matches(k).count());
+        }
+    }
+
+    #[test]
+    fn phone_messages() {
+        let log = [
+            r#"{"type":"user","message":{"content":"Fix it<system-reminder>secret note</system-reminder>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Found it."}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Found it."}]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued"}}"#,
+            r#"{"type":"user","message":{"content":"<task-notification>done</task-notification>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+            r#"{"type":"user","message":{"content":"<command-message>model</command-message><command-name>/model</command-name><command-args>opus</command-args>"}}"#,
+            r#"{"type":"corral_user","text":"Thanks"}"#,
+        ];
+        assert_eq!(messages(log.into_iter()), "You: Fix it\n\nClaude: Found it.\n\nYou: /model opus\n\nYou: Thanks");
+        assert_eq!(typed("a <system-reminder>never closed"), "a");
     }
 
     #[test]

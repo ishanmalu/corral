@@ -5,7 +5,6 @@
 use crate::{now, safe_id, store, Core, Tokens};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -81,7 +80,7 @@ fn edit<T>(dir: &Path, f: impl FnOnce(&mut Vec<Race>) -> T) -> Result<T, String>
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| e.to_string())?;
+    let out = crate::env::tool("git").arg("-C").arg(dir).args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {

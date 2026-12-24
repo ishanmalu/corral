@@ -1,5 +1,6 @@
 // Model and permission mode for one chat, from its header.
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, type Chat } from "./api";
 import * as T from "./terms";
 
@@ -17,7 +18,7 @@ export const MODES: [string, string, string][] = [
   ["auto", "Auto", "Decides what's safe to run on its own"],
 ];
 
-export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean; say: (m: string) => void; onChanged?: () => void }) {
+export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean; say: (m: string) => void; onChanged?: () => void; /** Turned off in the top bar: the "…" menu still opens it. */ hidden?: boolean }) {
   const { chat } = props;
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number }>({ top: 0, right: 0 });
@@ -27,14 +28,26 @@ export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean
     setOpen((o) => !o);
   };
   const box = useRef<HTMLSpanElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setOpen(false); };
+    // Before the terminal, which keeps every key it sees.
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpen(false); } };
     window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", esc);
-    return () => { window.removeEventListener("mousedown", close); window.removeEventListener("keydown", esc); };
+    window.addEventListener("keydown", esc, true);
+    return () => { window.removeEventListener("mousedown", close); window.removeEventListener("keydown", esc, true); };
   }, [open]);
+  useEffect(() => {
+    const h = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== chat.id) return;
+      const r = box.current?.parentElement?.getBoundingClientRect();
+      setPos({ top: (r?.bottom ?? 36) + 10, right: 12 });
+      setOpen(true);
+    };
+    window.addEventListener("corral-model", h);
+    return () => window.removeEventListener("corral-model", h);
+  }, [chat.id]);
   const model = chat.agentModel ?? "";
   const mode = chat.mode ?? (chat.structured ? "acceptEdits" : "");
   const modelName = MODELS.find((m) => m[0] === model)?.[1] ?? model;
@@ -66,11 +79,12 @@ export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean
 
   return (
     <span className="copts" ref={box}>
-      <button className="copts-chip" onClick={toggle} title="Model and permission mode for this chat">
+      {!props.hidden && <button className="copts-chip" onClick={toggle} aria-haspopup="menu" aria-expanded={open} title="Model and permission mode for this chat">
         {modelName || "Default"}{modeName ? <span className="dim"> · {modeName}</span> : null} ▾
-      </button>
-      {open && (
-        <div className="copts-pop" style={{ top: pos.top, right: pos.right }} role="menu">
+      </button>}
+      {/* On the page itself: the bar clips what hangs out of it. */}
+      {open && createPortal(
+        <div className="copts-pop" ref={pop} style={{ top: pos.top, right: pos.right }} role="menu">
           <div className="copts-h">Model</div>
           {MODELS.map(([id, name, hint]) => (
             <button key={id || "def"} role="menuitemradio" aria-checked={id === model} className={id === model ? "on" : ""} onClick={() => pickModel(id)}>
@@ -83,7 +97,8 @@ export function ChatOptions(props: { chat: Chat; running: boolean; idle: boolean
               <span>{name}</span><span className="dim">{hint}</span>
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
     </span>
   );

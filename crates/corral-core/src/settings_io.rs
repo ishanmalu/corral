@@ -112,6 +112,8 @@ impl Core {
         let mut claude = serde_json::to_value(&db.claude).map_err(|e| e.to_string())?;
         if let Some(o) = claude.as_object_mut() {
             o.remove("ntfyTopic");
+            // Kept per account id, so it means nothing elsewhere, and its plug-ins can hold tokens.
+            o.remove("lean");
         }
         let out = SharedSettings { format: FORMAT.into(), version: 1, accounts, mcp, claude };
         serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
@@ -173,7 +175,7 @@ impl Core {
         if let (Some(dst), Some(src)) = (merged.as_object_mut(), s.claude.as_object()) {
             for (k, v) in src {
                 // Never from a file: where alerts go, and how much agents may do unasked.
-                if matches!(k.as_str(), "ntfyTopic" | "ntfyServer" | "permissionMode" | "trustFolders") {
+                if matches!(k.as_str(), "ntfyTopic" | "ntfyServer" | "permissionMode" | "trustFolders" | "lean") {
                     continue;
                 }
                 if dst.get(k) != Some(v) && dst.contains_key(k) {
@@ -239,10 +241,12 @@ mod tests {
         let mut prefs = a.snapshot().claude;
         prefs.auto_switch = true;
         prefs.ntfy_topic = Some("secret-topic".into());
+        prefs.lean.insert(p.id.clone(), Default::default());
         a.set_claude_prefs(prefs).unwrap();
 
         let json = a.export_settings().unwrap();
         assert!(!json.contains("secret-topic"), "ntfy topic stays private");
+        assert!(!json.contains("\"lean\""), "its plug-ins can hold tokens");
         assert!(json.contains("TOKEN") && json.contains("\"accounts\""));
 
         let b = Core::open(base.join("b")).unwrap();

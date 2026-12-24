@@ -99,7 +99,7 @@ kbd { font: inherit; font-size: var(--fs-s); color: var(--t3); }
 .btn.primary { color: var(--on-sel, var(--t1)); border-color: var(--edge); background: var(--sel); }
 .link { color: var(--t2); }
 .link:hover { color: var(--t1); }
-.link.danger { color: var(--red); }
+.link.danger, .btn.danger, .pn-btn.danger, .lean-row button.danger { color: var(--red); }
 .link:disabled { color: var(--t3); }
 
 /* palette */
@@ -163,9 +163,6 @@ kbd { font: inherit; font-size: var(--fs-s); color: var(--t3); }
 .row .wt { color: var(--t3); font-size: var(--fs-s); }
 .s-waiting { color: var(--amber) !important; }
 .glyph.s-waiting { animation: pulse 1.6s ease-in-out infinite; }
-.pill { margin-left: 14px; display: flex; gap: 12px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--t2); font-size: var(--fs-s); flex: none; }
-.pill:hover { color: var(--t1); background: var(--hover); }
-.pill .low { color: var(--red); }
 .bar .grow { flex: 1; }
 .approve { border-top: 1px solid var(--line); display: flex; flex-direction: column; animation: rise .18s ease; }
 .ap { display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 16px; background: #e6b4500d; }
@@ -251,10 +248,10 @@ kbd { font: inherit; font-size: var(--fs-s); color: var(--t3); }
 
 /* ---- motion: quiet, quick, purposeful ---------------------------------- */
 :root { --ease: cubic-bezier(.2, .8, .2, 1); }
-button, .row, .h-card, .h-row, .pi, .s-item, .foot, .chip, .btn, .pill, .webnav button, .acct-h .add {
+button, .row, .h-card, .h-row, .pi, .s-item, .foot, .chip, .btn, .webnav button, .acct-h .add {
   transition: background-color .14s var(--ease), color .14s var(--ease), border-color .14s var(--ease), opacity .14s var(--ease), transform .14s var(--ease);
 }
-.btn:active, .h-card:active, .pill:active, .webnav button:active { transform: scale(.97); }
+.btn:active, .h-card:active, .webnav button:active { transform: scale(.97); }
 .row.on { box-shadow: inset 2px 0 0 #ffffff26; }
 
 /* surfaces enter softly */
@@ -333,7 +330,7 @@ button, .row, .h-card, .h-row, .pi, .s-item, .foot, .chip, .btn, .pill, .webnav 
 .d-addt { color: var(--green); } .d-delt { color: var(--red); }
 .c-diff { margin: 2px 0 8px; padding: 6px 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-s); line-height: 1.5; overflow-x: auto; user-select: text; -webkit-user-select: text; animation: fadein .14s var(--ease); }
 .c-diff div { padding: 0 10px; white-space: pre; }
-.d-add { background: #6fcf9714; color: #b8ebc9; } .d-del { background: #e0707a14; color: #f2b6bb; } .d-hunk { color: #7c9cff; }
+.d-add { background: #6fcf9714; color: color-mix(in srgb, var(--green) 55%, var(--t1)); } .d-del { background: #e0707a14; color: color-mix(in srgb, var(--red) 55%, var(--t1)); } .d-hunk { color: #7c9cff; }
 .c-note { padding: 6px 8px; }
 .c-actions { border-top: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 8px; flex: none; }
 .c-commit { display: flex; gap: 6px; }
@@ -525,7 +522,7 @@ html.is-panel, html.is-panel body { background: transparent !important; }
 .w-step { display: flex; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
 .w-step.off { opacity: .45; }
 .w-num { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-size: var(--fs-s); color: var(--t2); }
-.w-num.ok { color: #6fcf97; border-color: #6fcf9755; }
+.w-num.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
 .w-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
 .w-label { color: var(--t1); }
 .w-text { color: var(--t2); line-height: 1.55; }
@@ -535,7 +532,7 @@ html.is-panel, html.is-panel body { background: transparent !important; }
 .w-accts { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
 .w-acct { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .w-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t1); }
-.w-email { color: #6fcf97; font-size: var(--fs-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+.w-email { color: var(--green); font-size: var(--fs-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
 .w-add { align-self: flex-start; }
 .w-keys { display: flex; gap: 16px; flex-wrap: wrap; color: var(--t2); }
 .w-keys kbd { color: var(--t1); margin-right: 4px; }
@@ -841,10 +838,10 @@ button:focus-visible, [role="button"]:focus-visible, a:focus-visible, select:foc
 .ch-acts { flex: none; display: flex; align-items: center; gap: 8px; }
 .ch-acts .toks { margin-left: 2px; }
 @container bar (max-width: 1120px) { .ch-acts .toks, .ch-info .chip.model, .ch-info .chip.md:not(.hot) { display: none; } }
-.ch-more { display: none; width: 26px; height: 24px; border-radius: 6px; color: var(--t2); }
+.ch-more { width: 26px; height: 24px; border-radius: 6px; color: var(--t2); }
 .ch-more:hover { background: var(--hover); color: var(--t1); }
 /* what doesn't fit moves into "…" ; the undo list itself still opens from there */
-@container bar (max-width: 1080px) { .ch-acts .aw-undo > button, .ch-acts .webnav, .ch-acts .ctxm, .ch-acts .plan-now { display: none; } .ch-more { display: block; } }
+@container bar (max-width: 1080px) { :root:not([data-top="light"]) .ch-acts :is(.aw-undo > button, .webnav, .ctxm), .ch-acts .plan-now { display: none; } }
 @container bar (max-width: 700px) { .ch-acts { gap: 5px; } .ch-acts .nexts button:not(.on), .ch-acts .plan-bar { display: none; } .ch-acts .copts-chip { max-width: 84px; overflow: hidden; text-overflow: ellipsis; } .ch-info > .plogo { display: none; } }
 @container bar (max-width: 860px) { .ch-info > .ch-who, .ch-info > .ch-br, .ch-info > .path { display: none; } }
 @container bar (max-width: 800px) { .ch-acts .viewswitch, .ch-acts .ctxm { display: none; } }
@@ -986,7 +983,7 @@ button:focus-visible, [role="button"]:focus-visible, a:focus-visible, select:foc
   .lean-row { flex-wrap: wrap; }
 }
 
-/* short windows: the bottom menu becomes a row of icons, so chats keep the space */
+/* short windows: the bottom menu becomes a row of icons, so chats keep the space (modern.css has the same by choice) */
 @media (max-height: 600px) {
   .side-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px; }
   .side-foot .foot { position: relative; width: 32px; padding: 0; justify-content: center; }

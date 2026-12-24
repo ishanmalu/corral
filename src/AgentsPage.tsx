@@ -60,7 +60,7 @@ export function AgentsPage(props: {
   const [armed, arm] = useArm();
   const load = () => templates.list().then(setList).catch((e) => props.say(String(e)));
   const loadFeed = () => runApi.list().then((r) => setFeed(r ?? [])).catch(() => {});
-  useEffect(() => { load(); loadFeed(); const t = window.setInterval(loadFeed, 5000); return () => window.clearInterval(t); }, []);
+  useEffect(() => { load(); loadFeed(); const t = window.setInterval(() => !document.hidden && loadFeed(), 5000); return () => window.clearInterval(t); }, []);
   const act = async (f: () => Promise<unknown>, done: string) => { try { const m = await f(); props.say(typeof m === "string" && m ? m : done); } catch (e) { props.say(String(e)); } loadFeed(); };
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !props.covered) { e.preventDefault(); e.stopPropagation(); edit ? setEdit(null) : team ? setTeam(null) : props.onClose(); } };

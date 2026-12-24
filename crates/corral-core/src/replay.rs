@@ -214,7 +214,7 @@ fn claude_root(p: &crate::Profile) -> PathBuf {
     p.config_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
 }
 
-fn find_log(p: &crate::Profile, session: &str) -> Option<PathBuf> {
+pub(crate) fn find_log(p: &crate::Profile, session: &str) -> Option<PathBuf> {
     safe_id(session).ok()?;
     std::fs::read_dir(claude_root(p).join("projects")).ok()?.flatten().map(|d| d.path().join(format!("{session}.jsonl"))).find(|f| f.is_file())
 }

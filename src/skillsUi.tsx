@@ -24,16 +24,14 @@ export function SkillsPlugins({ onError }: { onError: (m: string) => void }) {
         {rows.length === 0 && <div className="card dim small">{f ? "No matches." : empty}</div>}
         <div className="sp-list">
           {rows.map((e) => (
-            <label key={e.kind + e.name} className={"sp-row" + (e.enabled ? "" : " off")}>
+            <button key={e.kind + e.name} type="button" role="switch" aria-checked={e.enabled} aria-label={e.name} className={"sp-row" + (e.enabled ? "" : " off")} onClick={() => toggle(e)}>
               <span className="sp-txt">
                 <span className="sp-name">{e.name}</span>
                 {e.description && <span className="dim small sp-desc">{e.description}</span>}
                 <span className="dim small">{e.foundIn.join(", ")}</span>
               </span>
-              <span className={"xsw" + (e.enabled ? " on" : "")} role="switch" aria-checked={e.enabled} tabIndex={0}
-                onClick={(ev) => { ev.preventDefault(); toggle(e); }}
-                onKeyDown={(ev) => { if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); toggle(e); } }}><i /></span>
-            </label>
+              <span className={"xsw" + (e.enabled ? " on" : "")} aria-hidden><i /></span>
+            </button>
           ))}
         </div>
       </>

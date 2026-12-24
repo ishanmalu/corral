@@ -146,7 +146,7 @@ final class API {
     struct Live: Decodable { let changed: Bool; let rev: String; let text: String? }
     func live(_ chat: String, rev: String?) async throws -> Live {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-demo") { return Live(changed: rev == nil, rev: "demo", text: ChatDemo.text) }
+        if ProcessInfo.processInfo.arguments.contains("-demo") { return Live(changed: rev == nil, rev: "demo", text: chat == "3" ? ChatDemo.codex : chat == "7" ? ChatDemo.shell : ChatDemo.text) }
         #endif
         let ok = CharacterSet.alphanumerics.union(.init(charactersIn: "-_."))
         var path = "api/live/\(chat.addingPercentEncoding(withAllowedCharacters: ok) ?? chat)?lines=600"
@@ -301,6 +301,28 @@ enum ChatDemo {
     Claude: Done. The total now matches the receipt, and all 24 tests pass.
 
     Next I'm checking the cart page, because it uses the same helper.
+    """
+    /// What the Mac sends for a chat it only knows from its screen.
+    static let codex = """
+    › Move the session check into its own file
+
+    I'll split `session.rs` so the check can be tested alone.
+
+    • The check is one function now:
+      fn is_fresh(s: &Session) -> bool {
+          s.seen_at.elapsed() < MAX_AGE
+      }
+
+    All 18 tests pass.
+    """
+    static let shell = """
+    mac% ls /usr
+    X11  bin  libexec  sbin  standalone
+    X11R6  lib  local  share
+    mac% cargo test
+    running 18 tests
+    test result: ok. 18 passed; 0 failed
+    mac%
     """
     static let summary = API.Summary(doing: "Checking the cart page for the same mistake", state: "working",
         todos: [.init(content: "Find where the total goes wrong", status: "completed"), .init(content: "Take the discount off before tax", status: "completed"),

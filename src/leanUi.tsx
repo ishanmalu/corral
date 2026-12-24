@@ -2,6 +2,8 @@
 // the CLAUDE.md check, and running a "/" command from the ⌘K palette.
 // The engine is in corral-core (lean.rs, commands.rs).
 import { useCallback, useEffect, useState } from "react";
+import { useArm } from "./useArm";
+import { useKept } from "./useKept";
 import { api, type Chat, type Profile, type Snapshot } from "./api";
 import { BUILTIN, parseBudget } from "./slash";
 import { chatLean, LEAN_DEFAULTS, leanApi, leanOf, modelLabel, type Commands, type LeanPlugin, type LeanSettings, type MdCheck, type UserCommand } from "./leanApi";
@@ -134,8 +136,9 @@ const blank: UserCommand = { id: "", name: "", description: "", prompt: "", acti
 
 export function CommandsSettings({ say }: { say: (m: string) => void }) {
   const [cmds, setCmds] = useCommands();
-  const [draft, setDraft] = useState<UserCommand | null>(null);
-  const [kind, setKind] = useState<"prompt" | "action">("prompt");
+  const [draft, setDraft] = useKept<UserCommand | null>("settings:command", null);
+  const [kind, setKind] = useKept<"prompt" | "action">("settings:commandKind", "prompt");
+  const [armed, arm] = useArm();
   const save = () => {
     if (!draft) return;
     const c = kind === "prompt" ? { ...draft, action: null } : { ...draft, prompt: null };
@@ -161,7 +164,7 @@ export function CommandsSettings({ say }: { say: (m: string) => void }) {
           </span>
           <span>
             <button onClick={() => { setKind(c.action ? "action" : "prompt"); setDraft(c); }}>Edit</button>{" "}
-            <button onClick={() => leanApi.deleteCommand(c.id).then(setCmds).catch((e) => say(String(e)))}>Delete</button>
+            <button className={armed === c.id ? "danger" : ""} onClick={() => { if (arm(c.id)) leanApi.deleteCommand(c.id).then(setCmds).catch((e) => say(String(e))); }}>{armed === c.id ? "Confirm delete" : "Delete"}</button>
           </span>
         </div>
       ))}
@@ -172,8 +175,8 @@ export function CommandsSettings({ say }: { say: (m: string) => void }) {
           <div className="lean-row">
             <span>Does</span>
             <div className="seg">
-              <button className={kind === "prompt" ? "on" : ""} onClick={() => setKind("prompt")}>Sends a prompt</button>
-              <button className={kind === "action" ? "on" : ""} onClick={() => setKind("action")}>Runs a Corral action</button>
+              <button className={kind === "prompt" ? "on" : ""} aria-pressed={!!(kind === "prompt")} onClick={() => setKind("prompt")}>Sends a prompt</button>
+              <button className={kind === "action" ? "on" : ""} aria-pressed={!!(kind === "action")} onClick={() => setKind("action")}>Runs a Corral action</button>
             </div>
           </div>
           {kind === "prompt" ? (

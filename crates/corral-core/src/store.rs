@@ -43,8 +43,12 @@ impl Store {
     }
 
     pub fn load(&self) -> Db {
-        let Ok(text) = fs::read_to_string(&self.path) else { return Db::default() };
-        match serde_json::from_str(&text) {
+        // Only a file that isn't there means a fresh start. Anything unreadable is kept aside first.
+        let text = match fs::read(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Db::default(),
+            r => r.unwrap_or_default(),
+        };
+        match serde_json::from_slice(&text) {
             Ok(db) => db,
             Err(_) => {
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -70,5 +74,20 @@ impl Store {
             f.sync_all().map_err(|e| e.to_string())?;
         }
         fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_cant_be_read_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("corral-store-{}", crate::new_id()));
+        let s = Store::new(&dir).unwrap();
+        fs::write(&s.path, [0xff, 0xfe, b'{']).unwrap();
+        s.load();
+        assert!(!s.exists() && fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("corrupt")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

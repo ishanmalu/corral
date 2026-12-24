@@ -73,6 +73,14 @@ pub fn which(bin: &str) -> Option<PathBuf> {
     })
 }
 
+/// A tool such as git or gh, run with your terminal's PATH. Opened from the Dock, Corral's own PATH
+/// is bare: Homebrew's gh isn't found, and git hooks can't find node.
+pub fn tool(bin: &str) -> Command {
+    let mut c = Command::new(which(bin).unwrap_or_else(|| bin.into()));
+    c.env("PATH", login_path());
+    c
+}
+
 /// `session`: for Claude, the chat's own session UUID — resumed when `resume`, else created.
 pub fn command_for(
     agent: &str,

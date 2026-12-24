@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { api, type Chat, type Msg, type Profile } from "./api";
+import { api, providerName, type Chat, type Msg, type Profile } from "./api";
 import { Markdown } from "./Markdown";
 import { useKept } from "./useKept";
 
@@ -79,8 +79,9 @@ export function ChatView(props: {
       await api.send(chat.id, text, imgs);
     } catch (e) {
       setPending(null);
-      setDraft(text);
-      setImages(imgs);
+      // Anything typed since stays.
+      setDraft((d) => (d.trim() ? `${text}\n\n${d}` : text));
+      setImages((now) => [...imgs, ...now]);
       props.onError(String(e));
     }
   };
@@ -105,7 +106,7 @@ export function ChatView(props: {
             <div className="m-empty">
               <div>{model}</div>
               <div className="dim">
-                {props.profile.provider === "ollama" ? "Runs locally on this Mac" : "Via OpenRouter"}
+                {props.profile.provider === "ollama" ? "Runs locally on this Mac" : `Via ${providerName(props.profile.provider)}`}
                 {free ? " · free" : ""}
               </div>
             </div>

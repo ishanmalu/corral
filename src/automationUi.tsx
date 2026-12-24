@@ -30,6 +30,7 @@ export function schedulePalette(chat: Chat, done: () => void, say: (m: string) =
         id: "s" + s.id,
         label: s.prompt,
         hint: `${describe(s)} · ↵ remove`,
+        confirm: "↵ again to remove",
         run: () => api.setSchedules(chat.id, list.filter((x) => x.id !== s.id)).then(done).catch((e) => say(String(e))),
       }),
     ),
@@ -89,7 +90,7 @@ export function notesFor(notes: ReviewNote[] | undefined, path: string, newNos: 
 export function AutomationSettings({ snap, onChange }: { snap: Snapshot; onChange: () => void }) {
   const a: AutomationPrefs = snap.claude.automation ?? {};
   const plans = usePlans();
-  const save = (patch: Partial<AutomationPrefs>) => api.setClaudePrefs({ ...snap.claude, automation: { ...a, ...patch } }).then(onChange);
+  const save = (patch: Partial<AutomationPrefs>) => api.changeClaudePrefs((c) => ({ automation: { ...c.automation, ...patch } })).then(onChange);
   const claude = snap.profiles.filter((p) => p.agent === "claude");
   const models = a.models ?? {};
   const pick = (value: string | null | undefined, set: (v: string | null) => void) => (
@@ -106,8 +107,8 @@ export function AutomationSettings({ snap, onChange }: { snap: Snapshot; onChang
         <div className="lbl">
           <span>Review before commit</span>
           <div className="seg">
-            <button className={!a.reviewGate ? "on" : ""} onClick={() => save({ reviewGate: false })}>Per chat</button>
-            <button className={a.reviewGate ? "on" : ""} onClick={() => save({ reviewGate: true })}>Every worktree chat</button>
+            <button className={!a.reviewGate ? "on" : ""} aria-pressed={!!(!a.reviewGate)} onClick={() => save({ reviewGate: false })}>Per chat</button>
+            <button className={a.reviewGate ? "on" : ""} aria-pressed={!!(a.reviewGate)} onClick={() => save({ reviewGate: true })}>Every worktree chat</button>
           </div>
         </div>
         <p className="dim small" style={{ margin: "0 0 10px" }}>

@@ -21,10 +21,11 @@ pub fn other_agent(agent: &str) -> Option<&'static str> {
 
 /// The command that reviews a diff, and the text to write on its stdin.
 /// Claude gets the ask as `-p` and the diff on stdin; `codex exec -` reads both
-/// from stdin. Both run read-only: Codex in its read-only sandbox, Claude in print mode.
+/// from stdin. Both run read-only: Codex in its read-only sandbox, Claude in
+/// print mode with no tools and none of the project's hooks or MCP servers.
 pub fn reviewer(prof: &Profile, model: &str, ask: &str, diff: String) -> Result<(Command, String), String> {
     let (bin, args, stdin): (&str, Vec<String>, String) = match prof.agent.as_str() {
-        "claude" => ("claude", vec!["-p".into(), ask.into(), "--model".into(), model.into(), "--output-format".into(), "text".into()], diff),
+        "claude" => ("claude", vec!["-p".into(), ask.into(), "--model".into(), model.into(), "--output-format".into(), "text".into(), "--no-session-persistence".into(), "--safe-mode".into(), "--strict-mcp-config".into(), "--tools".into(), "".into()], diff),
         "codex" => ("codex", vec!["exec".into(), "--skip-git-repo-check".into(), "--sandbox".into(), "read-only".into(), "--color".into(), "never".into(), "-".into()], format!("{ask}\n\n{diff}")),
         _ => return Err("The second-opinion account must be a Claude or Codex account.".into()),
     };

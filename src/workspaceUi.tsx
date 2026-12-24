@@ -114,6 +114,7 @@ export function wsPalette(d: WsDeps, mode: string | null, arg: string | null, ch
         id: t.id,
         label: t.name,
         hint: desc(t),
+        confirm: "↵ again to delete it (saved agent too)",
         run: () => tplApi.remove(t.id).then(() => { d.reloadTemplates(); d.close(); d.say(`Template deleted · ${t.name}`); }).catch((e) => d.say(String(e))),
       })),
     };
@@ -189,7 +190,7 @@ export function ProjectView(props: ProjectViewProps) {
   }, [key]);
   const groups = new Map<string, Chat[]>();
   for (const c of chats) {
-    const r = roots[c.id] ?? c.origin ?? c.cwd;
+    const r = props.profileById.get(c.profileId)?.agent === "chat" ? "" : roots[c.id] ?? c.origin ?? c.cwd;
     if (!groups.has(r)) groups.set(r, []);
     groups.get(r)!.push(c);
   }
@@ -199,13 +200,13 @@ export function ProjectView(props: ProjectViewProps) {
     <>
       {sorted.map(([root, cs]) => {
         const branches = new Set(cs.map((c) => c.branch).filter(Boolean)).size;
-        const name = root.split("/").filter(Boolean).pop() ?? root;
+        const name = root.split("/").filter(Boolean).pop() ?? "Models · no project";
         return (
           <div key={root} className="acct proj">
             <div className="acct-h" title={shortPath(root, home)}>
               <span className="acct-n">{name}</span>
               {branches > 0 && <span className="acct-a">{branches} branch{branches === 1 ? "" : "es"}</span>}
-              <button className="ghost add" title="New chat here" aria-label={`New chat in ${name}`} onClick={() => props.onNewHere(root)}>+</button>
+              {root && <button className="ghost add" title="New chat here" aria-label={`New chat in ${name}`} onClick={() => props.onNewHere(root)}>+</button>}
             </div>
             {cs.map((c) => {
               const g = props.glyph(c);

@@ -12,6 +12,8 @@ const CAP: usize = 2 * 1024 * 1024;
 struct Buf {
     data: VecDeque<u8>,
     total: u64,
+    /// The terminal's sizes, each with the offset it started at.
+    sizes: Vec<(u64, u16, u16)>,
 }
 
 struct Session {
@@ -69,7 +71,7 @@ impl Sessions {
                 }
             }
         });
-        let buf = Arc::new(Mutex::new(Buf { data: VecDeque::new(), total: 0 }));
+        let buf = Arc::new(Mutex::new(Buf { data: VecDeque::new(), total: 0, sizes: vec![(0, cols, rows)] }));
         map_guard.insert(
             id.to_string(),
             Session { master: pair.master, input, child, buf: buf.clone() },
@@ -137,7 +139,25 @@ impl Sessions {
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
         let map = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let s = map.get(id).ok_or("This chat isn't running.")?;
-        s.master.resize(size(cols.max(2), rows.max(2))).map_err(|e| e.to_string())
+        let (cols, rows) = (cols.max(2), rows.max(2));
+        s.master.resize(size(cols, rows)).map_err(|e| e.to_string())?;
+        let mut b = s.buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if b.sizes.last().is_none_or(|l| (l.1, l.2) != (cols, rows)) {
+            let at = b.total;
+            b.sizes.push((at, cols, rows));
+            // Sizes from before the kept output no longer matter, except the one in force there.
+            let start = b.total - b.data.len() as u64;
+            let old = b.sizes.iter().rposition(|l| l.0 <= start).unwrap_or(0);
+            b.sizes.drain(..old);
+        }
+        Ok(())
+    }
+
+    /// The kept output with what's needed to replay it.
+    pub fn output(&self, id: &str) -> Option<crate::screen::Output> {
+        let map = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let b = map.get(id)?.buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(crate::screen::Output { data: b.data.iter().copied().collect(), start: b.total - b.data.len() as u64, sizes: b.sizes.clone() })
     }
 
     pub fn buffer(&self, id: &str) -> (Vec<u8>, u64) {

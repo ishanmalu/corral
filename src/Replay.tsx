@@ -51,6 +51,7 @@ export function Replay(props: { chat: Chat; onClose: () => void }) {
   }, [at]);
 
   const cur = r?.steps[at];
+  const pick = (i: number) => { setAt(i); setDiff(r?.steps[i].edits.length ? (diff === i ? null : i) : null); };
   return (
     <div className="ins-scrim" onMouseDown={props.onClose}>
       <div className="ins-sheet rp" onMouseDown={(e) => e.stopPropagation()} ref={page} role="dialog" aria-modal="true" aria-label="Session replay">
@@ -68,7 +69,7 @@ export function Replay(props: { chat: Chat; onClose: () => void }) {
             </div>
             <div className="rp-list">
               {r.steps.map((s, i) => (
-                <div key={i} ref={(el) => { rows.current[i] = el; }} className={"rp-s rp-" + s.kind + (i === at ? " on" : "") + (i > at ? " later" : "") + (s.error ? " err" : "")} onClick={() => { setAt(i); setDiff(s.edits.length ? (diff === i ? null : i) : null); }}>
+                <div key={i} ref={(el) => { rows.current[i] = el; }} className={"rp-s rp-" + s.kind + (i === at ? " on" : "") + (i > at ? " later" : "") + (s.error ? " err" : "")} onClick={() => pick(i)}>
                   <span className="rp-i">{ICON[s.kind]}</span>
                   <div className="rp-b">
                     <div className="rp-meta dim small">
@@ -76,7 +77,7 @@ export function Replay(props: { chat: Chat; onClose: () => void }) {
                       {s.tool && <> · <b>{s.tool}</b></>}
                       {s.size != null && <> · {bytes(s.size)}{s.error ? " · error" : ""}</>}
                       {s.tokens && <> · {short(s.tokens.input + s.tokens.cacheRead + s.tokens.cacheWrite)} in / {short(s.tokens.output)} out</>}
-                      {s.edits.length > 0 && <> · {diff === i ? "hide diff" : "show diff"}</>}
+                      {s.edits.length > 0 && <> · <button className="link" aria-expanded={diff === i} onClick={(e) => { e.stopPropagation(); pick(i); }}>{diff === i ? "hide diff" : "show diff"}</button></>}
                     </div>
                     <div className="rp-t">{s.text}</div>
                     {diff === i && s.edits.map((e, j) => <EditDiff key={j} e={e} />)}

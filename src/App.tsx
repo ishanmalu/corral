@@ -9,7 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { NewsView, useNewsCount } from "./News";
 import { SpeakingPill, speakReply } from "./voiceReply";
 import { askText, blank } from "./approval";
-import { api, onAgent, onDelta, onExit, onMenu, onOpenChat, onOutput, onUsage, type Artifact, type Chat, type ModelInfo, type Profile, type Snapshot } from "./api";
+import { api, providerName, onAgent, onDelta, onExit, onMenu, onOpenChat, onOutput, onUsage, type Artifact, type Chat, type ModelInfo, type Profile, type Snapshot } from "./api";
 import { ChatView } from "./ChatView";
 import { ChangesPanel } from "./ChangesPanel";
 import { StructuredView } from "./StructuredView";
@@ -30,7 +30,7 @@ import { Sidebar, type Hooked, type Status } from "./Sidebar";
 import { ChatHeader } from "./ChatHeader";
 import { SmartsBar, forecastTray, soonestRunOut, routeNewChat, useCacheClock, useForecasts, useTurnCosts } from "./usageSmarts";
 import { Backdrop } from "./Backdrop";
-import { loadPrefs, type Prefs } from "./prefs";
+import { loadPrefs, savePrefs, topSet, TOP_SETS, type Prefs } from "./prefs";
 import * as T from "./terms";
 import { Palette, type PaletteItem } from "./Palette";
 import { searchItems } from "./sessionSearch";
@@ -42,11 +42,11 @@ import { Settings } from "./Settings";
 import { InputLayer } from "./Input";
 import { markWelcomed, shouldWelcome, Welcome } from "./Welcome";
 import { clampTray, loadTray, onTrayChange, trayTitle } from "./trayPrefs";
-import { ago, parseUsage, type Usage } from "./usage";
-import { limitAlerts } from "./autopilot";
+import { ago, cost, dollars, parseUsage, type Usage } from "./usage";
+import { limitAlerts, NEXT_STEPS } from "./autopilot";
 import type { ReviewNotes } from "./api";
 import { RacePanel, crossReviewMenu } from "./raceUi";
-import { Customize } from "./Customize";
+import { Customize, type CustomizeTab } from "./Customize";
 import { Guard } from "./Guard";
 import { isArtifact, linkCommand } from "./links";
 import { Snake } from "./Snake";
@@ -135,7 +135,7 @@ export default function App() {
   /** Chats whose CLI said it updated itself and needs a restart. */
   const [updated, setUpdated] = useState<string[]>([]);
   // Right-click menu: items with an optional two-step confirm for destructive ones.
-  type MenuItem = { label: string; run: () => void; danger?: boolean; confirm?: string } | "sep";
+  type MenuItem = { label: string; run: () => void; danger?: boolean; confirm?: string; /** A line to read, not a button. */ note?: boolean } | "sep";
   const [ctx, setCtx] = useState<{ x: number; y: number; items: MenuItem[]; armed?: number } | null>(null);
   // The menu takes the keyboard while it's open, and gives it back.
   const menuRef = useRef<HTMLDivElement>(null);
@@ -176,16 +176,18 @@ export default function App() {
   const [activeWeb, setActiveWeb] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs());
   const [customize, setCustomize] = useState(false);
+  /** Which page of the Customize window to open on. */
+  const [customizeAt, setCustomizeAt] = useState<CustomizeTab>("looks");
   const [snake, setSnake] = useState(false);
   // Customize and Snake handle their own keys; the app's shortcuts stay out of the way.
   const customizeRef = useRef(false);
   const snakeRef = useRef(false);
   customizeRef.current = customize;
   snakeRef.current = snake;
-  const closeCustomize = useCallback(() => setCustomize(false), []);
+  const closeCustomize = useCallback(() => { setCustomize(false); setCustomizeAt("looks"); }, []);
   const closeSnake = useCallback(() => setSnake(false), []);
   useEffect(() => {
-    const h = () => setCustomize(true);
+    const h = (e: Event) => { setCustomizeAt((e as CustomEvent<CustomizeTab | undefined>).detail ?? "looks"); setCustomize(true); };
     const s = () => { setCustomize(false); setSnake(true); };
     // Any page can send you to one Settings section, closing the full-window pages on top.
     const st = (e: Event) => { showPage(null); setSettingsAt((e as CustomEvent<string>).detail); setSettings(true); };
@@ -568,10 +570,12 @@ export default function App() {
     },
     [refresh, say, showPage],
   );
-  /** Stop each updated chat and resume it, so the new CLI version loads with the conversation intact. */
+  const midTurn = (id: string) => { const c = snap?.chats.find((x) => x.id === id); return !!c && ["working", "waiting"].includes(statusOf(c)); };
+  /** Stop each updated chat that isn't in the middle of a turn and resume it, so the new CLI version loads with the conversation intact. */
   const restartUpdated = useCallback(async () => {
-    const ids = updated;
-    setUpdated([]);
+    const ids = updated.filter((id) => !midTurn(id));
+    if (!ids.length) return;
+    setUpdated((u) => u.filter((id) => !ids.includes(id)));
     for (const id of ids) {
       const done = new Promise<void>((res) => {
         const un = listen<{ id: string }>("chat-exit", (e) => { if (e.payload.id === id) { un.then((f) => f()); res(); } });
@@ -584,7 +588,7 @@ export default function App() {
     for (const id of ids) if (id !== last) await openChat(id, "resume");
     await openChat(last, "resume");
     say(ids.length > 1 ? `Restarted ${ids.length} chats on the new version` : "Restarted on the new version");
-  }, [updated, active, openChat, say]);
+  }, [updated, active, openChat, say, snap, hooked]);
 
   const openWeb = useCallback((profileId: string) => {
     wanted.current = null;
@@ -658,11 +662,12 @@ export default function App() {
   );
 
   const startNew = useCallback(
-    async (p0: Profile, folder: string, worktree: boolean, model: string | null = null, structured = false) => {
-      if (starting.current) return;
+    /** True once the chat is open. `route`: smart routing may pick another account. */
+    async (p0: Profile, folder: string, worktree: boolean, model: string | null = null, structured = false, route = true): Promise<boolean> => {
+      if (starting.current) return false;
       starting.current = true;
       try {
-        const p = await routeNewChat(p0, folder, model, profiles, say);
+        const p = route ? await routeNewChat(p0, folder, model, profiles, say) : p0;
         const chat = await api.createChat(p.id, folder, worktree, model);
         if (structured) await api.makeStructured(chat.id);
         setNewFor(null);
@@ -670,8 +675,10 @@ export default function App() {
         await refresh();
         starting.current = false;
         await openChat(chat.id, structured ? "view" : "fresh");
+        return true;
       } catch (err) {
         say(String(err));
+        return false;
       } finally {
         starting.current = false;
       }
@@ -679,23 +686,31 @@ export default function App() {
     [openChat, refresh, say, profiles],
   );
 
+  const picking = useRef(0);
   const pickProfile = useCallback(
     async (p: Profile) => {
       setNewFor(p);
+      // An answer for an account you've since left must not fill this one's list.
+      const mine = ++picking.current;
+      setFolderRows([]);
+      setFolders([]);
+      setModels(null);
       if (p.agent === "ssh") return;
-      if (p.agent === "chat") {
-        setModels(null);
-        try {
-          setModels(await api.models(p.provider ?? "openrouter"));
-        } catch (e) {
-          setModels([]);
-          say(String(e));
+      try {
+        if (p.agent === "chat") {
+          const list = await api.models(p.provider ?? "openrouter");
+          if (mine === picking.current) setModels(list);
+        } else {
+          const rows = await api.folderInfo(p.id);
+          if (mine !== picking.current) return;
+          // Already ordered: last used, then git projects, then by name.
+          setFolderRows(rows);
+          setFolders(rows.map((r) => r.path));
         }
-      } else {
-        const rows = await api.folderInfo(p.id);
-        // Already ordered: last used, then git projects, then by name.
-        setFolderRows(rows);
-        setFolders(rows.map((r) => r.path));
+      } catch (e) {
+        if (mine !== picking.current) return;
+        setModels([]);
+        say(String(e));
       }
     },
     [say],
@@ -703,7 +718,7 @@ export default function App() {
 
   const signIn = useCallback(
     async (p: Profile) => {
-      await startNew(p, p.allowedFolders[0] ?? "~", false);
+      if (!(await startNew(p, p.allowedFolders[0] ?? "~", false, null, false, false))) return;
       // Claude and Codex ask on first start in a fresh login folder; others use /login.
       say(p.agent === "claude" || p.agent === "codex"
         ? "Follow the sign-in in this chat · it's saved for next time"
@@ -711,30 +726,38 @@ export default function App() {
     },
     [startNew, say],
   );
+  /** The Terminal account, made the first time it's needed. */
+  const terminalAccount = useCallback(
+    async () => profiles.find((p) => p.agent === "shell") ?? (await api.addProfile({ name: "Terminal", group: "Terminal", agent: "shell", color: "#a1a1aa", isolated: false, allowedFolders: [] })),
+    [profiles],
+  );
   // Setup guide: run a command in a fresh Terminal chat once its shell is ready.
   const runInTerminal = useCallback(
     async (command: string) => {
-      const sh = profiles.find((p) => p.agent === "shell");
-      if (!sh) return say("No Terminal account. Add one in Settings → Accounts.");
       try {
+        const sh = await terminalAccount();
         const chat = await api.createChat(sh.id, "~", false);
         await refresh();
         await openChat(chat.id, "fresh");
         for (let i = 0; i < 50 && (await api.buffer(chat.id)).end === 0; i++) await new Promise((r) => setTimeout(r, 200));
         await new Promise((r) => setTimeout(r, 400));
         await api.write(chat.id, command + "\r");
-        say("Installing Claude Code · press Check again when it finishes");
+        say("Installing Claude Code · the setup guide comes back when it's done");
+        for (let i = 0; i < 120; i++) {
+          await new Promise((r) => setTimeout(r, 5000));
+          await api.rescanAgents();
+          if ((await refresh()).agentsFound?.claude) { setWelcome(true); return say("Claude Code is installed"); }
+        }
       } catch (e) {
         say(String(e));
       }
     },
-    [profiles, refresh, openChat, say],
+    [terminalAccount, refresh, openChat, say],
   );
   // ⌘T: a plain shell in the current chat's folder; adds the Terminal account the first time.
   const newTerminal = useCallback(async () => {
     try {
-      let sh = profiles.find((p) => p.agent === "shell");
-      if (!sh) sh = await api.addProfile({ name: "Terminal", group: "Terminal", agent: "shell", color: "#a1a1aa", isolated: false, allowedFolders: [] });
+      const sh = await terminalAccount();
       const cwd = snap?.chats.find((c) => c.id === activeRef.current)?.cwd || "~";
       const chat = await api.createChat(sh.id, cwd, false);
       await refresh();
@@ -742,7 +765,7 @@ export default function App() {
     } catch (e) {
       say(String(e));
     }
-  }, [profiles, snap, refresh, openChat, say]);
+  }, [terminalAccount, snap, refresh, openChat, say]);
   openRef.current = (id: string) => openChat(id);
 
   // Keep the visible terminals in sync with the active chat and the split partner.
@@ -982,7 +1005,7 @@ export default function App() {
           q.includes("/") && !(models ?? []).some((m) => m.id === q.trim())
             ? { id: "__model", label: q.trim(), hint: "use this model id", run: () => startNew(newFor, "", false, q.trim()) }
             : null,
-        footer: newFor.provider === "ollama" ? "Local models from Ollama" : "OpenRouter · free models are marked free",
+        footer: newFor.provider === "ollama" ? "Local models from Ollama" : `${providerName(newFor.provider)}${!newFor.provider || newFor.provider === "openrouter" ? " · free models are marked free" : ""}`,
       };
     }
     if (palette === "new" && newFor && newFor.agent === "ssh") {
@@ -1280,6 +1303,41 @@ export default function App() {
     const y = y0 + h > window.innerHeight - 8 ? Math.max(8, (r ? r.top - 4 : e.clientY) - h) : y0;
     setCtx({ x: Math.max(8, Math.min(r ? r.right - 240 : e.clientX, window.innerWidth - 260)), y, items });
   };
+  /** Right-click on the top bar: how much it shows. */
+  const barMenu = (): MenuItem[] => [
+    ...TOP_SETS.map((s) => ({ label: `${topSet(prefs) === s.id ? "✓ " : ""}${s.label} top bar`, run: () => savePrefs({ ...loadPrefs(), ...s.p }) })),
+    "sep",
+    { label: "Choose what's in it…", run: () => window.dispatchEvent(new CustomEvent("corral-customize", { detail: "topbar" })) },
+  ];
+  /** The header's "…": everything about this chat, so a simple bar never takes a feature away. */
+  const headMenu = (c: Chat, p: Profile): MenuItem[] => {
+    const claude = p.agent === "claude";
+    const x = context[c.id];
+    const t = tokens[c.id];
+    const facts = [
+      x ? `Context ${Math.min(100, Math.round((100 * x.used) / x.window))}% full` : "",
+      t ? `≈${dollars(cost(t))} at API prices` : "",
+    ].filter(Boolean).join(" · ");
+    const say1 = (text: string) => { send(c.id, text).catch((e) => say(String(e))); T.focus(c.id); };
+    return [
+      ...(facts ? [{ label: facts, run: () => {}, note: true }] : []),
+      ...(claude ? [
+        { label: "Model and permissions…", run: () => window.dispatchEvent(new CustomEvent("corral-model", { detail: c.id })) },
+        { label: c.structured ? "Show as terminal" : "Show as chat", run: () => switchView(c) },
+      ] : []),
+      ...(isModel(c) ? [] : [
+        { label: review ? "Hide changes" : "Show changes", run: () => commandRef.current?.("review") },
+        { label: "Add a pane to the grid", run: () => commandRef.current?.("split") },
+      ]),
+      ...(claude || p.agent === "codex" ? [{ label: "Undo a turn…", run: () => window.dispatchEvent(new CustomEvent("corral-undo", { detail: c.id })) }] : []),
+      ...(claude && !c.structured && running.has(c.id) && hooked[c.id]?.state === "idle"
+        ? ["sep" as const, ...NEXT_STEPS.map((s) => ({ label: `Tell it: ${s.label}`, run: () => say1(s.text) }))]
+        : []),
+      ...(AUTO_AGENTS.has(p.agent) ? ["sep" as const, ...autoMenu(autoDeps, c, p.agent).filter((i) => i !== "sep")] : []),
+      "sep",
+      { label: "Simplify or change this bar…", run: () => window.dispatchEvent(new CustomEvent("corral-customize", { detail: "topbar" })) },
+    ];
+  };
   const chatMenu = (c: Chat): MenuItem[] => {
     const live = running.has(c.id) || streaming.has(c.id);
     return [
@@ -1404,7 +1462,7 @@ export default function App() {
         <Tour ready={!!snap && !welcome} />
         <ErrorReport />
         {snap && <Intro agents={snap.agents.filter((a) => a.installed && a.id !== "shell" && a.id !== "chat").map((a) => a.id)} enabled={prefs.motion} />}
-        <header className="bar" data-tauri-drag-region>
+        <header className="bar" data-tauri-drag-region onContextMenu={(e) => openMenu(e, barMenu())}>
           {settings ? (
             <><span className="t" data-tauri-drag-region>Settings</span><span className="grow" data-tauri-drag-region /></>
           ) : newsOpen || brainOpen ? (
@@ -1441,12 +1499,9 @@ export default function App() {
                 onNextStep={(text) => { send(activeChat.id, text).catch((e) => say(String(e))); T.focus(activeChat.id); }}
                 onStopRun={() => api.stopRun(activeChat.id).then(refresh).catch((e) => say(String(e)))}
                 onAutoMenu={(e) => openMenu(e, autoMenu(autoDeps, activeChat, activeProfile.agent).filter((x) => x !== "sep"))}
-                onMore={(e) => openMenu(e, [
-                  ...(activeProfile.agent === "claude" ? [{ label: activeChat.structured ? "Show as terminal" : "Show as chat", run: () => switchView(activeChat) }] : []),
-                  ...(activeProfile.agent === "claude" || activeProfile.agent === "codex" ? [{ label: "Undo a turn…", run: () => window.dispatchEvent(new CustomEvent("corral-undo", { detail: activeChat.id })) }] : []),
-                  ...(isModel(activeChat) ? [] : [{ label: "Add a pane to the grid", run: () => commandRef.current?.("split") }, { label: review ? "Hide changes" : "Show changes", run: () => commandRef.current?.("review") }]),
-                  ...(AUTO_AGENTS.has(activeProfile.agent) ? ["sep" as const, ...autoMenu(autoDeps, activeChat, activeProfile.agent).filter((x) => x !== "sep")] : []),
-                ])}
+                onMore={(e) => openMenu(e, headMenu(activeChat, activeProfile))}
+                hide={prefs.topHide}
+                quiet={prefs.topQuiet}
                 onCommand={(id) => commandRef.current?.(id)}
               /></Guard>
           ) : (
@@ -1465,6 +1520,7 @@ export default function App() {
               onSearch={() => commandRef.current?.("jump")}
               onNext={() => commandRef.current?.("next")}
               hide={prefs.topHide}
+              quiet={prefs.topQuiet}
             />
           )}
         </header>
@@ -1483,6 +1539,7 @@ export default function App() {
             openChat={openChat}
             refresh={refresh}
             say={say}
+            brief={prefs.topHide.includes("turn")}
           />
         )}
         <div className="stage-wrap" ref={wrapRef}>
@@ -1534,16 +1591,14 @@ export default function App() {
               onRedo={(text) => {
                 const id = reviewing;
                 const idle = hooked[id]?.state === "idle" && running.has(id);
-                (idle ? api.sendPrompt(id, text) : api.queuePrompt(id, text))
-                  .then(() => { say(idle ? "Sent your redo notes to the agent" : "Redo notes queued for when the agent is free"); refresh(); })
-                  .catch((e) => say(String(e)));
+                return (idle ? api.sendPrompt(id, text) : api.queuePrompt(id, text))
+                  .then(() => { say(idle ? "Sent your redo notes to the agent" : "Redo notes queued for when the agent is free"); refresh(); });
               }}
               onComments={(list) => {
                 const id = reviewing;
                 const idle = hooked[id]?.state === "idle" && running.has(id);
-                prflowApi.sendComments(id, list, !idle)
-                  .then(() => { say(idle ? "Sent your review comments to the agent" : "Review comments queued for when the agent is free"); refresh(); })
-                  .catch((e) => say(String(e)));
+                return prflowApi.sendComments(id, list, !idle)
+                  .then(() => { say(idle ? "Sent your review comments to the agent" : "Review comments queued for when the agent is free"); refresh(); });
               }}
               onApplied={(r) => {
                 say(`Kept ${r.kept}, reverted ${r.reverted}${r.untouched ? `, ${r.untouched} left as is` : ""}`);
@@ -1583,6 +1638,7 @@ export default function App() {
           )}
           {!settings && !activeChat && !activeWeb && snap && (
             <Guard name="Home"><Home
+              hide={prefs.homeHide}
               snap={snap}
               profiles={profiles}
               usage={usage}
@@ -1701,18 +1757,18 @@ export default function App() {
           </div>,
         )}
 
-        <footer className="status">
+        {prefs.statusLine && <footer className="status">
           <span className={counts.working ? "s-working" : ""}>{counts.working} working</span>
           <span className={counts.waiting ? "s-waiting" : ""}>{counts.waiting} waiting</span>
           <span className={counts.done ? "s-done" : ""}>{counts.done} to check</span>
           <span>{counts.idle} idle</span>
           <span className="spacer" />
           <span className="dim">⌘K jump · ⌘N new · ⌘J next · ⌘W archive</span>
-        </footer>
+        </footer>}
       </main>
 
       <InputLayer onToast={say} />
-      {customize && <Guard name="Customize" onClose={closeCustomize}><Customize onClose={closeCustomize} /></Guard>}
+      {customize && <Guard name="Customize" onClose={closeCustomize}><Customize start={customizeAt} onClose={closeCustomize} /></Guard>}
       {snake && <Guard name="Snake" onClose={closeSnake}><Snake onClose={closeSnake} /></Guard>}
       {palette && (
         <Palette
@@ -1732,6 +1788,8 @@ export default function App() {
             {ctx.items.map((it, i) =>
               it === "sep" ? (
                 <div key={i} className="ctx-sep" role="separator" />
+              ) : it.note ? (
+                <div key={i} className="ctx-note">{it.label}</div>
               ) : (
                 <button
                   key={i}
@@ -1761,8 +1819,8 @@ export default function App() {
       <AwayCard hidden={welcome} onOpenChat={(id) => { openChat(id); }} />
       {updated.length > 0 && (
         <div className="upd-bar">
-          <span>Agent update installed{updated.length > 1 ? ` in ${updated.length} chats` : ""}</span>
-          <button className="upd-go" onClick={restartUpdated}>Restart to update</button>
+          <span>{updated.every(midTurn) ? "Agent update ready · restart when this turn ends" : `Agent update installed${updated.length > 1 ? ` in ${updated.length} chats` : ""}${updated.some(midTurn) ? " · working ones wait" : ""}`}</span>
+          <button className="upd-go" disabled={updated.every(midTurn)} onClick={restartUpdated}>Restart to update</button>
           <button className="upd-x" title="Later" onClick={() => setUpdated([])}>×</button>
         </div>
       )}

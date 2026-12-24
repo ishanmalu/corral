@@ -20,16 +20,11 @@ import { TeamCard } from "./raceUi";
 import { CommandsSettings, LeanSettingsCard } from "./leanUi";
 import { UnattendedSettings } from "./awayUi";
 import { usePage } from "./usePage";
+import { useArm } from "./useArm";
+import { useKept } from "./useKept";
 
-// Accounts first: it's where you start. Planned sections (see PLANNED) stay out of
-// the menu until they do something.
+// Accounts first: it's where you start.
 const SECTIONS = ["Accounts", "Menu bar", "Models", "Agents", "Lean", "Unattended", "Commands", "Extensions", "Appearance", "Phone", "Data", "System"];
-const PLANNED: Record<string, string> = {
-
-  Work: "Branch naming and finish flow · planned (⌥↵ already opens a chat in its own worktree)",
-
-  Integrations: "GitHub, push, editor · planned",
-};
 const KEYWORDS: Record<string, string> = {
   Unattended: "keep awake sleep caffeinate safe commands allow ask rules permissions approvals",
   "Menu bar": "menu bar tray top bar usage panel status percent limits compact style text icon forecast runs out hidden accounts",
@@ -75,7 +70,7 @@ export function Settings(props: Props) {
   usePage(page, false);
   const shown = SECTIONS.filter(
     (s) => {
-      const hay = (s + " " + (PLANNED[s] ?? "") + " " + (KEYWORDS[s] ?? "")).toLowerCase();
+      const hay = (s + " " + (KEYWORDS[s] ?? "")).toLowerCase();
       return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
     },
   );
@@ -122,13 +117,8 @@ export function Settings(props: Props) {
           <Appearance />
         ) : section === "Phone" ? (
           <PhoneSettings onError={props.onError} />
-        ) : section === "Data" ? (
-          <Data onChange={props.onChange} onError={props.onError} />
         ) : (
-          <div className="s-sec">
-            <h2>{section}</h2>
-            <p className="dim">{PLANNED[section]}</p>
-          </div>
+          <Data onChange={props.onChange} onError={props.onError} />
         )}
       </div>
     </div>
@@ -178,7 +168,8 @@ interface Draft {
 const blank = (): Draft => ({ name: "", group: "Personal", agent: "claude", color: COLORS[0], isolated: true, folders: "", provider: "openrouter" });
 
 function Accounts({ snap, usage, onChange, onSignIn, onError }: Props) {
-  const [draft, setDraft] = useState<Draft | null>(null);
+  // Kept: Escape closes Settings, not what you were writing.
+  const [draft, setDraft] = useKept<Draft | null>("settings:account", null);
   const [armed, setArmed] = useState<string | null>(null);
   const groups = [...new Set(snap.profiles.map((p) => p.group))];
   const runningProfiles = new Set(snap.chats.filter((c) => snap.running.includes(c.id)).map((c) => c.profileId));
@@ -223,6 +214,7 @@ function Accounts({ snap, usage, onChange, onSignIn, onError }: Props) {
     }
   };
 
+  const chatsOf = (p: Profile) => snap.chats.filter((c) => c.profileId === p.id).length;
   const remove = async (p: Profile) => {
     if (armed !== p.id) {
       setArmed(p.id);
@@ -330,7 +322,7 @@ function Accounts({ snap, usage, onChange, onSignIn, onError }: Props) {
                   onClick={() => remove(p)}
                   onBlur={() => setArmed(null)}
                 >
-                  {armed === p.id ? "Confirm delete" : "Delete"}
+                  {armed === p.id ? (chatsOf(p) ? `Delete it and its ${chatsOf(p)} chat${chatsOf(p) === 1 ? "" : "s"}?` : "Confirm delete") : "Delete"}
                 </button>
               </span>
             </div>
@@ -450,6 +442,7 @@ function Accounts({ snap, usage, onChange, onSignIn, onError }: Props) {
 }
 
 function Models({ onError, onChange }: { onError: (m: string) => void; onChange: () => Promise<unknown> }) {
+  const [armed, arm] = useArm();
   const [status, setStatus] = useState<Record<string, boolean> | null>(null);
   const [key, setKey] = useState("");
   const [orModels, setOrModels] = useState<ModelInfo[] | null>(null);
@@ -521,13 +514,14 @@ function Models({ onError, onChange }: { onError: (m: string) => void; onChange:
           <button className="btn primary" disabled={!key.trim() || busy} onClick={saveKey}>Save</button>
           {status?.openrouter && (
             <button
-              className="btn"
+              className={"btn" + (armed ? " danger" : "")}
               onClick={async () => {
+                if (!arm("key")) return;
                 await api.deleteKey("openrouter").catch((e) => onError(String(e)));
                 await load();
               }}
             >
-              Remove
+              {armed ? "Remove the key?" : "Remove"}
             </button>
           )}
         </div>
@@ -582,15 +576,15 @@ function Agents({ snap, onChange }: { snap: Snapshot; onChange: () => Promise<un
           <div className="lbl">
             <span>Folders</span>
             <div className="seg">
-              <button className={snap.claude.trustFolders ? "on" : ""} onClick={() => api.setClaudePrefs({ ...snap.claude, trustFolders: true }).then(onChangeAgents)}>Trust automatically</button>
-              <button className={!snap.claude.trustFolders ? "on" : ""} onClick={() => api.setClaudePrefs({ ...snap.claude, trustFolders: false }).then(onChangeAgents)}>Ask each time</button>
+              <button className={snap.claude.trustFolders ? "on" : ""} aria-pressed={!!(snap.claude.trustFolders)} onClick={() => api.changeClaudePrefs(() => ({ trustFolders: true })).then(onChangeAgents)}>Trust automatically</button>
+              <button className={!snap.claude.trustFolders ? "on" : ""} aria-pressed={!!(!snap.claude.trustFolders)} onClick={() => api.changeClaudePrefs(() => ({ trustFolders: false })).then(onChangeAgents)}>Ask each time</button>
             </div>
           </div>
           <div className="lbl">
             <span>Actions</span>
             <div className="seg">
               {[["default", "Ask each time"], ["acceptEdits", "Accept edits"], ["auto", "Auto"], ["bypassPermissions", "Never ask"]].map(([id, label]) => (
-                <button key={id} className={(snap.claude.permissionMode === id ? "on" : "") + (id === "bypassPermissions" ? " risky" : "")} onClick={() => api.setClaudePrefs({ ...snap.claude, permissionMode: id }).then(onChangeAgents)}>
+                <button key={id} className={(snap.claude.permissionMode === id ? "on" : "") + (id === "bypassPermissions" ? " risky" : "")} onClick={() => api.changeClaudePrefs(() => ({ permissionMode: id })).then(onChangeAgents)}>
                   {label}
                 </button>
               ))}
@@ -645,7 +639,7 @@ function Agents({ snap, onChange }: { snap: Snapshot; onChange: () => Promise<un
 
 function Extensions({ snap, onChange, onError }: { snap: Snapshot; onChange: () => Promise<unknown>; onError: (m: string) => void }) {
   const accounts = sortProfiles(snap.profiles).filter((p) => p.agent === "claude" || p.agent === "codex");
-  const [draft, setDraft] = useState<{ name: string; kind: "local" | "remote"; command: string; args: string; url: string; env: string } | null>(null);
+  const [draft, setDraft] = useKept<{ name: string; kind: "local" | "remote"; command: string; args: string; url: string; env: string } | null>("settings:mcp", null);
   const [armed, setArmed] = useState<string | null>(null);
 
   const save = async () => {
@@ -738,8 +732,8 @@ function Extensions({ snap, onChange, onError }: { snap: Snapshot; onChange: () 
           <div className="lbl">
             <span>Type</span>
             <div className="seg">
-              <button className={draft.kind === "local" ? "on" : ""} onClick={() => setDraft({ ...draft, kind: "local" })}>Local command</button>
-              <button className={draft.kind === "remote" ? "on" : ""} onClick={() => setDraft({ ...draft, kind: "remote" })}>Remote URL</button>
+              <button className={draft.kind === "local" ? "on" : ""} aria-pressed={!!(draft.kind === "local")} onClick={() => setDraft({ ...draft, kind: "local" })}>Local command</button>
+              <button className={draft.kind === "remote" ? "on" : ""} aria-pressed={!!(draft.kind === "remote")} onClick={() => setDraft({ ...draft, kind: "remote" })}>Remote URL</button>
             </div>
           </div>
           {draft.kind === "local" ? (
@@ -768,6 +762,7 @@ function Extensions({ snap, onChange, onError }: { snap: Snapshot; onChange: () 
 }
 
 function Appearance() {
+  const [armed, arm] = useArm();
   const [p, set] = useLivePrefs();
   const accents = ["#7c9cff", "#d97757", "#10a37f", "#b28cff", "#6cc7d9", "#f2b56b", "#e07a9a", "#e7e7ea"];
   const seg = <K extends keyof Prefs>(key: K, opts: [Prefs[K], string][]) => (
@@ -858,7 +853,7 @@ function Appearance() {
       <PolishSettings />
 
       <div className="form-acts" style={{ marginTop: 14 }}>
-        <button className="btn" onClick={() => set(DEFAULT_PREFS)}>Reset to defaults</button>
+        <button className={"btn" + (armed ? " danger" : "")} onClick={() => { if (arm("reset")) set(DEFAULT_PREFS); }}>{armed ? "Reset your whole look?" : "Reset to defaults"}</button>
       </div>
     </div>
   );
@@ -984,6 +979,7 @@ function System({ onError }: { onError: (m: string) => void }) {
 
 /** Keys for the big labs and any OpenAI-compatible server (LM Studio, vLLM, Together, Fireworks…). */
 function DirectKeys({ status, reload, onError }: { status: Record<string, boolean> | null; reload: () => Promise<void> | void; onError: (e: string) => void }) {
+  const [armed, arm] = useArm();
   const [vals, setVals] = useState<Record<string, string>>({});
   const [url, setUrl] = useState("");
   const rows = [
@@ -1007,7 +1003,7 @@ function DirectKeys({ status, reload, onError }: { status: Record<string, boolea
             onChange={(e) => setVals({ ...vals, [r.id]: e.target.value })}
             onKeyDown={(e) => e.key === "Enter" && (vals[r.id] ?? "").trim() && save(r.id)} />
           <button className="btn" disabled={!(vals[r.id] ?? "").trim()} onClick={() => save(r.id)}>Save</button>
-          {status?.[r.id] && <button className="btn" onClick={async () => { await api.deleteKey(r.id).catch((e) => onError(String(e))); await reload(); }}>Remove</button>}
+          {status?.[r.id] && <button className={"btn" + (armed === r.id ? " danger" : "")} onClick={async () => { if (!arm(r.id)) return; await api.deleteKey(r.id).catch((e) => onError(String(e))); await reload(); }}>{armed === r.id ? "Remove the key?" : "Remove"}</button>}
         </div>
       ))}
       <SpendCaps />

@@ -1,6 +1,7 @@
 // Settings → Phone (phone companion server) and Settings → Data → Share settings.
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { useArm } from "./useArm";
 import { WebhookSettings } from "./WebhookSettings";
 
 export interface PhoneDevice {
@@ -45,6 +46,7 @@ const ago = (ms: number) => {
 };
 
 export function PhoneSettings({ onError }: { onError: (m: string) => void }) {
+  const [armed, arm] = useArm();
   const [s, setS] = useState<PhoneStatus | null>(null);
   const [bind, setBind] = useState("");
   const [port, setPort] = useState("");
@@ -98,8 +100,8 @@ export function PhoneSettings({ onError }: { onError: (m: string) => void }) {
           <div className="lbl">
             <span>Server</span>
             <div className="seg">
-              <button className={s.enabled ? "on" : ""} onClick={() => apply(true)}>On</button>
-              <button className={!s.enabled ? "on" : ""} onClick={() => apply(false)}>Off</button>
+              <button className={s.enabled ? "on" : ""} aria-pressed={!!(s.enabled)} onClick={() => apply(true)}>On</button>
+              <button className={!s.enabled ? "on" : ""} aria-pressed={!!(!s.enabled)} onClick={() => apply(false)}>Off</button>
             </div>
           </div>
           <label className="lbl">
@@ -145,7 +147,7 @@ export function PhoneSettings({ onError }: { onError: (m: string) => void }) {
           <div key={d.id} className="arch-row">
             <span className="arch-t">{d.name}</span>
             <span className="dim small arch-p">paired {ago(d.pairedAt)} · seen {ago(d.lastSeen)}</span>
-            <button className="btn" onClick={() => act(() => phoneApi.revoke(d.id), `${d.name} unpaired`)}>Revoke</button>
+            <button className={"btn" + (armed === d.id ? " danger" : "")} onClick={() => { if (arm(d.id)) act(() => phoneApi.revoke(d.id), `${d.name} unpaired`); }}>{armed === d.id ? "Unpair it?" : "Revoke"}</button>
           </div>
         ))}
       </div>

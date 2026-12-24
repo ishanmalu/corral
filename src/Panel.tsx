@@ -9,6 +9,7 @@ import { ago, clockTime, eta, evenMark, parseUsage, SESSION_MS, STALE_MS, until,
 import { sortProfiles } from "./App";
 import { PlanBadge, usePlans } from "./automationUi";
 import type { PlanStatus } from "./api";
+import { useArm } from "./useArm";
 import { DEFAULT_TRAY, loadTray, onTrayChange, type TrayPrefs } from "./trayPrefs";
 
 // Accounts whose plan limits Corral can read.
@@ -96,7 +97,7 @@ export function Panel() {
       if (e.key === "Escape") getCurrentWindow().hide().catch(() => {});
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       if (e.key === "r" && !e.metaKey && !typing) refresh();
-      if (e.key === "Enter") api.panelOpen().catch(() => {});
+      if (e.key === "Enter" && !typing && !(e.target instanceof HTMLButtonElement)) api.panelOpen().catch(() => {});
     };
     window.addEventListener("keydown", keys);
     // Countdowns and "updated" times stay current while the panel is open.
@@ -171,6 +172,7 @@ export const PanelView = forwardRef<HTMLDivElement, ViewProps>(function PanelVie
   const latest = Math.max(0, ...accounts.map((p) => usage[p.id]?.at ?? 0));
   const paused = chats.filter((c) => !c.archived && c.auto?.resumeAt).length;
   const plans = usePlans();
+  const [armed, arm] = useArm();
   return (
     <div className={`panel ${prefs.compact ? "pn-compact" : ""}`} ref={ref}>
       <div className="pn-head">
@@ -245,7 +247,7 @@ export const PanelView = forwardRef<HTMLDivElement, ViewProps>(function PanelVie
         )}
         <button className="pn-btn pn-icon" onClick={() => api.panelOpen("settings:Menu bar")} title="Customize the menu bar" aria-label="Customize the menu bar">⚙</button>
         <button className="pn-btn primary" onClick={() => api.panelOpen()}>Open Corral</button>
-        <button className="pn-btn" onClick={() => api.quitAll()} title="Quit Corral and stop agents">Quit</button>
+        <button className={"pn-btn" + (armed ? " danger" : "")} onClick={() => { if (arm("quit")) api.quitAll(); }} title="Quit Corral and stop agents">{armed ? "Stop agents and quit?" : "Quit"}</button>
       </div>
     </div>
   );

@@ -37,6 +37,9 @@ export default function TaskBoard(props: TaskBoardProps) {
   const [b, setB] = useState<Board | null>(null);
   const [err, setErr] = useState("");
   const [draft, setDraft] = useKept<Draft | null>("task", null);
+  /** Closed without saving or cancelling: it comes back the next time you open that task (or a new one). */
+  const [parked, setParked] = useKept<Draft | null>("task:parked", null);
+  const park = () => { setParked(draft); setDraft(null); };
   const [focus, setFocus] = useState<string | null>(null);
   const [armed, arm] = useArm();
   const root = useRef<HTMLDivElement>(null);
@@ -84,7 +87,7 @@ export default function TaskBoard(props: TaskBoardProps) {
     else if (t.chatId) props.onOpenChat(t.chatId);
   };
   const edit = (t?: Task) =>
-    setDraft(t ? { id: t.id, title: t.title, prompt: t.prompt, folder: t.folder, agent: t.agent, check: t.check ?? "" } : { title: "", prompt: "", folder: props.folders[0] ?? "", agent: "claude", check: "" });
+    setDraft(parked && parked.id === t?.id ? parked : t ? { id: t.id, title: t.title, prompt: t.prompt, folder: t.folder, agent: t.agent, check: t.check ?? "" } : { title: "", prompt: "", folder: props.folders[0] ?? "", agent: "claude", check: "" });
   const remove = (t: Task) => {
     if (arm(t.id)) act(api.remove(t.id), "Task deleted");
   };
@@ -158,6 +161,7 @@ export default function TaskBoard(props: TaskBoardProps) {
     try {
       const t = await api.save({ ...draft, check: draft.check || null });
       setDraft(null);
+      setParked(null);
       setFocus(t.id);
       await load();
     } catch (e) {
@@ -287,13 +291,13 @@ export default function TaskBoard(props: TaskBoardProps) {
         ↑↓←→ move focus · ⇧← ⇧→ move card · ↵ start / open · E edit · ⌫ delete · D done · M merge &amp; done · drag cards between columns
       </footer>
       {draft && (
-        <div className="tkb-scrim" onMouseDown={(e) => e.target === e.currentTarget && setDraft(null)}>
+        <div className="tkb-scrim" onMouseDown={(e) => e.target === e.currentTarget && park()}>
           <form
             className="tkb-form"
             aria-label={draft.id ? "Edit task" : "New task"}
             onSubmit={(e) => { e.preventDefault(); save(); }}
             onKeyDown={(e) => {
-              if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setDraft(null); }
+              if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); park(); }
               if (e.key === "Enter" && e.metaKey) { e.preventDefault(); save(); }
             }}
           >
@@ -315,7 +319,7 @@ export default function TaskBoard(props: TaskBoardProps) {
             </div>
             <p className="tkb-dim">Runs in its own git worktree on the {draft.agent === "codex" ? "Codex" : "Claude"} account with the most room.</p>
             <div className="tkb-acts end">
-              <button type="button" className="tkb-btn" onClick={() => setDraft(null)}>Cancel</button>
+              <button type="button" className="tkb-btn" onClick={() => { setDraft(null); setParked(null); }}>Cancel</button>
               <button type="submit" className="tkb-btn tkb-primary">Save<kbd>⌘↵</kbd></button>
             </div>
           </form>

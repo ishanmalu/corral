@@ -1,6 +1,7 @@
 // The top-right of the main window: live activity, what needs you, the next
 // limit reset, and the usage rings with a hover card per account.
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import type { Profile, Snapshot } from "./api";
 import { topRings, type RingData } from "./Home";
 import { PixelLogo, logoFor } from "./Logo";
@@ -21,6 +22,8 @@ export function TopBar(props: {
   onNext: () => void;
   /** Parts turned off in Customize › Top bar. */
   hide?: string[];
+  /** Leave out counters that are at zero. */
+  quiet?: boolean;
 }) {
   const { snap, profiles, usage } = props;
   const [card, setCard] = useState(false);
@@ -35,7 +38,7 @@ export function TopBar(props: {
   const show = (id: string) => !props.hide?.includes(id);
   return (
     <div className="tb">
-      {show("activity") && <button className={"tb-act" + (props.working ? " on" : "")} onClick={props.onNext} title={props.working ? `${props.working} working · ⌘J jumps to the next one that needs you` : "Nothing running"}>
+      {show("activity") && (!props.quiet || props.working > 0) && <button className={"tb-act" + (props.working ? " on" : "")} onClick={props.onNext} title={props.working ? `${props.working} working · ⌘J jumps to the next one that needs you` : "Nothing running"}>
         <span className="eq" aria-hidden>
           <i />
           <i />
@@ -50,7 +53,7 @@ export function TopBar(props: {
         </span>
       )}
 
-      {show("inbox") && <button className={"tb-icon" + (inbox ? " hot" : "")} onClick={props.onInbox} title={`Inbox (⌘⇧J)${inbox ? ` · ${props.needYou} need you · ${props.paused} paused` : " · all clear"}`} aria-label="Inbox">
+      {show("inbox") && (!props.quiet || inbox > 0) && <button className={"tb-icon" + (inbox ? " hot" : "")} onClick={props.onInbox} title={`Inbox (⌘⇧J)${inbox ? ` · ${props.needYou} need you · ${props.paused} paused` : " · all clear"}`} aria-label="Inbox">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
           <path d="M2 9.5 4 3h8l2 6.5V13H2z" />
           <path d="M2 9.5h3.5l1 1.5h3l1-1.5H14" />
@@ -71,7 +74,8 @@ export function TopBar(props: {
             <Gauge key={r.agent} r={r} />
           ))}
         </button>
-        {card && accounts.length > 0 && (
+        {/* On the page itself: the bar clips what hangs out of it. */}
+        {card && accounts.length > 0 && createPortal(
           <div className="tb-card" role="tooltip">
             <div className="tb-card-h">Limits</div>
             {accounts.map((p) => (
@@ -86,7 +90,8 @@ export function TopBar(props: {
                 {usage[p.id]?.modelWeekly && <Bar label={usage[p.id]!.modelWeekly!.name} w={usage[p.id]?.modelWeekly} period={WEEK_MS} />}
               </div>
             ))}
-          </div>
+          </div>,
+          document.body,
         )}
       </span>}
     </div>

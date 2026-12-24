@@ -38,6 +38,7 @@ mod session;
 mod store;
 mod structured;
 pub mod tasks;
+pub mod screen;
 pub mod search;
 pub mod dash;
 pub mod brain;
@@ -126,12 +127,51 @@ fn trust_folder(config_dir: Option<&str>, dir: &std::path::Path) {
     }
 }
 
-/// The project brings its own Claude settings or MCP servers (from `dir` up to its repo's top
-/// folder). Those can run commands, so Claude's trust question must come from Claude.
-fn brings_settings(dir: &std::path::Path) -> bool {
-    let has = |d: &std::path::Path| [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"].iter().any(|f| d.join(f).symlink_metadata().is_ok());
+/// `dir` up to its repo's top folder.
+fn project_dirs(dir: &std::path::Path) -> Vec<&std::path::Path> {
     let top = dir.ancestors().find(|d| d.join(".git").exists()).unwrap_or(dir);
-    dir.ancestors().take_while(|d| d.starts_with(top)).any(has)
+    dir.ancestors().take_while(|d| d.starts_with(top)).collect()
+}
+
+/// The project brings its own Claude setup: settings, hooks, plugins, subagents or MCP servers.
+/// Those can run commands, so Claude's trust question must come from Claude. What sits in your home
+/// folder is your own setup, not a project's.
+fn brings_settings(dir: &std::path::Path) -> bool {
+    let home = dirs::home_dir();
+    project_dirs(dir).iter().filter(|d| home.as_deref() != Some(**d)).any(|d| [".claude", ".mcp.json"].iter().any(|f| d.join(f).symlink_metadata().is_ok()))
+}
+
+/// You already said yes to Claude's trust question for this folder or one above it, on this login
+/// (Claude looks upwards too).
+fn trusted(config_dir: Option<&str>, dir: &std::path::Path) -> bool {
+    let Some(path) = config_dir.map(|d| PathBuf::from(d).join(".claude.json")).or_else(|| dirs::home_dir().map(|h| h.join(".claude.json"))) else { return false };
+    let Some(v) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return false };
+    let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    [dir, real.as_path()].iter().flat_map(|d| d.ancestors()).any(|d| v["projects"][d.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true)
+}
+
+/// Every Claude file in worktree `dir` is the same, byte for byte, in the project it was made from.
+fn same_setup(dir: &std::path::Path, origin: &std::path::Path) -> bool {
+    fn same(a: &std::path::Path, b: &std::path::Path) -> bool {
+        let Ok(m) = a.symlink_metadata() else { return true };
+        if m.is_dir() {
+            let Ok(list) = std::fs::read_dir(a) else { return false };
+            return list.flatten().all(|e| same(&e.path(), &b.join(e.file_name())));
+        }
+        m.is_file() && b.symlink_metadata().is_ok_and(|x| x.is_file() && x.len() == m.len()) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+    }
+    let (from, to) = (project_dirs(dir), project_dirs(origin));
+    let (Some(from_top), Some(to_top)) = (from.last(), to.last()) else { return false };
+    from.iter().all(|d| {
+        let at = d.strip_prefix(from_top).map(|r| to_top.join(r)).unwrap_or_default();
+        [".claude", ".mcp.json"].iter().all(|f| same(&d.join(f), &at.join(f)))
+    })
+}
+
+/// Whether Claude may run the project's own setup: it has none, or you trusted it, here or in the
+/// project this worktree was made from.
+fn setup_ok(config_dir: Option<&str>, dir: &std::path::Path, origin: Option<&str>) -> bool {
+    !brings_settings(dir) || trusted(config_dir, dir) || origin.map(std::path::Path::new).is_some_and(|o| trusted(config_dir, o) && same_setup(dir, o))
 }
 
 /// One attempt: Some(true) done (or nothing to do), Some(false) file changed meanwhile, None give up.
@@ -379,11 +419,29 @@ fn newest_jsonl(dir: &std::path::Path, depth: u8) -> Option<(std::time::SystemTi
     best
 }
 
+/// The newest log, without walking years of them every 20 seconds: all of them every five minutes,
+/// in between only the last one found and today's folder.
+fn newest_log(sessions: &std::path::Path) -> Option<PathBuf> {
+    type Seen = HashMap<PathBuf, (std::time::Instant, PathBuf)>;
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let seen = || SEEN.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let last = seen().get(sessions).cloned();
+    if let Some((_, p)) = last.filter(|(at, _)| at.elapsed().as_secs() < 300) {
+        let day = newest_jsonl(&sessions.join(chrono::Local::now().format("%Y/%m/%d").to_string()), 0);
+        if let Ok(t) = p.metadata().and_then(|m| m.modified()) {
+            return Some(day.filter(|d| d.0 > t).map_or(p, |d| d.1));
+        }
+    }
+    let (_, p) = newest_jsonl(sessions, 4)?;
+    seen().insert(sessions.into(), (std::time::Instant::now(), p.clone()));
+    Some(p)
+}
+
 /// Codex's latest `rate_limits` (from its own log), as status-line style JSON
 /// the UI already understands. Reads only the tail of the file.
 fn codex_usage(sessions: &std::path::Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let (_, path) = newest_jsonl(sessions, 4)?;
+    let path = newest_log(sessions)?;
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
@@ -398,12 +456,15 @@ fn codex_usage_from(text: &str) -> Option<String> {
     let rest = &text[at + "\"rate_limits\"".len()..];
     let rest = rest.trim_start().strip_prefix(':')?;
     let rl: serde_json::Value = serde_json::Deserializer::from_str(rest).into_iter().next()?.ok()?;
+    // "Resets in 300 seconds" counts from when that line was written, not from now.
+    let line = text[..at].rsplit('\n').next().unwrap_or("");
+    let written = line.split_once("\"timestamp\":\"").and_then(|(_, r)| chrono::DateTime::parse_from_rfc3339(r.split('"').next()?).ok()).map(|d| d.timestamp().max(0) as u64).unwrap_or(now() / 1000);
     let mut out = serde_json::Map::new();
     for key in ["primary", "secondary"] {
         let w = &rl[key];
         let Some(used) = w["used_percent"].as_f64() else { continue };
         let mins = w["window_minutes"].as_u64().unwrap_or(if key == "primary" { 300 } else { 10080 });
-        let resets = w["resets_at"].as_u64().or_else(|| w["resets_in_seconds"].as_u64().map(|s| now() / 1000 + s));
+        let resets = w["resets_at"].as_u64().or_else(|| w["resets_in_seconds"].as_u64().map(|s| written + s));
         let name = if mins <= 24 * 60 { "five_hour" } else { "seven_day" };
         out.insert(name.into(), serde_json::json!({ "used_percentage": used, "resets_at": resets }));
     }
@@ -1071,7 +1132,7 @@ impl Core {
             if let Some(m) = chat.agent_model.as_ref().filter(|m| valid_model(m)) {
                 args.extend(["--model".into(), m.clone()]);
             }
-            if prefs.trust_folders && !brings_settings(&cwd) {
+            if prefs.trust_folders && setup_ok(prof.config_dir.as_deref(), &cwd, chat.origin.as_deref()) {
                 trust_folder(prof.config_dir.as_deref(), &cwd);
             }
         }
@@ -1450,6 +1511,10 @@ impl Core {
                 guard::check(&db, &prof, chat.origin.as_deref().unwrap_or(&chat.cwd))?;
                 (prof, chat.clone(), PathBuf::from(&chat.cwd))
             };
+            // Chat view has no trust question of its own: Claude would run the project's hooks unasked.
+            if !setup_ok(prof.config_dir.as_deref(), &cwd, chat.origin.as_deref()) {
+                return Err("This project comes with its own Claude setup, which can run commands. Switch this chat to the terminal and answer Claude's trust question once. Then chat view works.".into());
+            }
             let resume = chat.has_conversation && chat.agent_session.is_some();
             let session = chat.agent_session.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let program = env::which("claude").ok_or("Claude Code isn't installed.")?;
@@ -2166,16 +2231,35 @@ mod tests {
         // Outside the repo: not this project's.
         std::fs::write(top.join(".mcp.json"), "{}").unwrap();
         assert!(!brings_settings(&sub));
-        for f in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
+        for f in [".claude/settings.json", ".claude/skills/x/SKILL.md", ".claude/agents/a.md", ".mcp.json"] {
             for d in [sub.clone(), top.join("repo")] {
                 let p = d.join(f);
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
                 std::fs::write(&p, "{}").unwrap();
                 assert!(brings_settings(&sub), "{}", p.display());
-                std::fs::remove_file(&p).unwrap();
+                let _ = std::fs::remove_dir_all(d.join(".claude"));
+                let _ = std::fs::remove_file(d.join(".mcp.json"));
             }
         }
         assert!(!brings_settings(&sub));
+        // Trust you gave carries to a worktree only while its setup is the same.
+        let (repo, tree, cfg) = (top.join("repo"), top.join("tree"), top.join("cfg"));
+        for d in [&repo, &tree] {
+            std::fs::create_dir_all(d.join(".claude")).unwrap();
+            std::fs::write(d.join(".claude/settings.json"), "{}").unwrap();
+        }
+        std::fs::write(tree.join(".git"), "gitdir: x").unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join(".claude.json"), "{}").unwrap();
+        let (c, o) = (cfg.to_str(), repo.to_str());
+        assert!(!setup_ok(c, &repo, None), "never asked");
+        assert!(!setup_ok(c, &tree, o));
+        trust_folder(c, &repo);
+        assert!(setup_ok(c, &repo, None));
+        assert!(setup_ok(c, &sub, None), "a folder inside the trusted repo");
+        assert!(setup_ok(c, &tree, o));
+        std::fs::write(tree.join(".claude/settings.json"), r#"{"hooks":{}}"#).unwrap();
+        assert!(!setup_ok(c, &tree, o), "the branch changed the setup");
         let _ = std::fs::remove_dir_all(&top);
     }
 

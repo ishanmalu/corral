@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import * as T from "./terms";
+import { speedApi } from "./speedApi";
 import { addToKept } from "./useKept";
 
 export type VoiceKey = "alt-space" | "ctrl-space" | "fn" | "off";
@@ -18,7 +19,7 @@ export function loadVoiceKey(): VoiceKey {
   } catch {
     /* defaults */
   }
-  return "alt-space";
+  return "ctrl-space"; // ⌥Space opens the quick prompt
 }
 export function saveVoiceKey(k: VoiceKey) {
   try {
@@ -239,12 +240,15 @@ export function InputLayer({ onToast }: { onToast?: (msg: string) => void }) {
 /** One settings row: which key to hold for voice prompts. */
 export function VoiceSetting() {
   const [k, setK] = useState<VoiceKey>(loadVoiceKey());
+  const [quick, setQuick] = useState("");
+  useEffect(() => { speedApi.hotkeyGet().then(setQuick).catch(() => {}); }, []);
+  const taken = (v: VoiceKey) => (v === "alt-space" && quick === "Alt+Space") || (v === "ctrl-space" && /^(Ctrl|Control)\+Space$/.test(quick));
   return (
     <div className="lbl">
       <span title="Speech is recognised on this Mac. Nothing is sent anywhere by Corral.">Voice prompts</span>
       <div className="seg">
         {VOICE_KEYS.map(([v, label]) => (
-          <button key={v} className={k === v ? "on" : ""} aria-pressed={k === v} onClick={() => (setK(v), saveVoiceKey(v))}>
+          <button key={v} className={k === v ? "on" : ""} aria-pressed={k === v} disabled={taken(v)} title={taken(v) ? "The quick prompt uses this key. Change it there first." : undefined} onClick={() => (setK(v), saveVoiceKey(v))}>
             {label}
           </button>
         ))}

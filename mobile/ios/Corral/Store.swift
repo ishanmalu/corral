@@ -14,6 +14,8 @@ final class Store: ObservableObject {
     @Published var toastStays = false
     @Published var lastSync: Date?
 
+    /// What you were writing in each chat, kept while the app is open.
+    var drafts: [String: String] = [:]
     private var loop: Task<Void, Never>?
     private var seenApprovals = Set<String>()
     private var primed = false
@@ -256,6 +258,7 @@ extension Store {
             c("4", "Landing page", "Lumen", "#e07a9a", "claude", "lumen", "idle", 90),
             c("5", "Brain polish", "This Mac", "#7c9cff", "claude", "corral", "idle", 400),
             c("6", "Write tests", "Harbor", "#7c9cff", "codex", "harbor", "idle", 1500),
+            c("7", "Terminal", "Terminal", "#a1a1aa", "shell", "harbor", "idle", 5),
         ]
         state = StatePayload(chats: chats,
             approvals: [Approval(chatId: "2", title: "Menu sync", account: "Juniper", color: "#e5d36b", folder: "juniper-menu", tool: "Bash", detail: "npm run migrate -- --env staging", message: "", since: UInt64(now - 60000))],

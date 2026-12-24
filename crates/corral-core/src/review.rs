@@ -7,7 +7,7 @@
 //! the working tree; undecided hunks are never touched. A fingerprint taken at
 //! load time guards against the files changing in between.
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +66,7 @@ pub struct ApplyResult {
 }
 
 fn run(dir: &Path, args: &[&str], ok_codes: &[i32]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::env::tool("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "core.quotePath=false"])
@@ -382,14 +382,17 @@ pub fn apply_review(dir: &Path, base: Option<&str>, fingerprint: &str, decisions
 
 fn apply_reverse(dir: &Path, patch: &str) -> Result<(), String> {
     use std::io::Write;
+    // The diff covers the whole repo; from a subfolder `git apply` quietly skips what's outside it.
+    let top = run(dir, &["rev-parse", "--show-toplevel"], &[0])?;
+    let top = Path::new(top.trim_end_matches('\n'));
     for check in [true, false] {
         let mut args = vec!["apply", "-R", "--whitespace=nowarn"];
         if check {
             args.push("--check");
         }
-        let mut child = Command::new("git")
+        let mut child = crate::env::tool("git")
             .arg("-C")
-            .arg(dir)
+            .arg(top)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -428,6 +431,7 @@ impl crate::Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::fs;
 
     fn g(dir: &Path, args: &[&str]) {
@@ -449,6 +453,19 @@ mod tests {
         g(&d, &["add", "."]);
         g(&d, &["commit", "-qm", "init"]);
         d
+    }
+
+    /// A chat opened in a subfolder can reject a change made elsewhere in the repo.
+    #[test]
+    fn reject_reaches_files_outside_the_chats_folder() {
+        let d = repo();
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("b.txt"), "b1\nB2\nb3\n").unwrap();
+        let r = review_items(&d.join("sub"), None).unwrap();
+        let dec = vec![Decision { id: r.items[0].id.clone(), accept: false }];
+        assert_eq!(apply_review(&d.join("sub"), None, &r.fingerprint, &dec).unwrap().reverted, 1);
+        assert_eq!(fs::read_to_string(d.join("b.txt")).unwrap(), "b1\nb2\nb3\n");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! Optional git worktree per chat, so agents in the same repo never edit over
 //! each other. Created from the repo's current HEAD on a new `corral/…` branch.
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub struct Worktree {
     pub root: PathBuf,
@@ -12,7 +11,7 @@ pub struct Worktree {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::env::tool("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -174,15 +173,26 @@ pub fn reattach(root: &Path, path: &Path, branch: &str) -> Result<(), String> {
     git(root, &["worktree", "add", "--", &p, branch]).map(|_| ())
 }
 
-/// Removes the worktree only when it's clean; the branch stays.
+/// Folders and files a build makes again: no loss when a worktree goes.
+const REMADE: [&str; 22] = ["node_modules", "target", "dist", "build", "out", "coverage", "__pycache__", "venv", ".venv", ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache", ".svelte-kit", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "DerivedData", ".DS_Store"];
+
+/// A file git ignores that a build wouldn't bring back, like `.env` or a local database.
+fn ignored_work(status: &str) -> Option<&str> {
+    status.lines().filter_map(|l| l.strip_prefix("!! ")).map(|p| p.trim_matches('"')).find(|p| !p.split('/').any(|c| REMADE.contains(&c)) && ![".log", ".pyc", ".tsbuildinfo"].iter().any(|e| p.ends_with(e)))
+}
+
+/// Removes the worktree only when nothing in it would be lost; the branch stays.
 pub fn remove(root: &Path, path: &Path) -> Result<(), String> {
     if !path.exists() {
         let _ = git(root, &["worktree", "prune"]);
         return Ok(());
     }
-    let dirty = git(path, &["status", "--porcelain"])?;
-    if !dirty.is_empty() {
+    let status = git(path, &["status", "--porcelain", "--ignored"])?;
+    if status.lines().any(|l| !l.starts_with("!! ")) {
         return Err("it has uncommitted changes".into());
+    }
+    if let Some(f) = ignored_work(&status) {
+        return Err(format!("it has a file git doesn't keep: {f}"));
     }
     git(root, &["worktree", "remove", &path.to_string_lossy()]).map(|_| ())
 }
@@ -190,6 +200,13 @@ pub fn remove(root: &Path, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_git_ignores_keep_the_worktree() {
+        assert_eq!(ignored_work("!! node_modules/\n!! app/target/\n!! x.log"), None);
+        assert_eq!(ignored_work("!! node_modules/\n!! .env"), Some(".env"));
+        assert_eq!(ignored_work("!! \"my data.sqlite\""), Some("my data.sqlite"));
+    }
 
     #[test]
     fn creates_and_removes_a_worktree() {

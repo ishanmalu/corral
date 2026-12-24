@@ -136,6 +136,7 @@ export function autoPalette(d: AutoDeps, mode: string | null, chat: Chat | undef
         id: `q${i}`,
         label: `${i + 1}. ${text}`,
         hint: "↵ remove",
+        confirm: "↵ again to remove",
         run: () => wrap(d, api.setQueue(id, q.filter((_, j) => j !== i))),
       })),
       extra: (t) =>
@@ -291,7 +292,7 @@ export function AutopilotSettings({ snap, onChange }: { snap: Snapshot; onChange
   const c = snap.claude;
   const [topic, setTopic] = useState(c.ntfyTopic ?? "");
   const [server, setServer] = useState(c.ntfyServer ?? "https://ntfy.sh");
-  const save = (patch: Partial<Snapshot["claude"]>) => api.setClaudePrefs({ ...snap.claude, ...patch }).then(onChange);
+  const save = (patch: Partial<Snapshot["claude"]>) => api.changeClaudePrefs(() => patch).then(onChange);
   const generate = () => {
     const abc = "abcdefghijklmnopqrstuvwxyz234567";
     const t = "corral-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => abc[b & 31]).join("");
@@ -315,8 +316,8 @@ export function AutopilotSettings({ snap, onChange }: { snap: Snapshot; onChange
         <div className="lbl">
           <span>On a limit</span>
           <div className="seg">
-            <button className={!c.autoSwitch ? "on" : ""} onClick={() => save({ autoSwitch: false })}>Wait for the reset</button>
-            <button className={c.autoSwitch ? "on" : ""} onClick={() => save({ autoSwitch: true })}>Move to the account with most room</button>
+            <button className={!c.autoSwitch ? "on" : ""} aria-pressed={!!(!c.autoSwitch)} onClick={() => save({ autoSwitch: false })}>Wait for the reset</button>
+            <button className={c.autoSwitch ? "on" : ""} aria-pressed={!!(c.autoSwitch)} onClick={() => save({ autoSwitch: true })}>Move to the account with most room</button>
           </div>
         </div>
         <div className="lbl">

@@ -217,7 +217,7 @@ pub fn scan_glob(dir: &Path, glob: &str) -> (u64, usize) {
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
-    let o = Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let o = crate::env::tool("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
@@ -729,12 +729,12 @@ impl Core {
             let _ = self.edit_auto(id, |a| a.run = None);
             let n = run.done + 1;
             self.auto_say(id, &format!("{} · `{cmd}` passes · task run finished after {n} turn{}", chat.title, if n == 1 { "" } else { "s" }));
-            return;
+            return self.task_turn_ended(id);
         }
         if run.done + 1 >= run.max {
             let _ = self.edit_auto(id, |a| a.run = None);
             self.auto_say(id, &format!("{} · `{cmd}` still fails after {} turns · stopped", chat.title, run.max));
-            return;
+            return self.task_turn_ended(id);
         }
         let _ = self.edit_auto(id, |a| {
             if let Some(r) = a.run.as_mut() {

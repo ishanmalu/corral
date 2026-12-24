@@ -37,6 +37,11 @@ if [ "$1" = "pretool" ]; then
   mv "$t" "$CORRAL_EVENTS.tool"
   exit 0
 fi
+# A new prompt starts a turn, even when Esc cut the last one short (that says nothing).
+if [ "$1" = "prompt" ]; then
+  printf 'working\tprompt\n' >> "$CORRAL_EVENTS"
+  exit 0
+fi
 # Claude is about to ask you: keep exactly what it asks about.
 if [ "$1" = "permission" ]; then
   umask 077
@@ -105,7 +110,7 @@ pub fn install(data_dir: &Path) -> Result<Paths, String> {
     let mut settings = serde_json::json!({
         "statusLine": { "type": "command", "command": format!("'{}'", status.display()) },
         "hooks": {
-            "UserPromptSubmit": h("working"),
+            "UserPromptSubmit": h("prompt"),
             "PreToolUse": h("pretool"),
             "PermissionRequest": h("permission"),
             "Stop": h("stop"),
@@ -231,8 +236,11 @@ pub fn watch(events: PathBuf, usage: PathBuf, sink: Sink) {
             if busy {
                 idle_since = std::time::Instant::now();
             }
-            let quiet = idle_since.elapsed() > Duration::from_secs(10);
-            std::thread::sleep(Duration::from_millis(if quiet { 1000 } else { 250 }));
+            std::thread::sleep(Duration::from_millis(match idle_since.elapsed().as_secs() {
+                0..=10 => 250,
+                11..=300 => 1000,
+                _ => 2500,
+            }));
         }
     });
 }
@@ -275,11 +283,11 @@ mod tests {
             .env("CORRAL_EVENTS", p.events_for("chat1"))
             .status()
             .unwrap();
-        fire("working", "{\"prompt\":\"secret text\"}");
+        fire("prompt", "{\"prompt\":\"secret text\"}");
         fire("notification", "{\"message\":\"Claude needs your permission to use Bash\"}");
         let t = Duration::from_secs(5);
         assert_eq!(rx.recv_timeout(t).unwrap(), ("chat1".into(), "open".into(), "https://claude.ai/oauth/authorize?x=1".into()));
-        assert_eq!(rx.recv_timeout(t).unwrap(), ("chat1".into(), "working".into(), String::new()));
+        assert_eq!(rx.recv_timeout(t).unwrap(), ("chat1".into(), "working".into(), "prompt".into()));
         let n = rx.recv_timeout(t).unwrap();
         assert_eq!(n.1, "notification");
         assert_eq!(n.2, "Claude needs your permission to use Bash");

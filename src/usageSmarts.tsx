@@ -31,7 +31,7 @@ export function useForecasts(key: unknown): Record<string, Forecast> {
     let live = true;
     const load = () => smartsApi.forecasts().then((x) => live && setF(x ?? {})).catch(() => {});
     load();
-    const t = window.setInterval(load, 60_000);
+    const t = window.setInterval(() => !document.hidden && load(), 60_000);
     return () => {
       live = false;
       window.clearInterval(t);
@@ -217,6 +217,8 @@ export function SmartsBar(props: {
   openChat: (id: string, mode?: "view" | "fresh" | "resume") => unknown;
   refresh: () => unknown;
   say: (m: string) => void;
+  /** Only the warnings: no last-turn cost or cache state. */
+  brief?: boolean;
 }) {
   const { chat, profile } = props;
   const [, tick] = useState(0);
@@ -250,15 +252,16 @@ export function SmartsBar(props: {
 
   const warnCtx = claude && pct != null && pct >= 80 && hid !== "ctx";
   const warnLimit = !!soon && hid !== "lim";
-  if (!props.turn && left == null && !warnCtx && !warnLimit) return null;
+  const info = !props.brief && (!!props.turn || (claude && left != null));
+  if (!info && !warnCtx && !warnLimit) return null;
   return (
     <div className="us-bar" role="status">
-      {props.turn && (
+      {info && props.turn && (
         <span className="us-chip" title={`The last turn used ${props.turn.tokens.toLocaleString()} tokens (cache reads included).\nCost is an estimate at API list prices; plans aren't billed per token.`}>
           last turn {short(props.turn.tokens)} tok · ≈{dollars(props.turn.usd)}
         </span>
       )}
-      {claude && left != null && (
+      {info && claude && left != null && (
         <span
           className={"us-chip" + (left > 0 ? " warm" : " cold")}
           title={left > 0 ? `Prompt cache probably warm for ~${left} more min. Switching model or account now throws it away.` : "Prompt cache has likely expired: the next reply re-reads the whole conversation at full price."}

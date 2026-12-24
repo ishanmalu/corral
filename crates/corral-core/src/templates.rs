@@ -148,7 +148,7 @@ impl Core {
         let t = self.templates().into_iter().find(|t| t.id == id).ok_or("Template not found.")?;
         if let Some(max) = t.max_per_day {
             let day = crate::now_ms().saturating_sub(24 * 3600 * 1000);
-            let n = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).agent_runs.iter().filter(|r| r.template_id == t.id && r.started_at > day).count() as u32;
+            let n = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).agent_runs.iter().filter(|r| r.template_id == t.id && r.started_at > day && !r.chat_id.is_empty()).count() as u32;
             if n >= max {
                 return Err(format!("{} already ran {n} times today (its cap).", t.name));
             }
@@ -225,7 +225,7 @@ fn git_root(dir: &str) -> String {
         return r.clone();
     }
     let root = if Path::new(dir).is_dir() {
-        std::process::Command::new("git")
+        crate::env::tool("git")
             .args(["-C", dir, "rev-parse", "--show-toplevel"])
             .output()
             .ok()
@@ -240,19 +240,30 @@ fn git_root(dir: &str) -> String {
     root
 }
 
+/// This minute, then each one back to `before` (at most an hour), newest first.
+fn minutes_since(before: Option<chrono::DateTime<chrono::Local>>, now: chrono::DateTime<chrono::Local>) -> Vec<chrono::DateTime<chrono::Local>> {
+    let back = before.map_or(0, |b| (now.timestamp().div_euclid(60) - b.timestamp().div_euclid(60)).clamp(0, 60));
+    (0..=back).map(|m| now - chrono::Duration::minutes(m)).collect()
+}
+
 impl Core {
-    /// Every tick: start each agent whose schedule matches this minute (once per minute).
+    /// Every tick: start each agent whose schedule came round since the last tick. The Mac may have
+    /// been asleep, or a tick slow: up to an hour late still runs, once.
     pub(crate) fn run_agent_schedules(&self) {
+        static LAST: std::sync::Mutex<Option<chrono::DateTime<chrono::Local>>> = std::sync::Mutex::new(None);
         let now_l = chrono::Local::now();
-        let minute = now_l.format("%Y-%m-%d %H:%M").to_string();
+        let before = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(now_l);
+        let minutes = minutes_since(before, now_l);
+        let stamp = |t: &chrono::DateTime<chrono::Local>| t.format("%Y-%m-%d %H:%M").to_string();
         let due: Vec<String> = {
             let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut ids = Vec::new();
             for t in db.templates.iter_mut() {
                 let (Some(expr), Some(_)) = (t.schedule.as_deref(), t.folder.as_deref()) else { continue };
                 let Ok(c) = crate::automation::Cron::parse(expr) else { continue };
-                if c.matches(&now_l) && t.last_run.as_deref() != Some(minute.as_str()) {
-                    t.last_run = Some(minute.clone());
+                let Some(minute) = minutes.iter().find(|m| c.matches(*m)).map(stamp) else { continue };
+                if t.last_run.as_deref().is_none_or(|l| l < minute.as_str()) {
+                    t.last_run = Some(minute);
                     ids.push(t.id.clone());
                 }
             }
@@ -308,6 +319,8 @@ impl Core {
         let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(t) = db.templates.iter().find(|t| t.id == template_id).cloned() else { return };
         db.agent_runs.push(AgentRun { id: new_id(), template_id: t.id, name: t.name, chat_id: String::new(), folder: t.folder.unwrap_or_default(), started_at: crate::now_ms(), scheduled: true, outcome: Some(format!("skipped: {why}")) });
+        let n = db.agent_runs.len();
+        db.agent_runs.drain(..n.saturating_sub(200));
         let _ = self.store.save(&db);
     }
 
@@ -325,7 +338,7 @@ impl Core {
                 let running = c.is_some_and(|c| self.sessions.is_running(&c.id) || self.structured.is_running(&c.id));
                 let changes = c.and_then(|c| {
                     let base = c.base.clone().unwrap_or_else(|| "HEAD".into());
-                    let o = std::process::Command::new("git").args(["diff", "--shortstat", &base]).current_dir(&c.cwd).output().ok()?;
+                    let o = crate::env::tool("git").args(["diff", "--shortstat", &base]).current_dir(&c.cwd).output().ok()?;
                     let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     (!s.is_empty()).then_some(s)
                 });
@@ -343,14 +356,13 @@ impl Core {
         Ok(msg)
     }
 
-    /// Throw the run's work away: deletes its chat (and worktree).
-    pub fn agent_run_discard(&self, run_id: &str) -> Result<(), String> {
+    /// Throw the run's work away: deletes its chat (and worktree). Returns what became of the worktree.
+    pub fn agent_run_discard(&self, run_id: &str) -> Result<Option<String>, String> {
         let r = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).agent_runs.iter().find(|r| r.id == run_id).cloned().ok_or("Run not found.")?;
-        if !r.chat_id.is_empty() {
-            let _ = self.delete_chat(&r.chat_id);
-        }
+        let there = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().any(|c| c.id == r.chat_id);
+        let note = if there { self.delete_chat(&r.chat_id)? } else { None };
         self.set_run_outcome(run_id, "discarded");
-        Ok(())
+        Ok(note)
     }
 
     fn set_run_outcome(&self, run_id: &str, o: &str) {
@@ -365,11 +377,9 @@ impl Core {
 // ---- GitHub triggers and project notes ------------------------------------------------
 
 fn gh(dir: &str, args: &[&str]) -> Option<serde_json::Value> {
-    let o = std::process::Command::new("gh").args(args).current_dir(dir).stdin(std::process::Stdio::null()).output().ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&o.stdout).ok()
+    // The tick waits for this: a hung gh must not stop every schedule.
+    let out = crate::run_with_timeout(crate::env::tool("gh").args(args).current_dir(dir), std::time::Duration::from_secs(20))?;
+    serde_json::from_slice(&out).ok()
 }
 
 /// A run of the repo's own code. A stranger's pull request comes from a fork, and its log is theirs to write.
@@ -460,6 +470,15 @@ impl Core {
 
 #[cfg(test)]
 mod trigger_tests {
+    #[test]
+    fn a_schedule_missed_while_asleep_still_comes_round() {
+        let now = chrono::Local::now();
+        assert_eq!(super::minutes_since(None, now).len(), 1);
+        assert_eq!(super::minutes_since(Some(now), now), vec![now]);
+        assert_eq!(super::minutes_since(Some(now - chrono::Duration::minutes(5)), now).len(), 6);
+        assert_eq!(super::minutes_since(Some(now - chrono::Duration::days(2)), now).len(), 61);
+    }
+
     #[test]
     fn ci_runs_from_forks_dont_count() {
         let r = |head: serde_json::Value| serde_json::json!({ "head_repository": head, "repository": { "full_name": "me/app" } });

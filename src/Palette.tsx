@@ -6,6 +6,8 @@ export interface PaletteItem {
   hint?: string;
   color?: string;
   disabled?: boolean;
+  /** Shown instead of the hint after a first Enter or click; the second one runs it. */
+  confirm?: string;
   run: (alt: boolean, shift?: boolean) => void;
 }
 
@@ -52,6 +54,7 @@ export function Palette(props: {
 }) {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
+  const [armed, setArmed] = useState<string | null>(null);
   const [found, setFound] = useState<PaletteItem[]>([]);
   useEffect(() => {
     if (!props.more || q.trim().length < 3) {
@@ -94,6 +97,7 @@ export function Palette(props: {
   }, []);
   // Back to the top only when what you typed changes, not each time the list refreshes under the mouse.
   useEffect(() => setSel(0), [q]);
+  useEffect(() => setArmed(null), [q, sel]);
   useEffect(() => setSel((s) => Math.min(s, Math.max(0, shown.length - 1))), [shown.length]);
   // Keyboard moves scroll the list; the mouse never does, so hover can't chase the scroll.
   const byKey = useRef(false);
@@ -104,7 +108,10 @@ export function Palette(props: {
   }, [sel]);
 
   const run = (it?: PaletteItem, alt = false, shift = false) => {
-    if (it && !it.disabled) it.run(alt, shift);
+    if (!it || it.disabled) return;
+    if (it.confirm && armed !== it.id) return setArmed(it.id);
+    setArmed(null);
+    it.run(alt, shift);
   };
 
   return (
@@ -147,7 +154,7 @@ export function Palette(props: {
             >
               {it.color && <i className="dot" style={{ background: it.color }} />}
               <span className="pl">{it.label}</span>
-              {it.hint && <span className="ph">{it.hint}</span>}
+              {armed === it.id ? <span className="ph warn" role="status">{it.confirm}</span> : it.hint && <span className="ph">{it.hint}</span>}
             </div>
           ))}
         </div>

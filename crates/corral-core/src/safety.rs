@@ -134,7 +134,7 @@ pub fn segments(tool: &str, arg: &str) -> Vec<String> {
 }
 
 /// Git options that write a file, run a program or read outside the repo, however they're quoted.
-const GIT_RISKY: [&str; 4] = ["*git*--out*", "*git*--ext*", "*git*--no-ind*", "*git*{*"];
+const GIT_RISKY: [&str; 5] = ["*git*difftool*", "*git*--out*", "*git*--ext*", "*git*--no-ind*", "*git*{*"];
 
 fn risky(tool: &str, arg: &str) -> bool {
     if tool != "Bash" {
@@ -244,7 +244,7 @@ fi
 risky=""; out=""
 if [ "$tool" = Bash ]; then
   case "$arg" in *'$'*|*'`'*|*'>'*|*'<'*) risky=1 ;; esac
-  case "$(printf '%s' "$arg" | tr -d "\"'\\\\")" in *git*--out*|*git*--ext*|*git*--no-ind*|*git*'{'*) risky=1 ;; esac
+  case "$(printf '%s' "$arg" | tr -d "\"'\\\\")" in *git*--out*|*git*--ext*|*git*--no-ind*|*git*difftool*|*git*'{'*) risky=1 ;; esac
 else
   [ "$(printf '%s\n' "$segs" | wc -l)" -gt 1 ] && risky=1
   # Files outside the chat's folder (links followed) need a rule that names them.
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(decide(&r, "Grep", &json!({"pattern": "x"})), Decision::Allow);
         assert_eq!(decide(&r, "Glob", &json!({"pattern": "/Users/**"})), Decision::Default);
         // Git options that write files, quoted or not.
-        for c in ["git log --output=x", "git log --o\"ut\"put=x", "git diff --ext-diff", "git diff --no-index a b", "git log --{outpu,x}t=f", "git log $X"] {
+        for c in ["git log --output=x", "git log --o\"ut\"put=x", "git diff --ext-diff", "git diff --no-index a b", "git difftool -x sh", "git log --{outpu,x}t=f", "git log $X"] {
             assert_eq!(decide(&r, "Bash", &bash(c)), Decision::Default, "{c}");
         }
         // One bad part asks, even hidden after a safe one.

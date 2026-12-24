@@ -86,11 +86,12 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
             if safe_id(id).is_err() || core.chat_profile(id).is_none_or(|p| p.agent != "claude") {
                 return Some(err(403, "Answers go to Claude chats only."));
             }
-            // Only the question the phone was shown. Older phone apps don't say which.
-            if let Some(n) = b.get("since").and_then(|v| v.as_u64()) {
-                if open_question(core, id).and_then(|q| q["since"].as_u64()) != Some(n) {
-                    return Some(err(409, "That question changed. Have another look."));
-                }
+            // Only the question the phone was shown.
+            let Some(n) = b.get("since").and_then(|v| v.as_u64()) else {
+                return Some(err(400, "Missing which question this answers. Update Corral on your phone."));
+            };
+            if open_question(core, id).and_then(|q| q["since"].as_u64()) != Some(n) {
+                return Some(err(409, "That question changed. Have another look."));
             }
             let keys: Vec<&str> = b.get("keys").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|k| k.as_str()).collect()).unwrap_or_default();
             match answer_bytes(&keys) {

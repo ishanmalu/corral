@@ -44,9 +44,12 @@ function win(o: unknown): Window | undefined {
   if (used == null && rem == null) return undefined;
   if (used != null && used <= 1 && "utilization" in o && !("used_percentage" in o)) used *= 100;
   const left = Math.max(0, Math.min(100, rem ?? 100 - (used ?? 0)));
+  const resetsAt = time(o.resets_at ?? o.reset_at ?? o.resets ?? o.resetsAt);
+  // Past its reset the window is full again, whatever the last reading said.
+  if (resetsAt && resetsAt <= Date.now()) return { left: 100, resetsAt: null };
   return {
     left,
-    resetsAt: time(o.resets_at ?? o.reset_at ?? o.resets ?? o.resetsAt),
+    resetsAt,
     resetsText: typeof o.resets_text === "string" && o.resets_text ? o.resets_text : undefined,
   };
 }

@@ -660,7 +660,7 @@ async fn agent_run_keep(c: C<'_>, id: String) -> Result<String, String> {
     blocking(move || c.agent_run_keep(&id)).await
 }
 #[tauri::command]
-async fn agent_run_discard(c: C<'_>, id: String) -> Result<(), String> {
+async fn agent_run_discard(c: C<'_>, id: String) -> Result<Option<String>, String> {
     let c = c.inner().clone();
     blocking(move || c.agent_run_discard(&id)).await
 }
@@ -1436,17 +1436,18 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&corral, &edit, &chat, &go, &window, &help])
 }
 
+/// Any chat has a live agent: a terminal, a chat view or a model answering.
+fn agents_running(app: &AppHandle) -> bool {
+    app.try_state::<Arc<Core>>().is_some_and(|c| {
+        let s = c.snapshot();
+        !s.running.is_empty() || !s.streaming.is_empty() || !c.structured_running().is_empty()
+    })
+}
+
 /// ⌘Q with agents running keeps them alive: Corral steps back to the menu bar.
 /// The menu bar's "Quit Corral" really quits (and stops them).
 fn soft_quit(app: &AppHandle) {
-    let busy = app
-        .try_state::<Arc<Core>>()
-        .map(|c| {
-            let s = c.snapshot();
-            !s.running.is_empty() || !s.streaming.is_empty()
-        })
-        .unwrap_or(false);
-    if !busy {
+    if !agents_running(app) {
         app.exit(0);
         return;
     }
@@ -1664,11 +1665,7 @@ pub fn run() {
         // Dock "Quit" / system quit (code None) with agents running: keep them alive.
         // app.exit(0) from the menu bar carries a code and goes through.
         RunEvent::ExitRequested { code: None, api, .. } => {
-            let busy = app.try_state::<Arc<Core>>().map(|c| {
-                let s = c.snapshot();
-                !s.running.is_empty() || !s.streaming.is_empty()
-            });
-            if busy == Some(true) {
+            if agents_running(app) {
                 api.prevent_exit();
                 soft_quit(app);
             }
