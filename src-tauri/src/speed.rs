@@ -7,7 +7,6 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub const QUICK: &str = "quick";
-const DEFAULT_HOTKEY: &str = "Alt+Space";
 
 type C<'a> = State<'a, Arc<Core>>;
 
@@ -15,9 +14,10 @@ fn hotkey_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     app.path().app_data_dir().ok().map(|d| d.join("hotkey.txt"))
 }
 
-/// The saved shortcut ("" = off).
+/// The saved shortcut ("" = off). Off until you choose one: macOS lets two apps answer the
+/// same keys, so taking ⌥Space unasked opened Corral together with Raycast.
 fn saved_hotkey(app: &AppHandle) -> String {
-    hotkey_file(app).and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).unwrap_or_else(|| DEFAULT_HOTKEY.into())
+    hotkey_file(app).and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -154,7 +154,7 @@ mod tests {
     /// Every form the prompt box's recorder can produce must parse.
     #[test]
     fn recorded_shortcuts_parse() {
-        for s in [DEFAULT_HOTKEY, "Cmd+Shift+K", "Ctrl+Alt+1", "Alt+Shift+Space", "Cmd+Comma", "Cmd+Ctrl+F5"] {
+        for s in ["Alt+Space", "Cmd+Shift+K", "Ctrl+Alt+1", "Alt+Shift+Space", "Cmd+Comma", "Cmd+Ctrl+F5"] {
             assert!(s.parse::<Shortcut>().is_ok(), "{s}");
         }
         assert!("Cmd+Nope".parse::<Shortcut>().is_err());

@@ -89,7 +89,7 @@ export function wsPalette(d: WsDeps, mode: string | null, arg: string | null, ch
           run: () =>
             tplApi
               .fromChat(chat.id, name.trim(), rest.join("|").trim())
-              .then(() => { d.reloadTemplates(); d.close(); d.say(`Template saved · ${name.trim()} · find it in ⌘N`); })
+              .then(() => { d.reloadTemplates(); d.close(); d.say(`Template saved · ${name.trim()} · find it in New chat`); })
               .catch((e) => d.say(String(e))),
         };
       },

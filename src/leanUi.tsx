@@ -8,6 +8,7 @@ import { api, type Chat, type Profile, type Snapshot } from "./api";
 import { BUILTIN, parseBudget } from "./slash";
 import { chatLean, LEAN_DEFAULTS, leanApi, leanOf, modelLabel, type Commands, type LeanPlugin, type LeanSettings, type MdCheck, type UserCommand } from "./leanApi";
 import { parseRun } from "./autopilot";
+import { withKey } from "./keys";
 
 // ---- chips ----
 
@@ -156,7 +157,7 @@ export function CommandsSettings({ say }: { say: (m: string) => void }) {
       .catch((e) => say(String(e)));
   return (
     <div className="card cmds-card">
-      <div className="card-h"><span>Commands</span><span className="dim small">type / in ⌘K</span></div>
+      <div className="card-h"><span>Commands</span><span className="dim small">type / in {withKey("search", "jump")}</span></div>
       {cmds.list.map((c) => (
         <div key={c.id} className="lean-row">
           <span>

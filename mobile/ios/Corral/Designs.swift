@@ -8,6 +8,8 @@ struct DesignsView: View {
     @EnvironmentObject var store: Store
     @State private var all: [API.Design] = []
     @State private var designers: [API.Designer] = []
+    @State private var made: [API.Made] = []
+    @State private var look: API.Made?
     @State private var error: String?
     @State private var loaded = false
     @State private var request = ""
@@ -29,6 +31,7 @@ struct DesignsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if !made.isEmpty { fromChats }
                 ask
                 if let error { Text(error).font(.footnote).foregroundStyle(Color.warn) }
                 ForEach(groups, id: \.first!.id) { group($0) }
@@ -42,21 +45,32 @@ struct DesignsView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(BackdropView())
         .navigationTitle("Design studio").navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load() }
+        .refreshable { await loadMade(); await load() }
         .task {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-demo") { all = DesignDemo.list; designers = DesignDemo.who; account = "a"; loaded = true; return }
+            if ProcessInfo.processInfo.arguments.contains("-demo") { all = DesignDemo.list; designers = DesignDemo.who; made = MadeDemo.list; account = "a"; loaded = true; return }
             #endif
-            while !Task.isCancelled { await load(); try? await Task.sleep(for: .seconds(all.contains(where: \.busy) ? 3 : 12)) }
+            var n = 0
+            while !Task.isCancelled { await load(); if n % 5 == 0 { await loadMade() }; n += 1; try? await Task.sleep(for: .seconds(all.contains(where: \.busy) ? 3 : 12)) }
         }
         .onChange(of: item) { _, i in
             Task { if let d = try? await i?.loadTransferable(type: Data.self), let u = UIImage(data: d) { withAnimation(.snappy) { picture = u } } }
         }
+        .fullScreenCover(item: $look) { MadeView(made: $0) }
         .sheet(item: $open) { d in
             DesignSheet(options: groups.first { $0.contains { $0.id == d.id } }?.filter(\.ready) ?? [d], start: d.id) { like in
                 open = nil
                 make(like: like)
             }
+        }
+    }
+
+    var fromChats: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("From your chats").font(.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) { ForEach(made) { m in MadeCard(made: m) { look = m } } }
+            }.scrollClipDisabled()
         }
     }
 
@@ -141,6 +155,9 @@ struct DesignsView: View {
             busy = false
         }
     }
+
+    /// Artifacts are extra: an older Corral on the Mac just doesn't have them.
+    func loadMade() async { if let m = try? await API.shared.made(), m != made { withAnimation(.snappy) { made = m } } }
 
     func load() async {
         do {
@@ -231,6 +248,7 @@ struct StillWeb: UIViewRepresentable {
     func updateUIView(_ v: WKWebView, context: Context) {
         guard context.coordinator.shown != html else { return }
         context.coordinator.shown = html
+        context.coordinator.ended = 0
         v.loadHTMLString(Self.sealed(html), baseURL: nil)
     }
     /// The rule goes right after the doctype, so nothing in the page can come before it.
@@ -245,6 +263,13 @@ struct StillWeb: UIViewRepresentable {
         func webView(_ v: WKWebView, didFail _: WKNavigation!, withError _: Error) { v.alpha = 1 }
         func webView(_ v: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: Error) { v.alpha = 1 }
         var shown = ""
+        /// iOS ends pages of apps in the background, which leaves them blank: draw it again. Not
+        /// forever, in case the page itself is what ends it.
+        var ended = 0
+        func webViewWebContentProcessDidTerminate(_ v: WKWebView) {
+            ended += 1
+            if ended <= 5 { v.loadHTMLString(StillWeb.sealed(shown), baseURL: nil) }
+        }
         func webView(_ v: WKWebView, decidePolicyFor a: WKNavigationAction) async -> WKNavigationActionPolicy {
             a.navigationType == .other && a.request.url?.absoluteString == "about:blank" ? .allow : .cancel
         }
@@ -345,7 +370,7 @@ struct DesignSheet: View {
                 body_ = b
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
-        .sheet(isPresented: $using) { if let now { UseDesign(design: now) { using = false; dismiss() } } }
+        .sheet(isPresented: $using) { if let now { UseDesign(footer: "Saves the design in that chat's project, then asks the chat to build it there with the project's own parts.", write: { try await API.shared.keepDesign(now.id, chat: $0) }) { using = false; dismiss() } } }
     }
     func step(_ n: Int) { let i = place + n; if options.indices.contains(i) { id = options[i].id } }
 }
@@ -354,7 +379,13 @@ struct DesignSheet: View {
 struct UseDesign: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) var dismiss
-    let design: API.Design
+    /// The chat to start on: the one that made it.
+    var first = ""
+    /// Show the message before it's sent: it has names in it that came from the design.
+    var preview = false
+    let footer: String
+    /// What to tell this chat about the design.
+    let write: (String) async throws -> String
     let done: () -> Void
     @State private var chat = ""
     @State private var note = ""
@@ -369,14 +400,20 @@ struct UseDesign: View {
                     if chats.isEmpty { Text("Start a chat on your Mac first.").foregroundStyle(Color.ink2) }
                     Picker("Chat", selection: $chat) { ForEach(chats) { Text("\($0.title) · \($0.folder)").tag($0.id) } }.pickerStyle(.inline).labelsHidden()
                 } header: { Text("Which chat builds it?") }
-                Section { TextField("Anything to add? (optional)", text: $note, axis: .vertical).lineLimit(2...6) } footer: { Text("Saves the design in that chat's project, then asks the chat to build it there with the project's own parts.") }
+                if preview { Section("What Corral sends") { if let m = kept?.message { Text(m).font(.footnote).foregroundStyle(Color.ink2) } else { ProgressView() } } }
+                Section { TextField("Anything to add? (optional)", text: $note, axis: .vertical).lineLimit(2...6) } footer: { Text(footer) }
             }
             .navigationTitle("Use this design").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Send", systemImage: "arrow.up") { send() }.disabled(chat.isEmpty || busy) }
+                ToolbarItem(placement: .confirmationAction) { Button("Send", systemImage: "arrow.up") { send() }.disabled(chat.isEmpty || busy || (preview && kept?.chat != chat)) }
             }
-            .onAppear { if chat.isEmpty { chat = chats.first?.id ?? "" } }
+            .onAppear { if chat.isEmpty { chat = (chats.first { $0.id == first } ?? chats.first)?.id ?? "" } }
+        }
+        .task(id: chat) {
+            guard preview, !chat.isEmpty else { return }
+            let to = chat
+            do { let m = try await write(to); if to == chat { kept = (to, m) } } catch { if !Task.isCancelled { store.show(error.localizedDescription) } }
         }
         .overlay(alignment: .top) { ToastView() }
         .presentationDetents([.medium, .large]).presentationBackground(Color.card)
@@ -387,7 +424,7 @@ struct UseDesign: View {
         let working = store.chats.first { $0.id == chat }?.state != "idle"
         Task {
             let ok = await store.act("Sent to the chat") {
-                if kept?.chat != chat { kept = (chat, try await API.shared.keepDesign(design.id, chat: chat)) }
+                if kept?.chat != chat { kept = (chat, try await write(chat)) }
                 let m = kept?.message ?? ""
                 try await API.shared.prompt(chat, extra.isEmpty ? m : m + " " + extra, queue: working)
             }

@@ -35,7 +35,7 @@ const usage: Record<string, string> = {
   p2: json({ used_percentage: 92, resets_at: (now + 0.6 * H) / 1000 }, { used_percentage: 78, resets_at: (now + 1.5 * 24 * H) / 1000 }),
   p3: JSON.stringify({ at: now - 2 * H, rate_limits: { five_hour: { used_percentage: 100, resets_at: (now + 1.4 * H) / 1000 }, seven_day: { used_percentage: 51 }, seven_day_opus: { used_percentage: 88 } } }),
 };
-const running = new Set(["c1"]);
+const running = new Set(["c1", "c3"]);
 let smartRouting = false;
 const agents = [
   { id: "claude", label: "Claude Code", installed: true, install: "curl -fsSL https://claude.ai/install.sh | bash", resumable: true, separateLogin: true, exactStatus: true },
@@ -101,6 +101,8 @@ export function installDevMock() {
   mockIPC((cmd, a: any = {}) => {
     calls.push(cmd);
     (window as any).__calls = calls;
+    // What the native canvas would report, from the console: __say("canvas", { type: "board", file: "Calm.dc.html" })
+    if (cmd === "plugin:event|listen") { const w = window as any; (w.__on ??= {})[a.event] = a.handler; w.__say = (event: string, payload: unknown) => w[`_${w.__on[event]}`]({ event, id: 1, payload }); }
     if (cmd.startsWith("plugin:event|")) return 1;
     if (cmd.startsWith("plugin:window|") || cmd.startsWith("plugin:webview|")) return null;
     const together = togetherMock(cmd, a);
@@ -108,6 +110,7 @@ export function installDevMock() {
     const away = awayMock(cmd, a);
     if (away !== undefined) return away;
     if (cmd === "login_item_get") return false;
+    if (cmd === "tray_get") return true;
     const br = brainMock(cmd, a);
     if (br !== undefined) return br;
     const sp = speedMock(cmd, a);
@@ -117,8 +120,11 @@ export function installDevMock() {
       case "x_key_set": return false;
       case "news_get": { const t = now / 1000; const p = (src: string, title: string, h: number, kind = "x", summary = "") => ({ title, url: `https://x.com/${src}/status/${h}`, source: src, at: t - h * 3600, kind, summary }); return { at: t, failed: [], live: false, items: [p("@OpenAI", "A new small model", 1, "x", "Half the price, same context."), p("anthropic", "Claude: Sonnet", 3, "model", "1000k context · $3.00/M in"), p("@GoogleDeepMind", "Robotics update", 5), p("Simon Willison", "Notes on tool use", 30, "post", "A long read.")] }; }
       case "design_skills": return ["taste", "ui-ux", "frontend-design", "find-skills"].map((n, i) => ({ name: n, description: "A skill", design: i < 3, path: `/x/${n}/SKILL.md` }));
+      case "page_where": return { path: "/Users/you/shop/" + a.path, title: a.path };
       case "canvas_servers": return ["http://localhost:3000", "http://localhost:5173"];
       case "canvas_open": return a.target;
+      case "kept_get": return { key: a.key, url: `https://claude.ai/artifact/${a.key}`, title: "Checkout options", chatId: "c1", chat: "Demo chat", profileId: "", account: "Personal", model: "Opus 5.6", at: 1, canvas: true, live: false, missing: 0, boards: ["Main", "Calm", "Bold"].map((n, i) => ({ file: `${n}.dc.html`, title: `${"ABC"[i]} · ${n}`, w: i === 2 ? 390 : 1280, h: i === 2 ? 844 : 800, page: "", path: `/tmp/${n}.dc.html` })) };
+      case "kept_message": return `I picked ${a.files.join(", ")} from the artifact “Checkout options”.${a.note ? " " + a.note + "." : ""} Build it in this project.`;
       case "designs_list": return [];
       case "canvas_snapshot": return { w: 900, h: 600, top: 0, image: "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="#faf6ee"/><text x="50" y="110" font-size="48" font-family="system-ui">Old page</text></svg>`) };
       case "canvas_window": return "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="#dde3ea"/><rect x="40" y="40" width="260" height="520" rx="12" fill="#fff"/><text x="340" y="110" font-size="40" font-family="system-ui">App window</text></svg>`);
@@ -136,7 +142,7 @@ export function installDevMock() {
       case "archive_chat": { const c = chats.find((x) => x.id === a.id); if (c) c.archived = true; running.delete(a.id); return null; }
       case "delete_chat": { const i = chats.findIndex((x) => x.id === a.id); if (i >= 0) chats.splice(i, 1); return null; }
       case "rename_chat": { const c = chats.find((x) => x.id === a.id); if (c) c.title = a.title; return null; }
-      case "chat_buffer": return { data: btoa("\x1b[32m> \x1b[0mready\r\n"), end: 10 };
+      case "chat_buffer": return { data: btoa("\x1b[32m> \x1b[0mready\r\n"), end: 10, run: 1 };
       case "folder_info": return [{ path: "/Users/me/code/ferry", name: "ferry", parent: "~/code", git: true, recent: true }];
       case "list_models": return [{ id: "moonshotai/kimi-k2:free", name: "Kimi K2", free: true, context: 128000 }];
       case "provider_status": return { openrouter: false, ollama: false };
@@ -168,6 +174,7 @@ export function installDevMock() {
       case "stop_run": { const c = chats.find((x) => x.id === a.id); c.auto.run = null; return c.auto; }
       case "move_chat": { const c = chats.find((x) => x.id === a.id); c.profileId = a.to; if (c.auto) c.auto.resumeAt = null; return null; }
       case "approvals": return pendingAsks;
+      case "live_states": return [{ id: "c1", state: "working", message: "", since: Date.now() - 90_000, asks: [] }, { id: "c3", state: "waiting", message: "Claude needs your permission to use Bash", since: Date.now() - 40_000, asks: [] }];
       case "chat_todos": return a.id !== "c1" ? [] : [["Read the checkout code", "completed"], ["Fix the double charge", "completed"], ["Test the login page on a phone", "in_progress"], ["Write the release notes", "pending"]].map(([content, status]) => ({ content, status, activeForm: content }));
       case "chat_context": return { c1: { used: 142000, window: 200000, model: "claude-opus-5-5" } };
       case "chat_review_count": return a.id === "c1" || a.id === "c3" ? 3 : 0;
@@ -209,7 +216,7 @@ export function installDevMock() {
       case "command_expand": { const c = userCommands.list.find((x: any) => x.name === a.name); return (c?.prompt ?? "").replace("{branch}", "chat/api").replace("{folder}", "/Users/me/code/ferry").replace("{selection}", a.selection).replace("$ARGUMENTS", a.args).trim(); }
       case "command_sync": userCommands.sync = a.on; return [["Max", { written: a.on ? ["tidy.md", "explain.md"] : [], removed: [], skipped: a.on ? ["tests.md"] : [] }]];
       case "templates_list": return templates;
-      case "artifacts_list": return [{ url: "https://claude.ai/artifact/DEMO1234abcd", title: "Launch plan", chatId: "c1", profileId: "", chat: "Demo chat" }];
+      case "artifacts_list": return [{ url: "https://claude.ai/artifact/DEMOboards12", title: "Checkout options", chatId: "c1", profileId: "", chat: "Demo chat", model: "Opus 5.6", kept: "DEMOboards12", screens: 3 }, { url: "https://claude.ai/artifact/DEMO1234abcd", title: "Launch plan", chatId: "c1", profileId: "", chat: "Demo chat", model: "Opus 5.6" }, { url: "https://claude.ai/artifact/demo67890", title: "Checkout redesign", chatId: "c1", profileId: "", chat: "Demo chat", model: "Opus 5.6", source: "/Users/you/shop/design/checkout.html" }, { url: "/Users/you/shop/docs/report.html", title: "Sales report", chatId: "c2", profileId: "", chat: "Codex demo", model: "gpt-5-codex", file: true }];
     case "agent_runs": return [];
       case "template_save": { const t = { ...a.template, id: a.template.id || id() }; templates.push(t); return t; }
       case "template_delete": { const i = templates.findIndex((x) => x.id === a.id); if (i >= 0) templates.splice(i, 1); return null; }

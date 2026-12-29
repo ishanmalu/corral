@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Prefs } from "./prefs";
+import { onGraphicsReset } from "./graphics";
 
 export const BACKDROPS = [
   { id: "none", label: "None" },
@@ -189,22 +190,21 @@ export function Backdrop({ prefs }: { prefs: Prefs }) {
       ctx.globalAlpha = prefs.intensity / 100;
       draw(ctx, r.width, r.height, t, prefs.accent);
     };
-    const ro = new ResizeObserver(() => {
+    const still = () => {
       r = size();
-      if (!moves(prefs)) {
-        ctx.globalAlpha = prefs.intensity / 100;
-        draw(ctx, r.width, r.height, 40, prefs.accent);
-      }
-    });
-    ro.observe(canvas);
-    if (moves(prefs)) raf = requestAnimationFrame(frame);
-    else {
+      if (moves(prefs)) return;
       ctx.globalAlpha = prefs.intensity / 100;
       draw(ctx, r.width, r.height, 40, prefs.accent);
-    }
+    };
+    const ro = new ResizeObserver(still);
+    ro.observe(canvas);
+    const off = onGraphicsReset(still, canvas);
+    if (moves(prefs)) raf = requestAnimationFrame(frame);
+    else still();
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      off();
     };
   }, [prefs.backdrop, prefs.intensity, prefs.speed, prefs.motion, prefs.accent]);
   if (prefs.backdrop === "none") return null;

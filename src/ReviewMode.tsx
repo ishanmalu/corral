@@ -46,6 +46,7 @@ type Props = {
 };
 
 /** Decisions not applied yet, by chat, so closing the review loses nothing. Dropped when the changes themselves change. */
+type Unsent = { r: ApplyResult; redo: string | null; comments: LineComment[] | null };
 type Kept = { fingerprint: string; dec: Record<string, boolean>; redo: Record<string, string>; comments: Record<string, LineComment> };
 const kept = new Map<string, Kept>();
 
@@ -71,7 +72,14 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
   const [editing, setEditing] = useState<{ key: string; li: number | null } | null>(null);
   const [cmt, setCmt] = useState("");
 
+  /** Applied, but its notes haven't reached the agent yet: applying again only sends those. */
+  const unsent = useRef<Unsent | null>(null);
+  /** Notes from before a reload, to go along with the next ones. */
+  const carry = useRef<Unsent | null>(null);
+  const [owed, setOwed] = useState(false);
   const load = useCallback(() => {
+    // Loading again after the notes failed to go: keep those, the choices you make now are new.
+    if (unsent.current) { carry.current = unsent.current; unsent.current = null; setOwed(true); }
     setError(null);
     setReview(null);
     setDec({});
@@ -139,17 +147,20 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
     [item, items.length],
   );
 
-  /** Applied, but its notes haven't reached the agent yet: applying again only sends those. */
-  const unsent = useRef<{ r: ApplyResult; redo: string | null; comments: LineComment[] | null } | null>(null);
   const apply = useCallback(async () => {
-    if (!review || busy || (decided === 0 && !commentList.length)) return;
+    if (!review || busy || (decided === 0 && !commentList.length && !carry.current)) return;
     setBusy(true);
     setError(null);
     try {
       if (!unsent.current) {
         const decisions = Object.entries(dec).map(([id, accept]) => ({ id, accept }));
         const r = decisions.length ? await api.applyReview(chatId, review.fingerprint, decisions) : { kept: 0, reverted: 0, untouched: items.length };
-        unsent.current = { r, redo: redoCount ? redoPrompt(items.filter((it) => it.id in redo), redo) : null, comments: commentList.length ? commentList : null };
+        const old = carry.current;
+        const notes = [old?.redo, redoCount ? redoPrompt(items.filter((it) => it.id in redo), redo) : null].filter(Boolean).join("\n\n");
+        const said = [...(old?.comments ?? []), ...commentList];
+        unsent.current = { r: old ? { kept: old.r.kept + r.kept, reverted: old.r.reverted + r.reverted, untouched: r.untouched } : r, redo: notes || null, comments: said.length ? said : null };
+        carry.current = null;
+        setOwed(false);
       }
       const u = unsent.current;
       if (u.redo) { await onRedo?.(u.redo); u.redo = null; }
@@ -316,7 +327,7 @@ export default function ReviewMode({ chatId, title, api, onClose, onApplied, onR
         <button className="rv-btn" disabled={busy} onClick={close}>
           Close <kbd>esc</kbd>
         </button>
-        <button className="rv-btn rv-primary" disabled={busy || (decided === 0 && !commentList.length)} onClick={() => void apply()}>
+        <button className="rv-btn rv-primary" disabled={busy || (decided === 0 && !commentList.length && !owed)} onClick={() => void apply()}>
           {busy ? "Applying…" : rejected || redoCount || commentList.length ? `Apply · ${[rejected ? `revert ${rejected}` : "", redoCount ? `redo ${redoCount}` : "", commentList.length ? `send ${commentList.length} comment${commentList.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")}` : "Apply"} <kbd>⌘↵</kbd>
         </button>
       </header>

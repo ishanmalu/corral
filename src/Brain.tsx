@@ -1,16 +1,17 @@
 // The Brain: every account, agent, project, chat and the Markdown that steers them
-// (CLAUDE.md, memory, skills, commands…), linked up and drawn as one live graph.
-// Four looks share one layout; agents that are working right now glow at the
-// folder they're in.
-import { usePage } from "./usePage";
+// (CLAUDE.md, memory, skills, commands…), linked up and drawn as one map.
+// The looks share one layout. Files a chat is on right now hang off that chat.
+// It draws when something changed, and moves only while an agent works.
 import { invoke } from "@tauri-apps/api/core";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type Simulation } from "d3-force";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Chat, Snapshot } from "./api";
-import { openDash } from "./projectDash";
+import { doing, short, type Activity } from "./brainLive";
+import { onGraphicsReset } from "./graphics";
+import { dashOpen, openDash } from "./projectDash";
 import "./brain.css";
 
-export type Kind = "account" | "agent" | "project" | "chat" | "rules" | "memory" | "skill" | "command" | "subagent" | "doc" | "plan";
+export type Kind = "account" | "agent" | "project" | "chat" | "rules" | "memory" | "skill" | "command" | "subagent" | "doc" | "plan" | "file";
 export interface BrainNode { id: string; kind: Kind; label: string; path?: string; group?: string; active: boolean; chatId?: string; at: number }
 export interface BrainEdge { a: string; b: string; kind: string }
 export interface BrainGraph { nodes: BrainNode[]; edges: BrainEdge[]; truncated: boolean }
@@ -23,16 +24,11 @@ export const brainApi = {
   reveal: (path: string) => invoke<void>("brain_reveal", { path }),
 };
 
-export type Activity = {
-  chatId: string; title: string; project: string; cwd: string; state: string; since: number;
-  tool: string; action: string; file: string | null;
-  changed: { path: string; status: string; added: number; deleted: number }[];
-};
 type Opts = { labels: "few" | "all" | "none"; motion: boolean; links: boolean; liveOnly: boolean; size: "s" | "m" | "l"; curved: boolean; glow: boolean; stars: boolean };
 const OPTS_KEY = "corral.brainOpts";
 const DEF_OPTS: Opts = { labels: "few", motion: true, links: true, liveOnly: false, size: "m", curved: true, glow: true, stars: true };
 const SIZE = { s: 0.75, m: 1, l: 1.35 };
-// A fixed star field (screen-space fractions), drawn behind the graph with a slow twinkle.
+// A fixed star field (screen-space fractions), drawn behind the graph.
 const STARS = Array.from({ length: 140 }, (_, i) => ({ x: hash("sx" + i), y: hash("sy" + i), r: 0.4 + hash("sr" + i) * 1.1, p: hash("sp" + i) * 6.28 }));
 
 type Style = "constellation" | "aurora" | "neon" | "atlas" | "paper";
@@ -41,17 +37,17 @@ const STYLES: [Style, string][] = [["constellation", "Constellation"], ["aurora"
 
 export const KIND_LABEL: Record<Kind, string> = {
   account: "Accounts", agent: "Agents", project: "Projects", chat: "Chats", rules: "Rules", memory: "Memory",
-  skill: "Skills", command: "Commands", subagent: "Subagents", doc: "Docs", plan: "Plans",
+  skill: "Skills", command: "Commands", subagent: "Subagents", doc: "Docs", plan: "Plans", file: "Working files",
 };
 const SINGULAR: Record<Kind, string> = {
   account: "Account", agent: "Agent", project: "Project", chat: "Chat", rules: "Rules", memory: "Memory",
-  skill: "Skill", command: "Command", subagent: "Subagent", doc: "Doc", plan: "Plan",
+  skill: "Skill", command: "Command", subagent: "Subagent", doc: "Doc", plan: "Plan", file: "Working file",
 };
 const ATLAS: Record<Kind, string> = {
   account: "#f2a65a", agent: "#ff8fb0", project: "#7c9cff", chat: "#5ad1e6", rules: "#ffd166", memory: "#b48cff",
-  skill: "#3ddc84", command: "#ff7a59", subagent: "#e27bd8", doc: "#8f97a8", plan: "#c3e88d",
+  skill: "#3ddc84", command: "#ff7a59", subagent: "#e27bd8", doc: "#8f97a8", plan: "#c3e88d", file: "#5ef08f",
 };
-const BASE_R: Record<Kind, number> = { agent: 11, account: 9, project: 9, chat: 4.5, rules: 5, memory: 3.6, skill: 3.6, command: 3.4, subagent: 3.6, doc: 3, plan: 3 };
+const BASE_R: Record<Kind, number> = { agent: 11, account: 9, project: 9, chat: 4.5, rules: 5, memory: 3.6, skill: 3.6, command: 3.4, subagent: 3.6, doc: 3, plan: 3, file: 5 };
 const HUB = new Set<Kind>(["agent", "account", "project"]);
 const ORDER = Object.keys(KIND_LABEL) as Kind[];
 
@@ -119,37 +115,46 @@ const ease = (t: number) => 1 - (1 - t) ** 3;
 
 export function Brain(props: {
   snap: Snapshot;
+  /** What the running chats are on. */
+  acts: Activity[];
   statusOf: (c: Chat) => Live;
+  /** Something is in front of this page: its keys belong to that. */
+  covered: boolean;
   onOpenChat: (id: string) => void;
   onClose: () => void;
   onToast: (s: string) => void;
 }) {
-  const page = useRef<HTMLDivElement>(null);
-  usePage(page, false);
-  const [graph, setGraph] = useState<BrainGraph | null>(null);
+  const { acts } = props;
+  const [base, setGraph] = useState<BrainGraph | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [style, setStyle] = useState<Style>(() => { try { const v = localStorage.getItem(STYLE_KEY) as Style; return STYLES.some(([k]) => k === v) ? v : "constellation"; } catch { return "constellation"; } });
   const [hidden, setHidden] = useState<Set<Kind>>(new Set());
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
-  const [acts, setActs] = useState<Activity[]>([]);
-  const [openAct, setOpenAct] = useState<string | null>(null);
   const [showOpts, setShowOpts] = useState(false);
   const [opts, setOpts] = useState<Opts>(() => { try { return { ...DEF_OPTS, ...JSON.parse(localStorage.getItem(OPTS_KEY) || "{}") }; } catch { return DEF_OPTS; } });
   const optsRef = useRef(opts); optsRef.current = opts;
   const setOpt = <K extends keyof Opts>(k: K, v: Opts[K]) => setOpts((o) => { const n = { ...o, [k]: v }; try { localStorage.setItem(OPTS_KEY, JSON.stringify(n)); } catch { /* fine */ } return n; });
-  useEffect(() => {
-    let on = true;
-    const tick = () => brainApi.activity().then((a) => { if (on) setActs(a ?? []); }).catch(() => { if (on) setActs([]); });
-    tick(); const t = window.setInterval(() => !document.hidden && tick(), 4000);
-    return () => { on = false; clearInterval(t); };
-  }, []);
   const canvas = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const fitRef = useRef<(animate: boolean) => void>(() => {});
   const RM = useMemo(() => matchMedia("(prefers-reduced-motion: reduce)").matches, []);
+
+  // The files chats read or changed in this turn. The map is laid out again only when that list changes.
+  const files = JSON.stringify(acts.filter((a) => a.state !== "idle").flatMap((a) =>
+    [...new Set([...(a.file ? [a.file] : []), ...a.recent.filter((f) => f.now).map((f) => f.path)])].slice(0, 3).map((path) => [a.chatId, path, short(path, a)])));
+  const graph = useMemo(() => {
+    if (!base) return null;
+    const nodes = [...base.nodes], edges = [...base.edges], seen = new Map(nodes.filter((n) => n.path && n.id.startsWith("file:")).map((n) => [n.path!, n.id]));
+    for (const [chat, path, label] of JSON.parse(files) as string[][]) {
+      let id = seen.get(path);
+      if (!id) { id = "now:" + path; seen.set(path, id); nodes.push({ id, kind: "file", label, path, active: false, at: 0 }); }
+      edges.push({ a: `chat:${chat}`, b: id, kind: "works" });
+    }
+    return { ...base, nodes, edges };
+  }, [base, files]);
 
   // live status per chat, from the app: working, waiting for you, idle…
   const live = useMemo(() => {
@@ -157,8 +162,17 @@ export function Brain(props: {
     for (const c of props.snap.chats) if (!c.archived) m.set(c.id, props.statusOf(c));
     return m;
   }, [props.snap, props.statusOf]);
+  // What stands out: chats at work or waiting for you, and the project and account of one at work.
+  // An open chat that does nothing is a point like any other.
+  const states = useMemo(() => {
+    const m = new Map<string, Live>();
+    for (const n of graph?.nodes ?? []) { const s = n.chatId && live.get(n.chatId); if (s === "working" || s === "waiting") m.set(n.id, s); }
+    for (const e of graph?.edges ?? []) for (const [c, to] of [[e.a, e.b], [e.b, e.a]]) if (c.startsWith("chat:") && m.get(c) === "working" && /^(proj|acct):/.test(to)) m.set(to, "working");
+    return m;
+  }, [graph, live]);
 
-  const load = useCallback(() => brainApi.graph().then((g) => { setGraph(g); setErr(null); }).catch((e) => setErr(String(e))), []);
+  // Looked at again every 30 s. The same as before stays as it is, so nothing moves.
+  const load = useCallback(() => brainApi.graph().then((g) => { setGraph((old) => (JSON.stringify(old) === JSON.stringify(g) ? old : g)); setErr(null); }).catch((e) => setErr(String(e))), []);
   useEffect(() => { load(); const t = window.setInterval(() => !document.hidden && load(), 30_000); return () => clearInterval(t); }, [load]);
   useEffect(() => { try { localStorage.setItem(STYLE_KEY, style); } catch { /* a per-viewer nicety */ } }, [style]);
 
@@ -170,6 +184,9 @@ export function Brain(props: {
   const neigh = useRef(new Map<string, Set<string>>());
   const hubRef = useRef<string | null>(null);
   const view = useRef({ k: 1, x: 0, y: 0, fitted: false, fitBy: 0 });
+  /** Something changed: draw, and go on for this long (ms) so it can settle. */
+  const kick = useRef<(ms?: number) => void>(() => {});
+  useEffect(() => { kick.current(700); }, [graph, q, sel, hidden, opts, style, [...states].join()]);
 
   useEffect(() => {
     if (!graph) return;
@@ -206,6 +223,8 @@ export function Brain(props: {
       .alpha(fresh ? 1 : 0.25)
       .alphaDecay(0.028)
       .velocityDecay(0.38);
+    sim.current.on("tick", () => kick.current());
+    kick.current(2200); // the points come in one after another
     if (fresh) { view.current.fitted = false; view.current.fitBy = performance.now() + 1600; }
     return () => { sim.current?.stop(); };
   }, [graph, RM]);
@@ -220,14 +239,15 @@ export function Brain(props: {
   const selRef = useRef<string | null>(null); selRef.current = sel;
   const hiddenRef = useRef(hidden); hiddenRef.current = hidden;
   const matchRef = useRef(match); matchRef.current = match;
-  const liveRef = useRef(live); liveRef.current = live;
+  const liveRef = useRef(states); liveRef.current = states;
   const styleRef = useRef(style); styleRef.current = style;
 
   // ---- drawing, pan, zoom, drag ----
   useEffect(() => {
     const cv = canvas.current!, box = wrap.current!;
     const x = cv.getContext("2d")!;
-    let raf = 0, w = 0, h = 0, dpr = 1;
+    let raf = 0, w = 0, h = 0, dpr = 1, until = 0, last = 0;
+    kick.current = (ms = 120) => { until = Math.max(until, performance.now() + ms); raf ||= requestAnimationFrame(draw); };
     const size = () => {
       dpr = Math.min(2, window.devicePixelRatio || 1);
       w = box.clientWidth; h = box.clientHeight;
@@ -237,7 +257,7 @@ export function Brain(props: {
     size();
     if (!view.current.fitted) { view.current.x = w / 2; view.current.y = h / 2 + 30; view.current.k = 0.7; }
     // keep the brain centred when the window or the sidebar changes size
-    const ro = new ResizeObserver(() => { size(); if (view.current.fitted) fitRef.current(false); });
+    const ro = new ResizeObserver(() => { size(); if (view.current.fitted) fitRef.current(false); kick.current(); });
     ro.observe(box);
 
     const tween = (target: { k: number; x: number; y: number }, ms: number) => {
@@ -246,6 +266,7 @@ export function Brain(props: {
       const step = () => {
         const t = Math.min(1, (performance.now() - t0) / ms), e = ease(t);
         v.k = from.k + (target.k - from.k) * e; v.x = from.x + (target.x - from.x) * e; v.y = from.y + (target.y - from.y) * e;
+        kick.current();
         if (t < 1) requestAnimationFrame(step);
       };
       step();
@@ -256,7 +277,7 @@ export function Brain(props: {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const n of ns) { x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r); }
       const chips = (box.parentElement?.querySelector(".br-filters") as HTMLElement | null)?.getBoundingClientRect();
-      const panel = selRef.current ? 340 : 0, top = chips ? chips.bottom - box.getBoundingClientRect().top + 16 : 110, bottom = 100, side = 60;
+      const panel = selRef.current ? 340 : 0, top = chips ? chips.bottom - box.getBoundingClientRect().top + 16 : 110, bottom = h < 700 ? 40 : 100, side = 60;
       const k = Math.max(0.12, Math.min(2.2, Math.min((w - panel - side * 2) / (x1 - x0 || 1), (h - top - bottom) / (y1 - y0 || 1))));
       const target = { k, x: (w - panel) / 2 - ((x0 + x1) / 2) * k, y: top + (h - top - bottom) / 2 - ((y0 + y1) / 2) * k };
       animate ? tween(target, 650) : Object.assign(view.current, target);
@@ -264,6 +285,11 @@ export function Brain(props: {
     (box as any).__tween = tween;
 
     const draw = (now: number) => {
+      raf = 0;
+      const lively = !RM && optsRef.current.motion && [...liveRef.current.values()].includes("working");
+      if (now < until || lively) raf = requestAnimationFrame(draw);
+      if (now >= until && now - last < 40) return; // only the live dots move: 25 times a second is plenty
+      last = now;
       const T = THEMES[styleRef.current];
       const v = view.current, s = sim.current;
       if (s && !v.fitted && nodesRef.current.length && (s.alpha() < 0.12 || now > v.fitBy)) { v.fitted = true; fitRef.current(true); }
@@ -271,12 +297,9 @@ export function Brain(props: {
       x.globalCompositeOperation = "source-over";
       T.bg(x, w, h);
       if (optsRef.current.stars && styleRef.current !== "paper" && styleRef.current !== "atlas") {
-        // Stars only twinkle while something is actually happening; a quiet brain holds still.
-        const busy = [...liveRef.current.values()].some((st) => st === "working" || st === "waiting") || nodesRef.current.some((n) => n.active);
-        const tw = RM || !optsRef.current.motion || !busy ? 0 : now / 1800;
         x.fillStyle = "#ffffff";
         for (const st of STARS) {
-          x.globalAlpha = 0.12 + 0.22 * (0.5 + 0.5 * Math.sin(tw + st.p));
+          x.globalAlpha = 0.12 + 0.22 * (0.5 + 0.5 * Math.sin(st.p));
           x.beginPath(); x.arc(st.x * w + view.current.x * 0.03, st.y * h + view.current.y * 0.03, st.r, 0, 7); x.fill();
         }
         x.globalAlpha = 1;
@@ -285,7 +308,8 @@ export function Brain(props: {
       const focus = hoverRef.current ?? selRef.current;
       const near = focus ? neigh.current.get(focus) ?? new Set<string>() : null;
       const m = matchRef.current, lv = liveRef.current;
-      const isLive = (n: P) => n.active || (n.chatId ? lv.get(n.chatId) === "working" || lv.get(n.chatId) === "waiting" : false);
+      const isLive = (n: P) => lv.has(n.id);
+      const works = (n: P) => !!n.chatId && lv.get(n.id) === "working";
       const o = optsRef.current, still = RM || !o.motion;
       const liveNear = new Set<string>();
       if (o.liveOnly) for (const n of nodes) if (isLive(n)) { liveNear.add(n.id); for (const k of neigh.current.get(n.id) ?? []) liveNear.add(k); }
@@ -311,13 +335,13 @@ export function Brain(props: {
         for (const l of links) if ((l.source.id === focus || l.target.id === focus) && !hid.has(l.source.kind) && !hid.has(l.target.kind)) { x.moveTo(l.source.x, l.source.y); x.lineTo(l.target.x, l.target.y); }
         x.stroke();
       }
-      // work flowing along the links of anything live
+      // work flowing along the links of a chat at work
       if (!still) {
         x.globalCompositeOperation = T.blend;
         x.fillStyle = T.flow;
         for (const l of links) {
           const a = l.source, b = l.target;
-          if (!(isLive(a) || isLive(b)) || hid.has(a.kind) || hid.has(b.kind)) continue;
+          if (!(works(a) || works(b)) || hid.has(a.kind) || hid.has(b.kind)) continue;
           const t = (now / 1600 + a.seed + b.seed) % 1;
           x.globalAlpha = 0.85 * Math.sin(t * Math.PI);
           x.beginPath(); x.arc(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 1.9 / Math.sqrt(v.k), 0, 7); x.fill();
@@ -336,11 +360,11 @@ export function Brain(props: {
         const r = n.r * SIZE[o.size] * nn.hs * (0.3 + 0.7 * ease(g));
         const faded = nn.fa < 0.5;
         x.globalAlpha = nn.fa * g;
-        const col = T.node(n);
+        const col = n.kind === "file" ? T.work : T.node(n);
         if (T.glow && o.glow && !faded) { x.shadowColor = col; x.shadowBlur = T.glow * (HUB.has(n.kind) ? 2 : 1); }
         x.fillStyle = col;
         if (T.cards && n.id === hubRef.current) {
-          crystal(x, n.x, n.y, r * 2.4, col, now, RM);
+          crystal(x, n.x, n.y, r * 2.4, col);
         } else if (T.cards && !HUB.has(n.kind) && n.kind !== "chat" && v.k > 0.9) {
           const cw = r * 4.2, ch = r * 2.2;
           x.fillRect(n.x - cw / 2, n.y - ch / 2, cw, ch * 0.32);
@@ -351,7 +375,7 @@ export function Brain(props: {
           const rr = r * (HUB.has(n.kind) ? 1.7 : 1.5);
           const gr = x.createRadialGradient(n.x - rr * 0.25, n.y - rr * 0.25, 0, n.x, n.y, rr);
           gr.addColorStop(0, col); gr.addColorStop(0.55, col + "aa"); gr.addColorStop(1, col + "00");
-          x.globalAlpha *= n.active || HUB.has(n.kind) ? 0.9 : 0.55;
+          x.globalAlpha *= isLive(n) || HUB.has(n.kind) ? 0.9 : 0.55;
           x.fillStyle = gr; x.beginPath(); x.arc(n.x, n.y, rr, 0, 7); x.fill();
         } else {
           x.beginPath(); x.arc(n.x, n.y, r, 0, 7); x.fill();
@@ -359,11 +383,11 @@ export function Brain(props: {
         x.shadowBlur = 0;
       }
       x.globalCompositeOperation = "source-over";
-      // live rings: working pulses, waiting-for-you pulses in the warning colour
+      // live rings: working pulses, waiting for you holds still in the warning colour
       for (const n of nodes) {
         if (hid.has(n.kind) || !isLive(n)) continue;
-        const st = n.chatId ? lv.get(n.chatId) : "working";
-        const ph = still ? 0.5 : (now / 1400 + n.seed) % 1;
+        const st = lv.get(n.id);
+        const ph = still || st === "waiting" ? 0.5 : (now / 1400 + n.seed) % 1;
         x.globalAlpha = 1 - ph;
         x.strokeStyle = st === "waiting" ? T.wait : T.work;
         x.lineWidth = 1.6 / v.k;
@@ -373,7 +397,6 @@ export function Brain(props: {
       const sn = selRef.current ? byId.current.get(selRef.current) : null;
       if (sn) {
         x.strokeStyle = T.ring; x.lineWidth = 1.5 / v.k; x.setLineDash([4 / v.k, 4 / v.k]);
-        x.lineDashOffset = RM ? 0 : -now / 60;
         x.beginPath(); x.arc(sn.x, sn.y, sn.r + 7, 0, 7); x.stroke();
         x.setLineDash([]);
       }
@@ -384,18 +407,19 @@ export function Brain(props: {
       x.textBaseline = "middle";
       // draw the most important labels first and skip any that would overlap one already drawn
       const placed: [number, number, number, number][] = [];
-      const rank = (n: P) => (n.id === focus ? 0 : isLive(n) ? 1 : HUB.has(n.kind) ? 2 : 3);
+      const rank = (n: P) => (n.id === focus ? 0 : isLive(n) || n.kind === "file" ? 1 : HUB.has(n.kind) ? 2 : 3);
       for (const n of [...nodes].sort((a, b) => rank(a) - rank(b))) {
         if (hid.has(n.kind) || grow(n) < 1) continue;
         const show = o.labels === "none" ? n.id === focus || isLive(n)
           : o.labels === "all" ? true
-          : HUB.has(n.kind) || n.id === focus || near?.has(n.id) || m?.has(n.id) || isLive(n) || v.k > 1.7;
+          : HUB.has(n.kind) || n.kind === "file" || n.id === focus || near?.has(n.id) || m?.has(n.id) || isLive(n) || v.k > 1.7;
         if (!show || (dim(n) && n.id !== focus)) continue;
         const sx = n.x * v.k + v.x, sy = n.y * v.k + v.y;
         if (sx < -80 || sy < -20 || sx > w + 80 || sy > h + 20) continue;
-        const text = n.label.length > 28 ? n.label.slice(0, 27) + "…" : n.label;
+        const name = n.kind === "file" ? n.label.split("/").pop()! : n.label;
+        const text = name.length > 28 ? name.slice(0, 27) + "…" : name;
         const tw = x.measureText(text).width;
-        const pill = HUB.has(n.kind) || n.id === focus || isLive(n);
+        const pill = HUB.has(n.kind) || n.kind === "file" || n.id === focus || isLive(n);
         const ly = sy + n.r * v.k + 12;
         const bx = sx - tw / 2 - 8, by = ly - 10, bw = tw + 16, bh = 20;
         if (n.id !== focus && placed.some(([px, py, pw, ph]) => bx < px + pw && px < bx + bw && by < py + ph && py < by + bh)) continue;
@@ -409,9 +433,8 @@ export function Brain(props: {
         x.fillText(text, sx - tw / 2, ly);
         x.globalAlpha = 1;
       }
-      raf = requestAnimationFrame(draw);
     };
-    raf = requestAnimationFrame(draw);
+    kick.current(700);
 
     let drag: { n: P | null; sx: number; sy: number; vx: number; vy: number; moved: boolean } | null = null;
     const toWorld = (e: MouseEvent) => { const b = cv.getBoundingClientRect(); return { wx: (e.clientX - b.left - view.current.x) / view.current.k, wy: (e.clientY - b.top - view.current.y) / view.current.k }; };
@@ -432,11 +455,12 @@ export function Brain(props: {
         if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
         if (drag.n) { if (drag.moved) { const { wx, wy } = toWorld(e); drag.n.fx = wx; drag.n.fy = wy; sim.current?.alphaTarget(0.2).restart(); } }
         else { view.current.x = drag.vx + dx; view.current.y = drag.vy + dy; }
+        kick.current();
         return;
       }
       if (e.target !== cv) return;
       const n = hit(e);
-      hoverRef.current = n?.id ?? null;
+      if (hoverRef.current !== (n?.id ?? null)) { hoverRef.current = n?.id ?? null; kick.current(500); }
       cv.style.cursor = n ? "pointer" : "grab";
     };
     const up = () => {
@@ -451,11 +475,15 @@ export function Brain(props: {
       const b = cv.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top;
       const v = view.current, k = Math.max(0.1, Math.min(6, v.k * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0022))));
       v.x = mx - ((mx - v.x) / v.k) * k; v.y = my - ((my - v.y) / v.k) * k; v.k = k;
+      kick.current();
     };
-    const leave = () => { hoverRef.current = null; };
+    const leave = () => { hoverRef.current = null; kick.current(500); };
     cv.addEventListener("mousedown", down); window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
     cv.addEventListener("wheel", wheel, { passive: false }); cv.addEventListener("mouseleave", leave);
+    const off = onGraphicsReset(() => kick.current(), cv);
     return () => {
+      off();
+      kick.current = () => {};
       cancelAnimationFrame(raf); ro.disconnect();
       cv.removeEventListener("mousedown", down); window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
       cv.removeEventListener("wheel", wheel); cv.removeEventListener("mouseleave", leave);
@@ -476,6 +504,7 @@ export function Brain(props: {
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (props.covered || dashOpen()) return;
       const typing = (e.target as HTMLElement)?.tagName === "INPUT";
       if (e.key === "Escape") {
         e.stopPropagation(); e.preventDefault();
@@ -507,34 +536,24 @@ export function Brain(props: {
     for (const n of graph?.nodes ?? []) c.set(n.kind, (c.get(n.kind) ?? 0) + 1);
     return c;
   }, [graph]);
-  const working = useMemo(() => {
-    if (!graph) return [];
-    const proj = new Map<string, string>();
-    for (const e of graph.edges) if (e.kind === "in") proj.set(e.a, e.b);
-    const byNode = new Map(graph.nodes.map((n) => [n.id, n]));
-    return graph.nodes
-      .filter((n) => n.kind === "chat" && n.chatId && (live.get(n.chatId) === "working" || live.get(n.chatId) === "waiting"))
-      .map((n) => ({ n, st: live.get(n.chatId!)!, proj: byNode.get(proj.get(n.id) ?? "") }));
-  }, [graph, live]);
   const linked = useMemo(() => {
     if (!sel || !graph) return [];
     const ids = neigh.current.get(sel) ?? new Set();
     return graph.nodes.filter((n) => ids.has(n.id)).sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
   }, [sel, graph]);
   const home = props.snap.home ?? "";
+  const busy = acts.filter((a) => a.state !== "idle");
 
   return (
-    <div className={"brain st-" + style} ref={page} role="region" aria-label="Brain">
+    <div className={"brain st-" + style}>
       <div className="br-canvas" ref={wrap}><canvas ref={canvas} aria-label="Graph of accounts, projects, chats and agent files" /></div>
 
       <div className="br-top">
         <div className="br-title">
-          <span className="br-mark" aria-hidden />
-          <b>Brain</b>
-          <span className="dim">{graph ? `${graph.nodes.length.toLocaleString()} nodes${graph.truncated ? " · capped" : ""}` : "Linking everything up…"}</span>
+          <span className="dim">{graph ? `${graph.nodes.length.toLocaleString()} things${graph.truncated ? " · capped" : ""}` : "Linking everything up…"}</span>
         </div>
         <span className="grow" />
-        <input ref={searchRef} className="br-search" placeholder="Search the brain" aria-label="Search the brain" value={q} onChange={(e) => setQ(e.target.value)}
+        <input ref={searchRef} className="br-search" placeholder="Search the map" aria-label="Search the map" value={q} onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && match?.size) focusNode([...match][0]); }} />
         <div className="br-styles" role="radiogroup" aria-label="Look">
           {STYLES.map(([v, l], i) => (
@@ -546,7 +565,6 @@ export function Brain(props: {
         <button className={"br-icon" + (showOpts ? " on" : "")} title="View options · O" aria-label="View options" aria-expanded={showOpts} onClick={() => setShowOpts((v) => !v)}>⚙</button>
         <button className="br-icon" title="Fit to screen · F" aria-label="Fit to screen" onClick={refit}>⤢</button>
         <button className="br-icon" title="Rescan folders" aria-label="Rescan folders" onClick={() => { load(); props.onToast("Rescanning folders"); }}>↻</button>
-        <button className="br-icon" title="Close · esc" aria-label="Close Brain" onClick={props.onClose}>×</button>
       </div>
 
       {showOpts && (
@@ -578,45 +596,18 @@ export function Brain(props: {
       </div>
 
       <div className="br-working" aria-live="polite">
-        <div className="br-wh"><span className={"br-pulse" + (acts.length ? " on" : "")} />{acts.length ? `${acts.filter((a) => a.state !== "idle").length || acts.length} agent${acts.length > 1 ? "s" : ""} ${acts.some((a) => a.state !== "idle") ? "working" : "open"}` : working.length ? `${working.length} working now` : "Nothing running"}</div>
-        {acts.slice(0, 8).map((a) => {
-          const node = graph?.nodes.find((n) => n.chatId === a.chatId);
-          const open = openAct === a.chatId;
-          const add = a.changed.reduce((t, f) => t + f.added, 0), del = a.changed.reduce((t, f) => t + f.deleted, 0);
+        <div className="br-wh">{busy.length ? `${busy.length} agent${busy.length > 1 ? "s" : ""} on something` : acts.length ? "Every agent is idle" : "Nothing is running"}</div>
+        {busy.slice(0, 8).map((a) => {
+          const d = doing(a, Date.now(), home);
           return (
-            <div key={a.chatId} className={"br-act" + (open ? " open" : "")}>
-              <button className="br-wrow" onClick={() => { setOpenAct(open ? null : a.chatId); if (node) focusNode(node.id); }}>
-                <i className={a.state === "waiting" ? "wait" : a.state === "working" ? "work" : "idle"} />
-                <span className="br-wt">{a.title}</span>
-                <span className="br-wp">{tilde(a.project, home).split("/").pop()}</span>
-                <span className="br-wf">{a.state === "waiting" ? "needs you" : a.action ? `${a.tool} · ${a.file ? a.file.split("/").pop() : a.action}` : a.state}</span>
-                {a.changed.length > 0 && <span className="br-wc">{a.changed.length} file{a.changed.length > 1 ? "s" : ""} <b className="add">+{add}</b> <b className="del">−{del}</b></span>}
-              </button>
-              {open && (
-                <div className="br-files">
-                  <div className="br-fdir" title={a.cwd}>{tilde(a.cwd, home)}</div>
-                  {a.action && <div className="br-now"><em>now</em> {a.action}</div>}
-                  {a.changed.length === 0 && <div className="br-more">No changed files yet.</div>}
-                  {a.changed.map((f) => (
-                    <div key={f.path} className="br-file" title={f.path}>
-                      <span className={"st st-" + f.status.replace(/\?/g, "n")}>{f.status === "??" ? "new" : f.status}</span>
-                      <span className="fp">{f.path}</span>
-                      <span className="fn"><b className="add">+{f.added}</b> <b className="del">−{f.deleted}</b></span>
-                    </div>
-                  ))}
-                  <button className="btn primary br-openchat" onClick={() => { props.onOpenChat(a.chatId); props.onClose(); }}>Open chat</button>
-                </div>
-              )}
-            </div>
+            <button key={a.chatId} className="br-wrow" title="Show it on the map" onClick={() => focusNode(`chat:${a.chatId}`)}>
+              <i className={a.state === "waiting" ? "wait" : "work"} />
+              <span className="br-wt">{a.title}</span>
+              <span className="br-wp">{a.project.split("/").filter(Boolean).pop()}</span>
+              <span className="br-wf">{d.verb} {d.what}</span>
+            </button>
           );
         })}
-        {!acts.length && working.slice(0, 8).map(({ n, st, proj }) => (
-          <button key={n.id} className="br-wrow" onClick={() => focusNode(n.id)}>
-            <i className={st === "waiting" ? "wait" : "work"} />
-            <span className="br-wt">{n.label}</span>
-            <span className="br-wf">{st === "waiting" ? "needs you" : "working"} in {proj ? tilde(proj.path ?? proj.label, home) : "no folder"}</span>
-          </button>
-        ))}
       </div>
 
       {err && <div className="br-empty">{err}</div>}
@@ -664,10 +655,9 @@ function roundRect(x: CanvasRenderingContext2D, a: number, b: number, w: number,
   x.beginPath(); x.moveTo(a + r, b); x.arcTo(a + w, b, a + w, b + h, r); x.arcTo(a + w, b + h, a, b + h, r); x.arcTo(a, b + h, a, b, r); x.arcTo(a, b, a + w, b, r); x.closePath();
 }
 
-/** Neon's centrepiece: a slowly turning crystal on the most-linked node. */
-function crystal(x: CanvasRenderingContext2D, cx: number, cy: number, r: number, col: string, now: number, still: boolean) {
-  const t = still ? 0 : now / 4000;
-  const pts = Array.from({ length: 6 }, (_, i) => { const a = t + (i / 6) * Math.PI * 2; return [cx + Math.cos(a) * r * 0.7, cy + Math.sin(a) * r * 0.35] as const; });
+/** Neon's centrepiece: a crystal on the most-linked node. */
+function crystal(x: CanvasRenderingContext2D, cx: number, cy: number, r: number, col: string) {
+  const pts = Array.from({ length: 6 }, (_, i) => { const a = (i / 6) * Math.PI * 2; return [cx + Math.cos(a) * r * 0.7, cy + Math.sin(a) * r * 0.35] as const; });
   x.save();
   x.shadowColor = col; x.shadowBlur = 30;
   const g = x.createLinearGradient(cx, cy - r, cx, cy + r); g.addColorStop(0, "#e9dcff"); g.addColorStop(1, col);

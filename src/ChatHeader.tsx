@@ -8,6 +8,7 @@ import { AUTO_AGENTS } from "./autopilotUi";
 import { cost, dollars, short } from "./usage";
 import { PlanChip } from "./planChip";
 import { ChatOptions } from "./chatOptions";
+import { withKey } from "./keys";
 
 type Tok = { input: number; output: number; cacheWrite: number; cacheRead: number };
 
@@ -114,8 +115,8 @@ export function ChatHeader(props: {
       })()}
       {!props.isModel && (show("split") || show("changes")) && (
         <span className="webnav">
-          {show("split") && <button className={props.split ? "on" : ""} aria-pressed={props.split} title="Add a pane to the grid (⌘⇧S)" aria-label="Add a pane to the grid" onClick={() => props.onCommand("split")}>◫</button>}
-          {show("changes") && <button className={props.review ? "on" : ""} aria-pressed={props.review} title="Changes (⌘D)" aria-label="Changes" onClick={() => props.onCommand("review")}>±</button>}
+          {show("split") && <button className={props.split ? "on" : ""} aria-pressed={props.split} title={withKey("Add a pane to the grid", "split")} aria-label="Add a pane to the grid" onClick={() => props.onCommand("split")}>◫</button>}
+          {show("changes") && <button className={props.review ? "on" : ""} aria-pressed={props.review} title={withKey("Changes", "review")} aria-label="Changes" onClick={() => props.onCommand("review")}>±</button>}
         </span>
       )}
       <button className="ch-more" title="More" aria-label="More for this chat" aria-haspopup="menu" onClick={props.onMore}>…</button>

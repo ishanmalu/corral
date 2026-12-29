@@ -40,9 +40,10 @@ function day(at: number): string {
 }
 
 /** Count of items newer than the last visit, for the sidebar badge. Polls every 30 minutes. */
-export function useNewsCount(): number {
+export function useNewsCount(on = true): number {
   const [n, setN] = useState(0);
   useEffect(() => {
+    if (!on) return;
     let live = true;
     const tick = () => { if (document.hidden) return; const urls = seenUrls(); getNews().then((x) => { if (live) setN(x.items.filter((i) => i.kind !== "x" && isNew(i, newsSeen(), urls)).length); }).catch(() => {}); };
     const first = window.setTimeout(tick, 8000);
@@ -50,7 +51,7 @@ export function useNewsCount(): number {
     const reset = () => setN(0);
     window.addEventListener("corral-news-seen", reset);
     return () => { live = false; window.clearTimeout(first); window.clearInterval(id); window.removeEventListener("corral-news-seen", reset); };
-  }, []);
+  }, [on]);
   return n;
 }
 

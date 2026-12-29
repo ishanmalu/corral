@@ -42,6 +42,10 @@ export const spread = (picks: Pick[], count: number): Pick[] => (picks.length ? 
 export const frameDoc = (html: string, first?: Picked) =>
   /<html|<body/i.test(html) || !first ? html : `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:24px;background:${first.backdrop.replace(/[^\w(),. ]/g, "") || "#fff"};font-family:${first.font.replace(/[^\w ,'-]/g, "")}">${html}`;
 
+const KINDS: Record<string, string> = { a: "Link", button: "Button", input: "Field", textarea: "Field", select: "Menu", label: "Label", img: "Picture", svg: "Picture", video: "Video", form: "Form", nav: "Navigation", header: "Header", footer: "Footer", ul: "List", ol: "List", li: "List item", table: "Table", p: "Text", span: "Text", h1: "Heading", h2: "Heading", h3: "Heading", h4: "Heading", h5: "Heading", h6: "Heading" };
+/** What a selected part is, the way you'd say it, and which component it's in. */
+export const partName = (p: { tag: string; component: string }) => ({ kind: KINDS[p.tag] ?? "Section", from: p.component.split(" › ").pop()?.split("/").pop() ?? "" });
+
 /** The box between two points of a picture (0 to 1), kept on it. Null while it's only a click. */
 export const cropBox = (a: { x: number; y: number }, b: { x: number; y: number }) => {
   const c = (v: number) => Math.min(1, Math.max(0, v));

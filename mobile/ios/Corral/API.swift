@@ -229,6 +229,38 @@ final class API {
     }
     func removeDesign(_ id: String) async throws { try await post("/api/designs/remove", ["id": id]) }
 
+    // MARK: what your chats published
+
+    struct Made: Decodable, Identifiable, Hashable {
+        struct Part: Decodable, Hashable { let id: String; let name: String }
+        /// No size (0) means a page: as wide as the screen it's on.
+        struct Screen: Decodable, Identifiable, Hashable { let file: String; let title: String; let w: Double; let h: Double; let page: String; var id: String { file } }
+        struct Note: Decodable, Hashable { let page: String; let text: String; let title: Bool }
+        let key: String; let url: String; let title: String; let chatId: String; let chat: String; let account: String; let model: String?
+        let at: Double; let canvas: Bool; let live: Bool; let missing: Int
+        let pages: [Part]; let boards: [Screen]; let notes: [Note]
+        var id: String { key }
+    }
+    /// The first look goes through your chats' whole logs, which can take a moment.
+    func made() async throws -> [Made] { (try await get("/api/made", timeout: 40) as [String: [Made]])["made"] ?? [] }
+    /// One of its files, and what kind it is.
+    func madeFile(_ key: String, _ path: String) async throws -> (Data, String) {
+        #if DEBUG
+        if let demo = MadeDemo.file(key, path) { return demo }
+        #endif
+        var r = try request("api/made/\(key)\(path)")
+        r.timeoutInterval = 30
+        let (data, head) = try await sendFull(r)
+        return (data, head.value(forHTTPHeaderField: "X-Corral-Type") ?? "application/octet-stream")
+    }
+    /// What to tell a chat about the screens you chose.
+    func useMade(_ key: String, files: [String]) async throws -> String {
+        #if DEBUG
+        if MadeDemo.on { return "I picked these designs: \(files.joined(separator: ", ")). Build them in this project." }
+        #endif
+        return try await post("/api/made/use", ["key": key, "files": files] as [String: Any]).message ?? ""
+    }
+
     // MARK: plumbing
 
     private func request(_ path: String) throws -> URLRequest {
@@ -258,25 +290,30 @@ final class API {
         return (try? JSONDecoder().decode(Reply.self, from: data)) ?? Reply()
     }
 
-    private func send(_ r: URLRequest) async throws -> Data {
+    private func send(_ r: URLRequest) async throws -> Data { try await sendFull(r).0 }
+
+    private func sendFull(_ r: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, resp): (Data, URLResponse)
         do { (data, resp) = try await session.data(for: r) } catch {
             let ns = error as NSError
             let host = r.url?.host ?? "?"
             let port = r.url?.port.map { ":\($0)" } ?? ""
-            if r.httpMethod == "POST", ns.code == NSURLErrorTimedOut {
-                throw APIError(message: "Your Mac didn't answer in time. It may still have done this, so check before you try again.")
+            // Only these say it never left the phone. Anything else (a lock, a switch of network) may
+            // have come after your Mac got it.
+            let neverLeft = [NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet, NSURLErrorAppTransportSecurityRequiresSecureConnection].contains(ns.code)
+            if r.httpMethod == "POST", !neverLeft {
+                throw APIError(message: "Your Mac didn't answer. It may still have done this, so check before you try again.")
             }
             throw APIError(message: "Can't reach your Mac at \(host)\(port). Check that Corral is open and Tailscale is on, on both your Mac and this phone. (\(ns.localizedDescription) [\(ns.code)])")
         }
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
+        let head = resp as? HTTPURLResponse, code = head?.statusCode ?? 0
+        guard let head, (200..<300).contains(code) else {
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["error"] as? String) ?? (obj?["message"] as? String)
             if code == 401, r.url?.path != "/api/pair" { NotificationCenter.default.post(name: .corralUnpaired, object: nil) }
             throw APIError(message: msg ?? "Corral answered \(code).")
         }
-        return data
+        return (data, head)
     }
 }
 

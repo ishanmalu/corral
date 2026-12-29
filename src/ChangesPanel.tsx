@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Changes, type Chat } from "./api";
 import { PrPanel } from "./PrPanel";
 import { openPrFlow, PrFlow } from "./prUi";
+import { withKey } from "./keys";
 
 const STATUS: Record<string, string> = { M: "modified", A: "added", D: "deleted", R: "renamed", "??": "new" };
 
@@ -235,7 +236,7 @@ export function ChangesPanel(props: { chat: Chat; revision: number; busy: boolea
         )}
         <span className="grow" />
         <button className="c-x" title="Refresh" aria-label="Refresh changes" onClick={load}>↻</button>
-        <button className="c-x" title="Close (⌘D)" aria-label="Close changes" onClick={props.onClose}>×</button>
+        <button className="c-x" title={withKey("Close", "review")} aria-label="Close changes" onClick={props.onClose}>×</button>
       </div>
 
       <div className="c-mid">

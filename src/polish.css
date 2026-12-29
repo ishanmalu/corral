@@ -240,7 +240,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-widt
 .cs-issues { display: grid; max-height: 220px; overflow: auto; }
 .cs-issues button { text-align: left; padding: 5px 6px; border: 0; background: none; border-radius: 6px; cursor: pointer; font: inherit; }
 .cs-issues button:hover { background: var(--hover); }
-.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 148px; overflow: auto; }
+.cs-chips { flex: none; display: flex; flex-wrap: wrap; gap: 6px; max-height: 148px; overflow: auto; }
 .cs-chip { font: inherit; font-size: var(--fs-s); color: var(--t2); border: 1px solid var(--line); border-radius: 99px; background: none; padding: 3px 10px; cursor: pointer; }
 .cs-chip:hover { color: var(--t1); }
 .cs-chip.on { background: var(--sel); color: var(--on-sel, var(--t1)); border-color: var(--accent, #3f6bff); }

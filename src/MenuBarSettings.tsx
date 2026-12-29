@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { Snapshot } from "./api";
+import { useEffect, useState } from "react";
+import { api, type Snapshot } from "./api";
 import { logoFor, PixelLogo } from "./Logo";
 import { sortProfiles } from "./App";
 import { loadTray, saveTray, trayTitle, type TrayPrefs } from "./trayPrefs";
@@ -47,12 +47,18 @@ export function MenuBarSettings({ snap, usage }: { snap: Snapshot; usage: Record
       <span>{label}</span>
     </label>
   );
+  const [shown, setShown] = useState(true);
+  useEffect(() => { api.trayGet().then(setShown).catch(() => {}); }, []);
   const accounts = sortProfiles(snap.profiles).filter((a) => a.agent === "claude" || a.agent === "codex");
 
   return (
     <div className="s-sec">
       <h2>Menu bar</h2>
       <p className="dim">What sits next to Corral's icon at the top of your screen, and what the usage panel lists when you click it.</p>
+      <label className="mb-check mb-show">
+        <input type="checkbox" checked={shown} onChange={(e) => { const on = e.target.checked; api.trayShow(on).then(() => setShown(on)).catch(() => {}); }} />
+        <span>Show Corral in the menu bar</span>
+      </label>
 
       <div className="mb-gallery" role="radiogroup" aria-label="Menu bar style">
         {STYLES.map(([v, label]) => {

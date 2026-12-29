@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { api, type AutomationPrefs, type Chat, type PlanStatus, type ReviewNote, type Schedule, type Snapshot } from "./api";
 import type { PaletteItem } from "./Palette";
+import { withKey } from "./keys";
 
 const MODELS = [
   ["", "Chat's own model"],
@@ -112,7 +113,7 @@ export function AutomationSettings({ snap, onChange }: { snap: Snapshot; onChang
           </div>
         </div>
         <p className="dim small" style={{ margin: "0 0 10px" }}>
-          A git pre-commit hook goes into Corral's own worktrees only, never your main checkout. After a turn that changes files, the agent can't commit until you open Review changes (⌘⇧R) and apply it. Turn it on for one chat from its right-click menu.
+          A git pre-commit hook goes into Corral's own worktrees only, never your main checkout. After a turn that changes files, the agent can't commit until you open {withKey("Review changes", "fullreview")} and apply it. Turn it on for one chat from its right-click menu.
         </p>
         <div className="lbl">
           <span>Second opinion</span>

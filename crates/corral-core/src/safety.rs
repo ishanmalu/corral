@@ -291,15 +291,10 @@ pub fn load(data: &Path) -> SafetyPrefs {
 
 /// Writes the hook script and rules file next to Corral's other hooks.
 pub fn install(data: &Path, p: &SafetyPrefs) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = data.join("hooks");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let script = dir.join("corral-safety.sh");
-    std::fs::write(&script, SCRIPT).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    let tmp = dir.join("safety.tsv.tmp");
-    std::fs::write(&tmp, to_tsv(p)).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join("safety.tsv")).map_err(|e| e.to_string())
+    crate::store::install_file(&dir.join("corral-safety.sh"), SCRIPT, 0o700)?;
+    crate::store::install_file(&dir.join("safety.tsv"), &to_tsv(p), 0o600)
 }
 
 impl Core {

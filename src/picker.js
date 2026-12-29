@@ -14,7 +14,8 @@ export function corralPicker(win, report) {
   cv.style.cssText = "position:absolute;inset:0;width:100%;height:100%;";
   host.attachShadow({ mode: "closed" }).appendChild(cv);
   const g = cv.getContext("2d");
-  let on = true, hover = null, sel = [], flash = null, down = null, box = null, raf = 0, timer = 0;
+  // Off to begin with: the page works as usual until you ask to select. Holding ⌥ selects meanwhile.
+  let on = false, held = false, hover = null, sel = [], flash = null, down = null, box = null, raf = 0, timer = 0;
   const queue = [];
 
   const clip = (s, n) => (s.length > n ? s.slice(0, n) + "…" : s);
@@ -148,11 +149,26 @@ export function corralPicker(win, report) {
     g.clearRect(0, 0, w, h);
     if (quiet) return;
     const ring = (el, color, fill) => { const r = el.getBoundingClientRect(); g.fillStyle = fill; g.strokeStyle = color; g.lineWidth = 2; g.fillRect(r.left, r.top, r.width, r.height); g.strokeRect(r.left - 1, r.top - 1, r.width + 2, r.height + 2); return r; };
-    const tag = (s, x, y, color) => { g.font = `600 ${11 * u}px system-ui, sans-serif`; const tw = g.measureText(s).width + 10 * u; x = Math.max(0, Math.min(x, w - tw)); y = Math.max(0, y); g.fillStyle = color; g.fillRect(x, y, tw, 18 * u); g.fillStyle = "#fff"; g.fillText(s, x + 5 * u, y + 13 * u); };
+    const tag = (s, x, y, color) => { g.font = `600 ${11 * u}px system-ui, sans-serif`; const tw = g.measureText(s).width + 10 * u; x = Math.max(0, Math.min(x, w - tw)); y = Math.max(0, Math.min(y, h - 18 * u)); g.fillStyle = color; g.fillRect(x, y, tw, 18 * u); g.fillStyle = "#fff"; g.fillText(s, x + 5 * u, y + 13 * u); };
+    // The number sits beside the part where it covers nothing, else in its own corner.
+    const badge = (el, r, s, w, h, taken) => {
+      const c = 10 * u, gap = 3 * u + c, half = Math.min(r.height / 2, c + 1);
+      const spots = [[r.left - gap, r.top + half], [r.right + gap, r.top + half], [r.right - c, r.top - gap], [r.left + c, r.bottom + gap]];
+      const free = ([x, y]) => x >= c && y >= c && x <= w - c && y <= h - c && !taken.some(([a, b]) => Math.hypot(a - x, b - y) < c * 2);
+      const empty = ([x, y]) => [[x, y], [x - c, y], [x + c, y]].every(([a, b]) => { const o = doc.elementFromPoint(a, b); return !o || (o !== el && o.contains(el)); });
+      const [x, y] = spots.find((p) => free(p) && empty(p)) ?? [[r.right - c - 3 * u, r.top + c + 3 * u], [r.left + c + 3 * u, r.top + c + 3 * u]].find(free) ?? spots.find(free) ?? [r.right - c, r.top + c];
+      taken.push([x, y]);
+      g.beginPath(); g.arc(x, y, c, 0, Math.PI * 2); g.fillStyle = "#3f6bff"; g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 1.5 * u; g.stroke();
+      g.font = `600 ${(s.length > 1 ? 10 : 11) * u}px system-ui, sans-serif`; g.fillStyle = "#fff"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(s, x, y + 0.5 * u);
+      g.textAlign = "start"; g.textBaseline = "alphabetic";
+    };
     sel = sel.filter((e) => e.isConnected);
-    sel.forEach((el, i) => { const r = ring(el, "#3f6bff", "#3f6bff1a"); tag(String(i + 1), r.left - 2, r.top - 19 * u, "#3f6bff"); });
+    const taken = [];
+    // While you use the page the outline stays, but nothing is tinted.
+    sel.forEach((el, i) => { const r = ring(el, "#3f6bff", on ? "#3f6bff1a" : "#0000"); badge(el, r, String(i + 1), w, h, taken); });
     if (flash?.isConnected) ring(flash, "#f0a132", "#f0a13233");
-    if (on && hover?.isConnected && !sel.includes(hover) && !box) {
+    if (hover?.isConnected && !sel.includes(hover) && !box) {
       const r = ring(hover, "#3f6bff99", "#3f6bff12");
       tag(`${hover.localName}${hover.classList[0] ? "." + clip(hover.classList[0], 24) : ""}  ${Math.round(r.width)}×${Math.round(r.height)}`, r.left - 1, r.bottom + 2, "#1c1c22");
     }
@@ -169,7 +185,11 @@ export function corralPicker(win, report) {
     return all.filter((el) => !set.has(el.parentElement)).slice(0, MAX);
   };
   const stop = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
-  const listen = (t, f) => win.addEventListener(t, (e) => { if (on) f(e); }, { capture: true, passive: false });
+  const listen = (t, f) => win.addEventListener(t, (e) => { if (on || held) f(e); }, { capture: true, passive: false });
+  const mode = (v) => { on = !!v; held = false; hover = down = box = null; redraw(); };
+  win.addEventListener("pointerdown", (e) => { held = e.altKey; }, true);
+  win.addEventListener("pointermove", (e) => { if (!on && !held) { const h = e.altKey ? at(e) : null; if (h !== hover) { hover = h; redraw(); } } }, true);
+  win.addEventListener("keyup", (e) => { if (e.key === "Alt" && !on && !held && hover) { hover = null; redraw(); } }, true);
   listen("pointerdown", (e) => { stop(e); if (e.button === 0) down = { x: e.clientX, y: e.clientY }; });
   listen("pointermove", (e) => {
     if (down) {
@@ -183,11 +203,15 @@ export function corralPicker(win, report) {
     if (box) { const got = inside(box); if (got.length) { sel = [...new Set([...sel, ...got])].slice(-MAX); tell(); } }
     else if (down) { const el = at(e); if (el) toggle(el); }
     down = box = null;
+    if (!on) hover = null;
+    // The click that follows is part of this one.
+    win.setTimeout(() => { held = false; }, 50);
     redraw();
   });
+  listen("pointercancel", () => { down = box = null; held = false; redraw(); });
   for (const t of ["click", "mousedown", "mouseup", "dblclick", "auxclick", "contextmenu", "submit", "dragstart"]) listen(t, stop);
   listen("keydown", (e) => {
-    if (e.key === "Escape" && sel.length) { stop(e); sel = []; tell(); redraw(); }
+    if (e.key === "Escape") { stop(e); if (sel.length) { sel = []; tell(); redraw(); } else { mode(false); send({ type: "mode", on: false }); } }
     else if (e.key === "ArrowUp" && sel.length) { const p = sel[sel.length - 1].parentElement; if (p && !mine(p)) { stop(e); sel = [...sel.slice(0, -1).filter((x) => x !== p), p]; tell(); redraw(); } }
   });
   win.addEventListener("pointerout", (e) => { if (!e.relatedTarget) { hover = null; redraw(); } }, true);
@@ -206,10 +230,18 @@ export function corralPicker(win, report) {
     if (doc.documentElement.scrollWidth > win.innerWidth + 2) out.push({ what: "The page scrolls sideways at this width", selector: "html", text: "" });
     send({ type: "audit", issues: out });
   };
+  const whole = () => ({ url: win.location.href, title: doc.title, page: markup(root, 40000) + "\n" + styles(root) });
+  // Many sites change page without loading one.
+  let was = "";
+  const look = () => { was = win.location.href; send({ type: "page", ...whole() }); };
+  win.setInterval(() => { if (was && was !== win.location.href && !doc.hidden) look(); }, 700);
+  // Corral's own page of all screens says which you opened or chose.
+  win.addEventListener("corral-board", (e) => { if (e.detail?.type === "board" || e.detail?.type === "chosen") send({ type: e.detail.type, file: e.detail.file, files: e.detail.files }); });
   doc.documentElement.appendChild(host);
   return Object.freeze({
-    ready: () => { send({ type: "ready", url: win.location.href, title: doc.title, page: markup(root, 40000) + "\n" + styles(root) }); redraw(); },
-    mode: (v) => { on = !!v; hover = down = box = null; redraw(); },
+    ready: () => { was = win.location.href; send({ type: "ready", ...whole() }); redraw(); },
+    mode,
+    look,
     clear: () => { sel = []; tell(); redraw(); },
     remove: (i) => { sel = sel.filter((_, j) => j !== i); tell(); redraw(); },
     show: (i) => { sel[i]?.scrollIntoView({ block: "center", behavior: "smooth" }); redraw(); },

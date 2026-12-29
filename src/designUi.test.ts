@@ -1,10 +1,14 @@
 import { describe, expect, it } from "bun:test";
-import { chatMessage, cropBox, contextOf, frameDoc, oneLine, spread, type Picked, niceSkill, whereIs, fitIn, tallFor } from "./designUi";
+import { chatMessage, cropBox, contextOf, frameDoc, oneLine, spread, type Picked, niceSkill, whereIs, fitIn, tallFor, partName } from "./designUi";
 
 const p: Picked = { n: 1, selector: "#hero > button", tag: "button", text: "Buy\nnow", width: 80, height: 20, component: "Hero", source: "/x/Hero.tsx:12", styles: "color: red", inner: "", html: "<button>", issues: ["Small target"], backdrop: "rgb(1, 2, 3)", font: "Inter" };
 const base = { request: "Make it calmer", items: [p], notes: { "#hero > button": "bigger" }, skills: [{ name: "taste", description: "", design: true, path: "/s/taste/SKILL.md" }], url: "http://localhost:3000/", design: null };
 
 describe("design studio", () => {
+  it("says what a part is, and where it's from", () => {
+    expect(partName({ tag: "input", component: "Page › LoginForm" })).toEqual({ kind: "Field", from: "LoginForm" });
+    expect(partName({ tag: "div", component: "" })).toEqual({ kind: "Section", from: "" });
+  });
   it("never lets a page type keys into a terminal", () => {
     const m = chatMessage({ ...base, claude: true, items: [{ ...p, text: "hi\r\u0003\u001b[A rm", selector: "a\nb" }] });
     expect(/[\u0000-\u001f\u007f-\u009f]/.test(m)).toBe(false);

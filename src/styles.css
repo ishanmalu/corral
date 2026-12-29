@@ -720,6 +720,7 @@ button:focus-visible, [role="button"]:focus-visible, a:focus-visible, select:foc
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; } }
 
 /* Menu bar panel: permission requests, with what each one is for. */
+.pn-failed { margin: 4px 8px 6px; padding: 8px 10px; border-radius: 10px; color: var(--t1); background: color-mix(in srgb, var(--red, #e5484d) 14%, transparent); font-size: 12px; overflow-wrap: anywhere; }
 .pn-asks { margin: 4px 8px 6px; padding: 8px; border-radius: 10px; background: color-mix(in srgb, var(--amber) 7%, transparent); border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent); animation: rise .2s var(--ease); }
 .pn-asks-h { display: flex; align-items: center; gap: 6px; font-size: var(--fs-s); color: var(--amber); margin-bottom: 4px; }
 .pn-asks-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); animation: pulse 1.2s var(--ease) infinite; }
@@ -995,3 +996,19 @@ button:focus-visible, [role="button"]:focus-visible, a:focus-visible, select:foc
 
 /* What doesn't fit fades out instead of being cut through. */
 .ch-info { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); padding-right: 14px; }
+
+/* Settings → Shortcuts */
+.sk-list { border: 1px solid var(--line); border-radius: var(--r-m, 8px); margin: 8px 0 20px; max-width: 620px; }
+.sk-list .sk-row { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 6px 12px; }
+.sk-row + .sk-row { border-top: 1px solid var(--line); }
+.sk-row > span { flex: 1; min-width: 0; }
+.sk-row small { display: block; color: var(--t3); font-size: var(--fs-s); }
+.sk-row small.sk-err { color: var(--amber); }
+.sk-row input { accent-color: var(--accent); margin: 0; flex: none; }
+label.sk-row { cursor: pointer; }
+.sk-key { min-width: 76px; text-align: center; justify-content: center; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--t1); flex: none; }
+.sk-key:hover { background: var(--hover); }
+.sk-key.none { color: var(--t3); }
+.sk-key.rec { color: var(--amber); border-color: var(--amber); }
+.mb-show { margin: 4px 0 14px; }
+.sk-list + .form { max-width: 620px; box-sizing: border-box; margin-top: -8px; }

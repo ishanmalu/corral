@@ -201,6 +201,16 @@ impl Core {
         }
     }
 
+    pub(crate) fn checkpoint_soon(&self, chat: &str) {
+        let cwd = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == chat).map(|c| c.cwd.clone());
+        let (Some(cwd), chat) = (cwd, chat.to_string()) else { return };
+        std::thread::spawn(move || {
+            if let Some(repo) = repo_root(Path::new(&cwd)) {
+                let _ = create(&repo, &chat, "Before turn");
+            }
+        });
+    }
+
     pub fn chat_checkpoints(&self, chat: &str) -> Result<Vec<Checkpoint>, String> {
         safe_id(chat)?;
         Ok(self.chat_repo(chat).map(|r| list(&r, chat)).unwrap_or_default())

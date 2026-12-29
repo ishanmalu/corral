@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>All screens</title>
+<style>
+:root{--bg:#17171c;--fg:#f2f2f5;--dim:#a0a0ab;--line:#ffffff22;--accent:#6d8cff;color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;padding:22px 26px 40px;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,sans-serif}
+h2{font-size:15px;margin:26px 0 4px}section:first-child h2{margin-top:0}
+.said{color:var(--dim);max-width:70ch;margin:0 0 6px;white-space:pre-line}
+details{color:var(--dim);max-width:80ch;margin:0 0 6px}summary{cursor:pointer}details p{white-space:pre-line;margin:8px 0}
+.row{display:flex;flex-wrap:wrap;gap:22px;margin-top:14px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+.open{display:block;padding:0;border:0;background:#fff;border-radius:10px;overflow:hidden;position:relative;cursor:pointer;outline:1px solid var(--line);transition:outline-color .15s,transform .15s}
+.open:hover{transform:translateY(-2px)}
+.open:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.on .open{outline:3px solid var(--accent);outline-offset:2px}
+iframe{border:0;transform-origin:0 0;pointer-events:none;display:block}
+figcaption{display:flex;align-items:center;gap:8px;justify-content:space-between}
+figcaption span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.pick{flex:none;font:600 12px system-ui;border:1px solid var(--line);color:var(--fg);background:transparent;border-radius:99px;padding:5px 12px;cursor:pointer}
+.on .pick{background:var(--accent);border-color:var(--accent);color:#fff}
+@media (prefers-reduced-motion:reduce){.open{transition:none}.open:hover{transform:none}}
+</style></head><body><main></main>
+<script type="application/json" id="d">__DATA__</script>
+<script>
+(() => {
+  const d = JSON.parse(document.getElementById("d").textContent), main = document.querySelector("main");
+  let look = {};
+  try { look = JSON.parse(decodeURIComponent(location.hash.slice(1)) || "{}"); } catch {}
+  for (const k of ["bg", "fg", "dim", "line", "accent"]) if (typeof look[k] === "string" && CSS.supports("color", look[k])) document.documentElement.style.setProperty("--" + k, look[k]);
+  const on = new Set(Array.isArray(look.chosen) ? look.chosen : []);
+  // The studio hears this through the script it put in the page.
+  addEventListener("hashchange", () => location.reload());
+  const say = (m) => window.dispatchEvent(new CustomEvent("corral-board", { detail: m }));
+  const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  for (const p of d.pages) {
+    const boards = d.boards.filter((b) => b.page === p.id), notes = d.notes.filter((n) => n.page === p.id);
+    if (!boards.length) continue;
+    const s = make("section");
+    if (d.pages.length > 1) s.append(make("h2", "", p.name));
+    const heads = notes.filter((n) => n.title), rest = notes.filter((n) => !n.title);
+    if (heads[0]) s.append(make("p", "said", heads[0].text));
+    if (rest.length) { const f = make("details"); f.append(make("summary", "", `${rest.length} note${rest.length > 1 ? "s" : ""}`), ...rest.map((n) => make("p", "", n.text))); s.append(f); }
+    const row = make("div", "row");
+    for (const b of boards) {
+      const k = Math.max(0.12, Math.min(1, 520 / b.w, 440 / b.h)), f = make("figure", on.has(b.file) ? "on" : "");
+      const open = make("button", "open"), i = make("iframe"), cap = make("figcaption"), pick = make("button", "pick");
+      open.setAttribute("aria-label", "Open " + b.title);
+      open.style.cssText = `width:${Math.round(b.w * k)}px;height:${Math.round(b.h * k)}px`;
+      i.style.cssText = `width:${b.w}px;height:${b.h}px;transform:scale(${k})`;
+      i.loading = "lazy"; i.tabIndex = -1; i.title = b.title; i.src = b.file.split("/").map(encodeURIComponent).join("/");
+      open.append(i);
+      open.onclick = () => say({ type: "board", file: b.file });
+      const mark = () => { const v = on.has(b.file); f.className = v ? "on" : ""; pick.textContent = v ? "Chosen" : "Choose"; pick.setAttribute("aria-pressed", v); };
+      pick.onclick = () => { if (!on.delete(b.file)) on.add(b.file); mark(); look.chosen = [...on]; history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(look))); say({ type: "chosen", files: [...on] }); };
+      mark();
+      cap.style.maxWidth = open.style.width;
+      cap.append(make("span", "", b.title), pick);
+      f.append(open, cap);
+      row.append(f);
+    }
+    s.append(row);
+    main.append(s);
+  }
+})();
+</script></body></html>

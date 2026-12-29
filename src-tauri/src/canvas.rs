@@ -20,62 +20,13 @@ fn root() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
     ROOT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn mime(p: &Path) -> Option<&'static str> {
-    Some(match p.extension()?.to_str()?.to_lowercase().as_str() {
-        "html" | "htm" => "text/html; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "json" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "ico" => "image/x-icon",
-        "woff" => "font/woff",
-        "woff2" => "font/woff2",
-        "ttf" => "font/ttf",
-        "otf" => "font/otf",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        _ => return None,
-    })
-}
+pub(crate) use corral_core::published::mime;
+use corral_core::published::{serve as file, PAGE_POLICY};
 
-fn unescape(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        let hex = (b[i] == b'%').then(|| s.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(hex.unwrap_or(b[i]));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// A file inside `root` for this path: web files only, no hidden files, no way out through .. or links.
-fn resolve(root: &Path, path: &str) -> Option<(PathBuf, &'static str)> {
-    let rel = unescape(path);
-    let rel = rel.trim_start_matches('/');
-    let rel = if rel.is_empty() || rel.ends_with('/') { format!("{rel}index.html") } else { rel.to_string() };
-    if rel.split('/').any(|p| p.starts_with('.')) {
-        return None;
-    }
-    let f = root.join(rel).canonicalize().ok()?;
-    (f.starts_with(root.canonicalize().ok()?) && f.is_file()).then_some(())?;
-    let m = mime(&f)?;
-    Some((f, m))
-}
-
-/// A page file may come from anyone, and it can read the web files beside it. So it can show itself
-/// but send nothing out: other sites are limited to the usual font and script hosts.
-const PAGE_POLICY: &str = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://fonts.googleapis.com https://fonts.gstatic.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://cdn.tailwindcss.com; connect-src 'self' data: blob:; form-action 'self'; base-uri 'self'";
 /// A design a model wrote: looks only.
 const MADE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
 
-const ALONE: &str = "alone";
+pub(crate) const ALONE: &str = "alone";
 const ALONE_PAGE: &str = "<!doctype html><meta name=viewport content='width=device-width'><style>body{margin:0;min-height:100vh;display:grid;place-items:center}svg{max-width:100%;max-height:100vh}</style>";
 
 fn policy(body: &[u8]) -> &'static str {
@@ -85,8 +36,8 @@ fn policy(body: &[u8]) -> &'static str {
 
 pub fn serve(ctx: tauri::UriSchemeContext<'_, tauri::Wry>, req: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
     let reply = |code: u16, mime: &str, body: Vec<u8>| tauri::http::Response::builder().status(code).header("Content-Type", mime).header("Cache-Control", "no-store").header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", policy(&body)).body(body).unwrap_or_default();
-    let found = (ctx.webview_label() == LABEL).then(|| root().clone()).flatten().and_then(|r| resolve(&r, req.uri().path()));
-    match found.and_then(|(f, m)| Some((std::fs::read(f).ok()?, m))) {
+    let folder = if ctx.webview_label() == LABEL { root().clone() } else { crate::pages::root_of(ctx.webview_label()) };
+    match folder.and_then(|r| file(&r, req.uri().path())) {
         // A picture opened by itself: in a page, so its parts can be picked.
         Some((b, "image/svg+xml")) if req.uri().query() == Some(ALONE) => reply(200, "text/html; charset=utf-8", [ALONE_PAGE.as_bytes(), &b].concat()),
         Some((b, m)) => reply(200, m, b),
@@ -94,14 +45,31 @@ pub fn serve(ctx: tauri::UriSchemeContext<'_, tauri::Wry>, req: tauri::http::Req
     }
 }
 
-/// `target` is a web address or a path to an HTML file.
+/// The address and folder of a kept artifact: `artifact:<key>/<file>#<look>`.
+fn artifact(core: &corral_core::Core, t: &str) -> Result<(tauri::Url, PathBuf), String> {
+    let (at, look) = t.split_once('#').unwrap_or((t, ""));
+    let (key, file) = at.split_once('/').unwrap_or((at, ""));
+    let dir = core.kept_dir(key).ok_or("Corral has no copy of that design any more.")?;
+    // An address of its own, so what one design stores another can't read.
+    let mut u: tauri::Url = format!("{SCHEME}://{}/", key.to_lowercase()).parse().map_err(|_| "Bad address".to_string())?;
+    u.set_path(file);
+    u.set_fragment((!look.is_empty()).then_some(look));
+    Ok((u, dir))
+}
+
+/// `target` is a web address, a path to an HTML file or `artifact:…`.
 #[tauri::command]
-pub fn canvas_open(app: AppHandle, target: String, x: f64, y: f64, w: f64, h: f64, zoom: f64) -> Result<String, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn canvas_open(app: AppHandle, c: tauri::State<'_, std::sync::Arc<corral_core::Core>>, target: String, x: f64, y: f64, w: f64, h: f64, zoom: f64) -> Result<String, String> {
     let t = target.trim();
     let web = t.starts_with("http://") || t.starts_with("https://");
     let (url, src) = if web {
         let u: tauri::Url = t.parse().map_err(|_| "That isn't a web address".to_string())?;
         (u.clone(), WebviewUrl::External(u))
+    } else if let Some(a) = t.strip_prefix("artifact:") {
+        let (u, dir) = artifact(&c, a)?;
+        *root() = Some(dir);
+        (u.clone(), WebviewUrl::CustomProtocol(u))
     } else {
         let f = Path::new(t).canonicalize().map_err(|_| "That file isn't there".to_string())?;
         if !f.is_file() || !mime(&f).is_some_and(|m| m.starts_with("text/html") || m == "image/svg+xml") {
@@ -132,6 +100,7 @@ pub fn canvas_open(app: AppHandle, target: String, x: f64, y: f64, w: f64, h: f6
     let sender = app.clone();
     let builder = WebviewBuilder::new(LABEL, src)
         .data_store_identifier(super::store_id("canvas"))
+        .initialization_script_for_all_frames(corral_core::published::SEAL)
         .initialization_script(script)
         .on_navigation(move |u| {
             if u.scheme() == REPORT {
@@ -202,6 +171,7 @@ pub fn canvas_do(app: AppHandle, action: String, n: Option<u32>) -> Result<(), S
         "remove" => format!("remove({n})"),
         "show" => format!("show({n})"),
         "audit" => "audit()".into(),
+        "look" => "look()".into(),
         "reload" => return wv.reload().map_err(|e| e.to_string()),
         _ => return Err("Unknown action".into()),
     };
@@ -360,23 +330,6 @@ fn servers(lsof: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn serves_only_web_files_in_the_folder() {
-        let d = std::env::temp_dir().join(format!("corral-canvas-{}", corral_core::new_id()));
-        std::fs::create_dir_all(d.join("site/.git")).unwrap();
-        for f in ["site/index.html", "site/a b.css", "site/.env.html", "site/.git/x.html", "site/notes.txt", "secret.html"] {
-            std::fs::write(d.join(f), "x").unwrap();
-        }
-        std::os::unix::fs::symlink(d.join("secret.html"), d.join("site/link.html")).unwrap();
-        let r = d.join("site");
-        assert!(resolve(&r, "/").is_some() && resolve(&r, "/index.html").is_some());
-        assert_eq!(resolve(&r, "/a%20b.css").unwrap().1, "text/css; charset=utf-8");
-        for p in ["/../secret.html", "/%2e%2e/secret.html", "/link.html", "/.env.html", "/.git/x.html", "/notes.txt", "/nope.html"] {
-            assert!(resolve(&r, p).is_none(), "{p}");
-        }
-        let _ = std::fs::remove_dir_all(&d);
-    }
 
     #[test]
     fn page_files_cant_send_anything_out() {

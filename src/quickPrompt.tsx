@@ -1,32 +1,17 @@
-// The floating prompt box: opened by the global hotkey or "Quick chat…" in the
+// The floating prompt box: opened by its system-wide shortcut or "Quick chat…" in the
 // menu bar. Sends to the current chat, a recent one, or a new chat in a folder.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, shortPath, type Chat, type Profile, type Snapshot } from "./api";
 import { currentChat, speedApi } from "./speedApi";
 import "./speed.css";
+import { clash } from "./keys";
+import { KeyButton } from "./Shortcuts";
 
 type Target = { kind: "chat"; id: string } | { kind: "new"; folder: string };
 
 /** Accounts a prompt can start: terminal agents that work in a folder. */
 const startable = (p: Profile) => !["web", "chat", "shell", "ssh"].includes(p.agent);
-
-/** Key event → "Alt+Shift+K" (the shortcut syntax the backend parses). */
-export function shortcutOf(e: { key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): string | null {
-  if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return null;
-  const mods = [e.metaKey && "Cmd", e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift"].filter(Boolean) as string[];
-  if (!mods.length) return null;
-  // Option changes e.key on a Mac; the physical key is in e.code.
-  const k = e.code.startsWith("Key") ? e.code.slice(3) : e.code.startsWith("Digit") ? e.code.slice(5) : e.code;
-  return [...mods, k].join("+");
-}
-
-/** "Alt+Shift+Space" → "⌥⇧Space". */
-export function prettyShortcut(s: string): string {
-  if (!s) return "off";
-  const sym: Record<string, string> = { cmd: "⌘", command: "⌘", commandorcontrol: "⌘", super: "⌘", ctrl: "⌃", control: "⌃", alt: "⌥", option: "⌥", shift: "⇧" };
-  return s.split("+").map((p) => sym[p.toLowerCase()] ?? p).join("");
-}
 
 export function QuickPrompt() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -40,7 +25,6 @@ export function QuickPrompt() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [hotkey, setHotkey] = useState("");
-  const [recording, setRecording] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async (from?: string | null) => {
@@ -55,7 +39,7 @@ export function QuickPrompt() {
       const c = live.find((x) => x.id === cur) ?? [...live].sort((a, b) => b.lastActive - a.lastActive)[0];
       return c ? { kind: "chat", id: c.id } : { kind: "new", folder: s.home };
     });
-    setProfileId((p) => p || s.profiles.find((x) => x.agent === "claude")?.id || s.profiles.find(startable)?.id || "");
+    setProfileId((p) => (s.profiles.some((x) => x.id === p && startable(x)) ? p : "") || s.profiles.find((x) => x.agent === "claude")?.id || s.profiles.find(startable)?.id || "");
     setPicking(from === "tray");
     window.setTimeout(() => box.current?.focus(), 30);
   }, []);
@@ -186,23 +170,11 @@ export function QuickPrompt() {
       )}
       <div className="qp-foot">
         {err ? <span className="qp-err">{err}</span> : <span>↵ send · ⌘↵ send and open · ⇥ change chat · esc close</span>}
-        <button
-          className={"qp-key" + (recording ? " rec" : "")}
-          title="The shortcut that opens this box from anywhere. Click, then press a new one (Delete turns it off)."
-          onClick={() => setRecording(true)}
-          onBlur={() => setRecording(false)}
-          onKeyDown={(e) => {
-            if (!recording) return;
-            e.preventDefault();
-            e.stopPropagation();
-            if (e.key === "Escape") { setRecording(false); return; }
-            const next = e.key === "Backspace" || e.key === "Delete" ? "" : shortcutOf(e.nativeEvent);
-            if (next === null) return;
-            speedApi.hotkeySet(next).then(() => { setHotkey(next); setErr(null); }).catch((x) => setErr(String(x))).finally(() => setRecording(false));
-          }}
-        >
-          {recording ? "press keys…" : prettyShortcut(hotkey)}
-        </button>
+        <KeyButton className="qp-key" value={hotkey} label="Quick chat box" onSet={(next) => {
+          const bad = clash("quick", next);
+          if (bad) return setErr(bad);
+          speedApi.hotkeySet(next).then(() => { setHotkey(next); setErr(null); }).catch((x) => setErr(String(x)));
+        }} />
       </div>
     </div>
   );

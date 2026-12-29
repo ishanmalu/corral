@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Profile, type Snapshot } from "./api";
 import { logoFor, PixelLogo } from "./Logo";
 import { usePage } from "./usePage";
+import { keyLabel } from "./keys";
 
 const KEY = "corral.welcomed";
 
@@ -124,9 +125,9 @@ export function Welcome({ snap, profiles, onInstall, onSignIn, onAddAccount, onR
           <div className="w-body">
             <div className="w-label">Get around</div>
             <div className="w-keys">
-              <span><kbd>⌘N</kbd> new chat</span>
-              <span><kbd>⌘K</kbd> everything else</span>
-              <span><kbd>⌘,</kbd> settings</span>
+              {keyLabel("new") && <span><kbd>{keyLabel("new")}</kbd> new chat</span>}
+              {keyLabel("jump") && <span><kbd>{keyLabel("jump")}</kbd> everything else</span>}
+              {keyLabel("settings") && <span><kbd>{keyLabel("settings")}</kbd> settings</span>}
             </div>
             <div className="w-text">The menu bar icon shows each account's 5-hour and weekly limits.</div>
           </div>

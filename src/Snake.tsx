@@ -1,6 +1,7 @@
 // Snake, the way it looked on a green Nokia screen. ⌘K › Snake, or the Nokia style's footer.
 // Arrows or WASD to steer, space to pause, Esc to close. Best score is kept on this Mac.
 import { useEffect, useRef, useState } from "react";
+import { onGraphicsReset } from "./graphics";
 
 const W = 24;
 const H = 16;
@@ -56,6 +57,8 @@ export function Snake({ onClose }: { onClose: () => void }) {
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, [onClose]);
+
+  useEffect(() => onGraphicsReset(() => draw(canvas.current, game.current.snake, game.current.food), canvas.current), []);
 
   useEffect(() => {
     draw(canvas.current, game.current.snake, game.current.food);

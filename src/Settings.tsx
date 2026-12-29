@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { SigninBrowserSetting, SmartRoutingSetting } from "./usageSmarts";
 import { PhoneSettings, ShareSettings } from "./PhoneSettings";
 import { PolishSettings } from "./prUi";
@@ -22,12 +22,15 @@ import { UnattendedSettings } from "./awayUi";
 import { usePage } from "./usePage";
 import { useArm } from "./useArm";
 import { useKept } from "./useKept";
+import { ShortcutSettings } from "./Shortcuts";
+import { keyLabel, withKey } from "./keys";
 
 // Accounts first: it's where you start.
-const SECTIONS = ["Accounts", "Menu bar", "Models", "Agents", "Lean", "Unattended", "Commands", "Extensions", "Appearance", "Phone", "Data", "System"];
+const SECTIONS = ["Accounts", "Menu bar", "Shortcuts", "Models", "Agents", "Lean", "Unattended", "Commands", "Extensions", "Appearance", "Phone", "Data", "System"];
 const KEYWORDS: Record<string, string> = {
   Unattended: "keep awake sleep caffeinate safe commands allow ask rules permissions approvals",
   "Menu bar": "menu bar tray top bar usage panel status percent limits compact style text icon forecast runs out hidden accounts",
+  Shortcuts: "shortcuts keyboard keys keybinds hotkey raycast global quick chat turn off features disable menu bar icon voice brain news",
   Accounts: "accounts sign-in login usage limits colour group separate shared folders add new delete web chat ssh server remote",
   Models: "models openrouter ollama kimi free api key keys chat direct openai anthropic google gemini groq your own endpoint monthly limits caps spend local",
   Agents: "agents claude codex cursor grok opencode gemini install permissions trust folders actions ask each time never ask autopilot automation continue limits second opinion checks",
@@ -59,7 +62,7 @@ type Props = {
   initial?: string;
 };
 
-export function Settings(props: Props) {
+export const Settings = memo(function Settings(props: Props) {
   const [section, setSection] = useState(props.initial ?? "Accounts");
   // Follow requests to jump to a section while Settings is already open.
   useEffect(() => {
@@ -86,11 +89,14 @@ export function Settings(props: Props) {
           </button>
         ))}
       </nav>
-      <div className="s-body">
+      {/* A new section starts at its top. */}
+      <div className="s-body" key={section}>
         {section === "Accounts" ? (
           <Accounts {...props} />
         ) : section === "Menu bar" ? (
           <MenuBarSettings snap={props.snap} usage={props.usage} />
+        ) : section === "Shortcuts" ? (
+          <ShortcutSettings say={props.onError} />
         ) : section === "Models" ? (
           <Models onError={props.onError} onChange={props.onChange} />
         ) : section === "Agents" ? (
@@ -108,7 +114,7 @@ export function Settings(props: Props) {
         ) : section === "Commands" ? (
           <div className="s-sec">
             <h2>Commands</h2>
-            <p className="dim">Your own / commands. Type / in ⌘K to run one: a prompt template sent to the current chat, or one of Corral's actions.</p>
+            <p className="dim">Your own / commands. Type / in {withKey("search", "jump")} to run one: a prompt template sent to the current chat, or one of Corral's actions.</p>
             <CommandsSettings say={props.onError} />
           </div>
         ) : section === "Extensions" ? (
@@ -123,7 +129,7 @@ export function Settings(props: Props) {
       </div>
     </div>
   );
-}
+});
 
 function UsageCell({ u }: { u?: Usage }) {
   if (!u || (!u.session && !u.weekly)) {
@@ -554,7 +560,7 @@ function Models({ onError, onChange }: { onError: (m: string) => void; onChange:
         </p>
         {olModels && olModels.length > 0 && <div className="chips">{olModels.map((m) => <span key={m.id} className="chip">{m.name}</span>)}</div>}
       </div>
-      <p className="dim small">To chat: ⌘N → pick a Models account → pick a model. Add another model account (e.g. Ollama) under Accounts.</p>
+      <p className="dim small">To chat: New chat → pick a Models account → pick a model. Add another model account (e.g. Ollama) under Accounts.</p>
     </div>
   );
 }
@@ -568,7 +574,7 @@ function Agents({ snap, onChange }: { snap: Snapshot; onChange: () => Promise<un
       <h2>Agents</h2>
       <p className="dim">
         Corral runs each agent's own CLI with the sign-in it already has. Install one and restart Corral: it gets an account
-        automatically and shows up in ⌘N.
+        automatically and shows up in New chat.
       </p>
       <div className="card">
         <div className="card-h"><span>Claude Code permissions</span><span className="dim small">all accounts and projects</span></div>
@@ -779,7 +785,7 @@ function Appearance() {
       <h2>Appearance</h2>
       <p className="dim">Everything applies right away on this Mac.</p>
       <div className="card">
-        <div className="card-h"><span>Customize</span><span className="dim small">⌘⇧,</span></div>
+        <div className="card-h"><span>Customize</span><span className="dim small">{keyLabel("customize")}</span></div>
         <p className="dim">Themes and presets, any font, sidebar side and style, corners, and what shows in the sidebar and top bar, with a live preview.</p>
         <button className="btn primary" onClick={() => window.dispatchEvent(new Event("corral-customize"))}>Open Customize</button>
       </div>
@@ -849,7 +855,7 @@ function Appearance() {
         </div>
         <div className="lbl"><span>When it's time</span>{seg("reviewAuto", [[false, "Notify me"], [true, "Open it"]])}</div>
       </div>
-      <p className="dim small">After an agent's turn changes at least that many chunks of code, Corral offers the full-screen review (⌘⇧R any time).</p>
+      <p className="dim small">After an agent's turn changes at least that many chunks of code, Corral offers the full-screen review ({keyLabel("fullreview") || "in a chat's menu"} any time).</p>
       <PolishSettings />
 
       <div className="form-acts" style={{ marginTop: 14 }}>

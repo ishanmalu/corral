@@ -53,6 +53,27 @@ pub struct Approval {
     pub since: u64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveState {
+    pub id: String,
+    /// waiting | working | idle
+    pub state: &'static str,
+    pub message: String,
+    pub since: u64,
+    /// Chat view's open requests, oldest first.
+    pub asks: Vec<LiveAsk>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAsk {
+    pub request_id: String,
+    pub input: serde_json::Value,
+    pub message: String,
+    pub detail: String,
+}
+
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -114,6 +135,9 @@ impl Core {
                 let (tool, detail) = asking(&self.hooks, id);
                 self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.insert(id.clone(), Pending { message: message.clone(), since: now(), tool, detail, request: None, next: vec![] });
             }
+            // Chat view: this is the hook of the very call it's asking about, read a moment late.
+            // Its own answer (below) takes the request off.
+            CoreEvent::Agent { id, kind, .. } if kind == "working" && self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.get(id).is_some_and(|p| p.request.is_some()) => {}
             CoreEvent::Agent { id, kind, .. } if kind == "working" || kind == "stop" || kind == "idle" => {
                 self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.remove(id);
                 if kind == "stop" {
@@ -157,6 +181,26 @@ impl Core {
         // The terminal text loses spaces when stripped, so compare without them.
         let t: String = crate::strip_ansi(&String::from_utf8_lossy(tail)).chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
         t.rfind("doyouwant").map(|i| !t[i..].contains("esctointerrupt")).unwrap_or(false)
+    }
+
+    /// Where every chat stands, for a window that has just (re)loaded and heard none of the events.
+    pub fn live_states(&self) -> Vec<LiveState> {
+        let pending = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.clone();
+        let mut ids = self.sessions.running();
+        ids.extend(self.structured_running());
+        ids.into_iter()
+            .filter_map(|id| {
+                if let Some(p) = pending.get(&id) {
+                    let asks = std::iter::once(p)
+                        .chain(&p.next)
+                        .filter_map(|p| p.request.as_ref().map(|(rid, input)| LiveAsk { request_id: rid.clone(), input: input.clone(), message: p.message.clone(), detail: p.detail.clone() }))
+                        .collect();
+                    return Some(LiveState { id, state: "waiting", message: p.message.clone(), since: p.since, asks });
+                }
+                let (kind, _, since) = self.last_event_full(&id)?;
+                Some(LiveState { id, state: if kind == "working" { "working" } else { "idle" }, message: String::new(), since, asks: vec![] })
+            })
+            .collect()
     }
 
     /// Every permission request waiting on you, oldest first.
@@ -209,6 +253,8 @@ impl Core {
         safe_id(id)?;
         let p = take(&mut self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending, id, rid).ok_or("Nothing is waiting for approval in that chat.")?;
         let sink = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sink.clone().ok_or("Not ready yet.")?;
+        // Chat view: Claude hears the no and carries on. Esc in a terminal ends the turn.
+        let goes_on = allow || p.request.is_some();
         match p.request {
             Some((rid, input)) => self.structured_answer(id, &rid, allow, input, None, sink.clone())?,
             // Claude's permission dialog: "1" = Yes, Esc = No. Only while the dialog is
@@ -221,7 +267,7 @@ impl Core {
                 self.sessions.write(id, if allow { b"1" } else { b"\x1b" })?
             }
         }
-        sink(CoreEvent::Agent { id: id.into(), kind: if allow { "working" } else { "idle" }.into(), message: String::new() });
+        sink(CoreEvent::Agent { id: id.into(), kind: if goes_on { "working" } else { "idle" }.into(), message: String::new() });
         // Another request of the same moment is still waiting: say so.
         let next = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.get(id).map(|p| p.message.clone());
         if let Some(message) = next {
@@ -257,6 +303,29 @@ mod tests {
         assert_eq!(m["chat"].detail, "c");
         assert_eq!(take(&mut m, "chat", Some("c")).unwrap().detail, "c");
         assert!(m.is_empty());
+    }
+
+    #[test]
+    fn a_late_hook_keeps_a_chat_views_request() {
+        let d = std::env::temp_dir().join(format!("corral-late-{}", crate::new_id()));
+        let core = Core::open(d.clone()).unwrap();
+        let agent = |kind: &str| core.track_approval(&CoreEvent::Agent { id: "c9".into(), kind: kind.into(), message: String::new() });
+        let pending = || core.auto.lock().unwrap().pending.contains_key("c9");
+        let ask = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#;
+        core.track_approval(&CoreEvent::Stream { id: "c9".into(), line: ask.into() });
+        agent("working");
+        assert!(pending(), "the hook of the call it asks about");
+        core.track_approval(&CoreEvent::Stream { id: "c9".into(), line: r#"{"type":"corral_answer","request_id":"r1","allow":true}"#.into() });
+        assert!(!pending());
+        core.track_approval(&CoreEvent::Stream { id: "c9".into(), line: ask.into() });
+        agent("idle");
+        assert!(!pending(), "stopped");
+        // A terminal's own: working means it was answered there.
+        core.track_approval(&CoreEvent::Agent { id: "c9".into(), kind: "notification".into(), message: "Claude needs your permission to use Bash".into() });
+        assert!(pending());
+        agent("working");
+        assert!(!pending());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -6,6 +6,7 @@ import type { Profile, Snapshot } from "./api";
 import { topRings, type RingData } from "./Home";
 import { PixelLogo, logoFor } from "./Logo";
 import { SESSION_MS, WEEK_MS, evenMark, until, type Usage, type Window } from "./usage";
+import { withKey } from "./keys";
 
 const METERED = new Set(["claude", "codex"]);
 
@@ -38,7 +39,7 @@ export function TopBar(props: {
   const show = (id: string) => !props.hide?.includes(id);
   return (
     <div className="tb">
-      {show("activity") && (!props.quiet || props.working > 0) && <button className={"tb-act" + (props.working ? " on" : "")} onClick={props.onNext} title={props.working ? `${props.working} working · ⌘J jumps to the next one that needs you` : "Nothing running"}>
+      {show("activity") && (!props.quiet || props.working > 0) && <button className={"tb-act" + (props.working ? " on" : "")} onClick={props.onNext} title={props.working ? `${props.working} working · ${withKey("Jump to the next one that needs you", "next")}` : "Nothing running"}>
         <span className="eq" aria-hidden>
           <i />
           <i />
@@ -53,7 +54,7 @@ export function TopBar(props: {
         </span>
       )}
 
-      {show("inbox") && (!props.quiet || inbox > 0) && <button className={"tb-icon" + (inbox ? " hot" : "")} onClick={props.onInbox} title={`Inbox (⌘⇧J)${inbox ? ` · ${props.needYou} need you · ${props.paused} paused` : " · all clear"}`} aria-label="Inbox">
+      {show("inbox") && (!props.quiet || inbox > 0) && <button className={"tb-icon" + (inbox ? " hot" : "")} onClick={props.onInbox} title={`${withKey("Inbox", "inbox")}${inbox ? ` · ${props.needYou} need you · ${props.paused} paused` : " · all clear"}`} aria-label="Inbox">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
           <path d="M2 9.5 4 3h8l2 6.5V13H2z" />
           <path d="M2 9.5h3.5l1 1.5h3l1-1.5H14" />
@@ -61,7 +62,7 @@ export function TopBar(props: {
         {inbox > 0 && <span className="tb-badge">{inbox}</span>}
       </button>}
 
-      {show("search") && <button className="tb-icon" onClick={props.onSearch} title="Search and commands (⌘K)" aria-label="Search">
+      {show("search") && <button className="tb-icon" onClick={props.onSearch} title={withKey("Search and commands", "jump")} aria-label="Search">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <circle cx="7" cy="7" r="4.5" />
           <path d="m10.5 10.5 3 3" />

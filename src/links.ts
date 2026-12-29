@@ -19,9 +19,14 @@ export function parseLinks(text: string): { start: number; end: number; path?: s
 export const isArtifact = (url: string) =>
   /^https:\/\/(?:www\.)?claude\.ai\/(?:artifact|artifacts|code\/artifacts?|public\/artifacts)\/[\w-]+/.test(url) || /^https:\/\/claude\.site\/(?:public\/)?artifacts\/[\w-]+/.test(url);
 export const isLocal = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?(\/|$)/.test(url);
-/** Which command opens a link from a chat: your default browser, localhost too. Artifacts need a Claude account; without one they go to the browser. */
-export function linkCommand(url: string, claudeId?: string): [string, Record<string, string>] {
-  if (claudeId && isArtifact(url)) return ["artifact_open", { url, profileId: claudeId }];
+/** Whose site an artifact link is on. ChatGPT's shared canvases and answers open as a Codex account. */
+export const artifactAgent = (url: string): "claude" | "codex" | null =>
+  isArtifact(url) ? "claude" : /^https:\/\/chatgpt\.com\/(?:canvas\/shared|share|s|codex)\/[\w-]+/.test(url) ? "codex" : null;
+/** A page or picture file an agent made. It opens in its own window; with a line number it's code, for your editor. */
+export const isPage = (path: string, line?: number) => !line && /\.(html?|svg)$/i.test(path);
+/** Which command opens a link from a chat: your default browser, localhost too. Artifacts open as the chat's account; without one that fits they go to the browser. */
+export function linkCommand(url: string, account?: { id: string; agent: string }, chatId?: string): [string, Record<string, string>] {
+  if (account && artifactAgent(url) === account.agent) return ["artifact_open", { url, profileId: account.id, ...(chatId ? { chatId } : {}) }];
   // Dev servers often print 0.0.0.0, which not every browser opens.
   return ["open_external", { url: isLocal(url) ? url.replace("//0.0.0.0", "//localhost") : url }];
 }

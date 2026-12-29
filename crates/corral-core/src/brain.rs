@@ -52,6 +52,20 @@ pub struct ChangedFile {
     pub status: String,
     pub added: u32,
     pub deleted: u32,
+    /// When it was last saved (ms), 0 when it's gone.
+    pub at: u64,
+}
+
+/// A file an agent read or changed, from its own log. An edit counts once it went through.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Touched {
+    pub path: String,
+    pub edited: bool,
+    /// When (ms) it was changed, or else read; 0 when the log doesn't say.
+    pub at: u64,
+    /// In the turn that's going on (or the last one).
+    pub now: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -66,6 +80,13 @@ pub struct Activity {
     pub tool: String,
     pub action: String,
     pub file: Option<String>,
+    /// When that tool started (ms). The tool is empty once it's done.
+    pub tool_at: u64,
+    /// Whether this agent says which tools it uses.
+    pub reports: bool,
+    /// The files this chat read or changed last, newest first.
+    pub recent: Vec<Touched>,
+    /// Everything changed in its folder (git), whoever changed it.
     pub changed: Vec<ChangedFile>,
 }
 
@@ -363,17 +384,15 @@ impl Core {
         BrainGraph { nodes: g.nodes, edges: g.edges, truncated: budget == 0 }
     }
 
-    /// The start of one file the Brain shows, for its side panel. Only Markdown inside a
-    /// folder the Brain scans: a chat's project, or an account's config folder.
     /// What each live chat is doing right now: its project, the tool it's running
     /// (from the PreToolUse hook), and the files it has changed (git status).
     pub fn brain_activity(&self) -> Vec<Activity> {
         let mut running: HashSet<String> = self.sessions.running().into_iter().collect();
         running.extend(self.structured_running());
         let waiting: HashSet<String> = self.approvals().into_iter().map(|a| a.chat_id).collect();
-        let chats: Vec<_> = {
+        let (chats, profiles): (Vec<_>, _) = {
             let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            db.chats.iter().filter(|c| !c.archived).cloned().collect()
+            (db.chats.iter().filter(|c| !c.archived).cloned().collect(), db.profiles.clone())
         };
         let mut out = Vec::new();
         for c in chats {
@@ -389,9 +408,25 @@ impl Core {
             } else {
                 "idle"
             };
-            let (tool, action, file) = std::fs::read_to_string(self.hooks.tool_for(&c.id))
+            let tool_file = self.hooks.tool_for(&c.id);
+            let tool_at = mtime(&tool_file);
+            let profile = profiles.iter().find(|p| p.id == c.profile_id && p.agent == "claude");
+            // A chat that was in chat view once keeps that log; only the view it's in now is current.
+            let log = profile.and_then(|p| match c.structured {
+                true => Some(self.data_dir.join("structured").join(format!("{}.jsonl", c.id))),
+                false => crate::replay::find_log(p, c.agent_session.as_deref()?),
+            });
+            let log = log.map(|l| log_facts(&l)).unwrap_or_default();
+            let (tool, action, file) = std::fs::read_to_string(&tool_file)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                // The file stays after the tool: show it only while the log has no result for it. One the
+                // log doesn't know (a helper's) is believed for a moment, or while it waits for you.
+                .filter(|v| {
+                    let id = v["tool_use_id"].as_str().unwrap_or("");
+                    let recent = crate::now().saturating_sub(tool_at) < 20_000;
+                    state != "idle" && !log.done.contains(id) && (log.open.contains(id) || state == "waiting" || recent)
+                })
                 .map(|v| {
                     let name = v["tool_name"].as_str().unwrap_or("").to_string();
                     let input = &v["tool_input"];
@@ -400,8 +435,7 @@ impl Core {
                     (name, action, file)
                 })
                 .unwrap_or_default();
-            let stamp = last.as_ref().map(|e| e.2).unwrap_or(0);
-            let changed = self.changed_cached(&c.id, stamp);
+            let changed = self.changed_cached(&c);
             out.push(Activity {
                 chat_id: c.id.clone(),
                 title: c.title.clone(),
@@ -412,33 +446,48 @@ impl Core {
                 tool,
                 action,
                 file,
+                tool_at,
+                reports: profile.is_some(),
+                recent: log.recent,
                 changed,
             });
         }
         out
     }
 
-    /// Changed files for a chat, cached for 8 s (or until its next event) so polling
-    /// from the Brain and the phone doesn't spawn git over and over.
-    fn changed_cached(&self, id: &str, stamp: u64) -> Vec<ChangedFile> {
-        use std::sync::{Mutex, OnceLock};
+    /// Changed files in a chat's folder, kept for 5 s and shared by the chats that work there,
+    /// so the Brain and the phone don't start git over and over.
+    fn changed_cached(&self, c: &crate::Chat) -> Vec<ChangedFile> {
+        use std::sync::Mutex;
         use std::time::{Duration, Instant};
-        type Changed = HashMap<String, (Instant, u64, Vec<ChangedFile>)>;
-        static CACHE: OnceLock<Mutex<Changed>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some((at, st, v)) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id) {
-            if *st == stamp && at.elapsed() < Duration::from_secs(8) {
+        type Changed = HashMap<(String, Option<String>), (Instant, Vec<ChangedFile>)>;
+        static CACHE: Mutex<Option<Changed>> = Mutex::new(None);
+        let key = (c.cwd.clone(), c.base.clone());
+        if let Some((at, v)) = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&key) {
+            if at.elapsed() < Duration::from_secs(5) {
                 return v.clone();
             }
         }
-        let v: Vec<ChangedFile> = self
-            .chat_changes(id)
-            .map(|ch| ch.files.into_iter().take(60).map(|f| ChangedFile { path: f.path, status: f.status, added: f.added, deleted: f.deleted }).collect())
-            .unwrap_or_default();
-        cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.to_string(), (Instant::now(), stamp, v.clone()));
+        // Its files are named from the top of the repo, wherever in it the chat runs.
+        let v: Vec<ChangedFile> = match self.chat_changes(&c.id) {
+            Ok(ch) if !ch.files.is_empty() => {
+                let root = crate::checkpoints::repo_root(Path::new(&c.cwd)).unwrap_or_else(|| PathBuf::from(&c.cwd));
+                let mut v: Vec<ChangedFile> = ch.files.into_iter().map(|f| ChangedFile { at: mtime(&root.join(&f.path)), path: f.path, status: f.status, added: f.added, deleted: f.deleted }).collect();
+                v.sort_by_key(|f| std::cmp::Reverse(f.at));
+                v.truncate(60);
+                v
+            }
+            _ => vec![],
+        };
+        let mut g = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let g = g.get_or_insert_default();
+        g.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+        g.insert(key, (Instant::now(), v.clone()));
         v
     }
 
+    /// The start of one file the Brain shows, for its side panel. Only Markdown inside a
+    /// folder the Brain scans: a chat's project, or an account's config folder.
     pub fn brain_file(&self, path: &str) -> Result<String, String> {
         let lower = path.to_ascii_lowercase();
         if !Path::new(path).is_absolute() || !(lower.ends_with(".md") || lower.ends_with(".cursorrules")) {
@@ -460,6 +509,92 @@ impl Core {
         }
         Ok(read_capped(&real).chars().take(6000).collect())
     }
+}
+
+/// What the end of a Claude log says.
+#[derive(Default, Clone)]
+struct LogFacts {
+    /// Newest first, each file once.
+    recent: Vec<Touched>,
+    /// Tool calls with a result, and those still without one.
+    done: HashSet<String>,
+    open: HashSet<String>,
+}
+
+/// Kept until the log grows.
+fn log_facts(log: &Path) -> LogFacts {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::Mutex;
+    type Seen = HashMap<PathBuf, (u64, LogFacts)>;
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let Ok(len) = std::fs::metadata(log).map(|m| m.len()) else { return LogFacts::default() };
+    if let Some((l, v)) = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(log) {
+        if *l == len {
+            return v.clone();
+        }
+    }
+    let mut raw = vec![];
+    let read = std::fs::File::open(log).and_then(|mut f| {
+        f.seek(SeekFrom::Start(len.saturating_sub(1 << 20)))?; // logs can be over 100 MB
+        f.take(2 << 20).read_to_end(&mut raw)
+    });
+    if read.is_err() {
+        return LogFacts::default();
+    }
+    let v = facts_in(&String::from_utf8_lossy(&raw));
+    SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(log.to_path_buf(), (len, v.clone()));
+    v
+}
+
+fn facts_in(text: &str) -> LogFacts {
+    let mut out = LogFacts::default(); // oldest first until the end
+    let mut edits: HashMap<String, String> = HashMap::new();
+    for line in text.lines().filter(|l| l.contains("tool_use") || l.contains("\"user\"") || l.contains("corral_user")) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue }; // the first line may be cut
+        let at = v["timestamp"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis().max(0) as u64).unwrap_or(0);
+        // You said something: a new turn. In a terminal, whatever Esc cut short is over too.
+        if v["type"] == "corral_user" || (v["type"] == "user" && crate::structured::from_session_log(line).is_some_and(|l| l.contains("\"corral_user\""))) {
+            out.recent.iter_mut().for_each(|t| t.now = false);
+            if v["type"] == "user" {
+                out.done.extend(out.open.drain());
+                edits.clear();
+            } // in chat view you can write while a tool runs
+            continue;
+        }
+        for part in v["message"]["content"].as_array().into_iter().flatten() {
+            let (path, edited) = if part["type"] == "tool_use" {
+                let Some(id) = part["id"].as_str() else { continue };
+                out.open.insert(id.into());
+                let Some(path) = part["input"]["file_path"].as_str().or(part["input"]["notebook_path"].as_str()) else { continue };
+                if matches!(part["name"].as_str(), Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit")) {
+                    edits.insert(id.into(), path.into()); // not changed until its result says so
+                    continue;
+                }
+                (path.to_string(), false)
+            } else if part["type"] == "tool_result" {
+                let Some(id) = part["tool_use_id"].as_str() else { continue };
+                out.open.remove(id);
+                out.done.insert(id.into());
+                match edits.remove(id) {
+                    Some(p) if part["is_error"] != true => (p, true),
+                    _ => continue,
+                }
+            } else {
+                continue;
+            };
+            match out.recent.iter().position(|t| t.path == path) {
+                // Read again after a change: that it was changed, and when, still stands.
+                Some(i) if out.recent[i].edited && !edited => out.recent[i].now = true,
+                old => {
+                    old.map(|i| out.recent.remove(i));
+                    out.recent.push(Touched { path, edited, at, now: true });
+                }
+            }
+        }
+    }
+    out.recent.reverse();
+    out.recent.truncate(8);
+    out
 }
 
 #[derive(Default)]
@@ -495,6 +630,35 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_and_tools_from_a_log() {
+        let call = |id: &str, name: &str, path: &str, min: &str| format!(r#"{{"type":"assistant","timestamp":"2026-12-30T10:{min}:00Z","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"file_path":"{path}"}}}}]}}}}"#);
+        let done = |id: &str, err: bool, min: &str| format!(r#"{{"type":"user","timestamp":"2026-12-30T10:{min}:00Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","is_error":{err},"content":"x"}}]}}}}"#);
+        let log = [
+            "cut\"tool_use\"".into(),
+            call("1", "Edit", "/p/a.ts", "01"),
+            done("1", false, "02"),
+            call("2", "Read", "/p/old.ts", "03"),
+            done("2", false, "03"),
+            call("cut", "Edit", "/p/never.ts", "04"),
+            r#"{"type":"user","message":{"content":"next, please"}}"#.into(),
+            call("3", "Read", "/p/a.ts", "05"),
+            done("3", false, "05"),
+            call("4", "Write", "/p/ä b.ts", "06"),
+            done("4", false, "07"),
+            call("5", "Edit", "/p/denied.ts", "08"),
+            done("5", true, "08"),
+            call("6", "Edit", "/p/waits.ts", "09"),
+        ]
+        .join("\n");
+        let f = facts_in(&log);
+        assert_eq!(f.recent.iter().map(|t| (t.path.as_str(), t.edited, t.now)).collect::<Vec<_>>(), [("/p/ä b.ts", true, true), ("/p/old.ts", false, false), ("/p/a.ts", true, true)]);
+        assert_eq!((f.recent[0].at - f.recent[2].at) / 60_000, 5, "the time of the change, not of the later read");
+        assert_eq!(f.open, HashSet::from(["6".to_string()]));
+        assert!(["1", "2", "cut", "5"].iter().all(|i| f.done.contains(*i)));
+        assert!(facts_in("").recent.is_empty());
+    }
 
     #[test]
     fn links_are_found() {

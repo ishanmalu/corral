@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { runs as runApi, templates, type RunView, type Template } from "./boardApi";
 import { ago } from "./usage";
@@ -7,7 +8,8 @@ import { PixelLogo } from "./Logo";
 import { TeamChanges, teamEmpty, togetherApi, type TeamPreview } from "./raceUi";
 import { useArm } from "./useArm";
 import { forget, useKept } from "./useKept";
-import { useBeside, usePage } from "./usePage";
+import { dashOpen } from "./projectDash";
+import { usePage } from "./usePage";
 
 /** Starter agents: a name, what it does, and when it runs. */
 const STARTERS: Omit<Template, "id" | "folder">[] = [
@@ -46,9 +48,6 @@ export function AgentsPage(props: {
   onClose: () => void;
   onOpenChat: (id: string) => void;
 }) {
-  const page = useRef<HTMLDivElement>(null);
-  const beside = useBeside();
-  usePage(page, !beside);
   const [list, setList] = useState<Template[] | null>(null);
   const [edit, setEdit] = useState<Template | null>(null);
   const [atLogin, setAtLogin] = useState(false);
@@ -63,7 +62,7 @@ export function AgentsPage(props: {
   useEffect(() => { load(); loadFeed(); const t = window.setInterval(() => !document.hidden && loadFeed(), 5000); return () => window.clearInterval(t); }, []);
   const act = async (f: () => Promise<unknown>, done: string) => { try { const m = await f(); props.say(typeof m === "string" && m ? m : done); } catch (e) { props.say(String(e)); } loadFeed(); };
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !props.covered) { e.preventDefault(); e.stopPropagation(); edit ? setEdit(null) : team ? setTeam(null) : props.onClose(); } };
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !props.covered && !dashOpen()) { e.preventDefault(); e.stopPropagation(); edit ? setEdit(null) : team ? setTeam(null) : props.onClose(); } };
     window.addEventListener("keydown", k, true);
     return () => window.removeEventListener("keydown", k, true);
   }, [edit, team, props]);
@@ -96,10 +95,10 @@ export function AgentsPage(props: {
   const scheduled = (list ?? []).filter((t) => t.schedule).length;
 
   return (
-    <div className="ag-page" ref={page} role={beside ? "region" : "dialog"} aria-modal={beside ? undefined : true} aria-label="Agents">
-      <header className="ag-top" data-tauri-drag-region>
-        <div><b>Agents</b><span className="dim"> · {list?.length ?? 0} saved{scheduled ? ` · ${scheduled} on a schedule (your Mac stays awake for them)` : ""}</span></div>
-        <div className="grow" data-tauri-drag-region />
+    <div className="ag-tab">
+      <div className="ag-top">
+        <div><span className="dim">{list?.length ?? 0} saved{scheduled ? ` · ${scheduled} on a schedule (your Mac stays awake for them)` : ""}</span></div>
+        <div className="grow" />
         <label className="ag-login" title="So scheduled agents keep running after a restart">
           <input type="checkbox" checked={atLogin} onChange={async (e) => { const on = e.target.checked; try { await invoke("login_item_set", { on }); setAtLogin(on); } catch (x) { props.say(String(x)); } }} /> Open Corral at login
         </label>
@@ -114,8 +113,7 @@ export function AgentsPage(props: {
           } catch (e) { props.say(String(e)); }
         }}>Import</button>
         <button className="btn primary" onClick={() => setEdit(blank())}>New agent</button>
-        <button className="btn" onClick={props.onClose}>Close <kbd>esc</kbd></button>
-      </header>
+      </div>
       <div className="ag-body">
         {feed.length > 0 && (
           <>
@@ -172,7 +170,7 @@ export function AgentsPage(props: {
           ))}
         </div>
       </div>
-      {team && (
+      {team && createPortal(
         <div className="scrim" onMouseDown={() => setTeam(null)}>
           <div className="ag-edit" onMouseDown={(e) => e.stopPropagation()}>
             <h3>Import team file</h3>
@@ -182,9 +180,8 @@ export function AgentsPage(props: {
               <button className="btn" onClick={() => setTeam(null)}>Cancel</button>
             </div>
           </div>
-        </div>
-      )}
-      {edit && <Editor t={edit} agents={props.agents} accounts={props.accounts} folders={props.folders} onSave={save} onCancel={() => setEdit(null)} />}
+        </div>, document.body)}
+      {edit && createPortal(<Editor t={edit} agents={props.agents} accounts={props.accounts} folders={props.folders} onSave={save} onCancel={() => setEdit(null)} />, document.body)}
     </div>
   );
 }

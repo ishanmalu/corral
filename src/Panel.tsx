@@ -25,16 +25,22 @@ export function Panel() {
   const [refreshing, setRefreshing] = useState(false);
   const [history, setHistory] = useState<Record<string, Sample[]>>({});
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  /** Why the last Allow or Deny didn't go through. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [prefs, setPrefs] = useState(loadTray);
   useEffect(() => onTrayChange(setPrefs), []);
   const [, tick] = useState(0);
   const root = useRef<HTMLDivElement>(null);
 
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const n = ++asked.current;
+    const latest = () => n === asked.current; // answers come side by side: an older one must not win
     const s = await api.state();
+    if (!latest()) return;
     setSnap(s);
     api.usageHistory().then(setHistory).catch(() => {});
-    api.approvals().then(setApprovals).catch(() => {});
+    api.approvals().then((a) => { if (latest()) setApprovals(a); }).catch(() => {});
     const u: Record<string, Usage> = {};
     for (const [pid, json] of Object.entries(s.usage ?? {})) {
       const p = parseUsage(json, 0);
@@ -139,9 +145,11 @@ export function Panel() {
       history={history}
       chats={snap.chats}
       approvals={approvals}
+      failed={failed}
       onAnswer={(a, allow) => {
         setApprovals((l) => l.filter((x) => x !== a));
-        api.answerApproval(a.chatId, allow, a.since).catch(() => {}).finally(load);
+        setFailed(null);
+        api.answerApproval(a.chatId, allow, a.since).catch((e) => setFailed(`${a.title}: ${String(e)}`)).finally(load);
       }}
     />
   );
@@ -158,12 +166,13 @@ interface ViewProps {
   history?: Record<string, Sample[]>;
   chats?: Chat[];
   approvals?: Approval[];
+  failed?: string | null;
   onAnswer?: (a: Approval, allow: boolean) => void;
 }
 
 /** Pure layout, so it can be previewed without the app around it. */
 export const PanelView = forwardRef<HTMLDivElement, ViewProps>(function PanelView(
-  { profiles, usage, identities, running, refreshing, onRefresh, prefs = DEFAULT_TRAY, history = {}, chats = [], approvals = [], onAnswer },
+  { profiles, usage, identities, running, refreshing, onRefresh, prefs = DEFAULT_TRAY, history = {}, chats = [], approvals = [], failed, onAnswer },
   ref,
 ) {
   const forecasts = useForecasts(history);
@@ -184,6 +193,7 @@ export const PanelView = forwardRef<HTMLDivElement, ViewProps>(function PanelVie
         </button>
       </div>
 
+      {failed && <div className="pn-failed" role="alert">{failed}</div>}
       {approvals.length > 0 && (
         <div className="pn-asks">
           <div className="pn-asks-h">

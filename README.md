@@ -45,7 +45,9 @@ blocks it, run `xattr -cr /Applications/Corral.app` once, or open it, then choos
 - **As simple or as full as you like.** The top bar starts with just the chat's name; everything
   else is in its "…" menu. Settings › Appearance › Customize picks what the top bar, Home and the
   sidebar show, plus skins (Liquid Glass, Vintage, Windows, Nokia…), fonts and spacing.
-- **Extras.** Brain map of accounts, projects and memory, model news (new models, lab
+- **Brain.** See which project and chat is on which file, live. Saved agents and a map of
+  accounts, projects and memory in the same place.
+- **Extras.** Model news (new models, lab
   posts and posts on X; no key needed, your own X API key makes it live), a terminal
   (⌘T), full-text search, worktrees with commit / merge / PR, MCP per account, a
   `corral` CLI and local API.

@@ -106,6 +106,9 @@ export function PinnedProjects(props: { snap: Snapshot | null; profileById: Map<
   );
 }
 
+/** A dashboard is in front: Esc is for that. */
+export const dashOpen = () => !!document.querySelector(".dash-scrim");
+
 export function ProjectDash(props: { repo: string; snap: Snapshot | null; profileById: Map<string, Profile>; pinned: boolean; onClose: () => void; onOpenChat: (id: string) => void; onNewHere?: (folder: string) => void }) {
   const [d, setD] = useState<Dash | null>(null);
   const [err, setErr] = useState<string | null>(null);

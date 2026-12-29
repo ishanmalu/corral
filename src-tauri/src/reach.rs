@@ -5,7 +5,7 @@ use tauri::State;
 
 type C<'a> = State<'a, Arc<Core>>;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn webhooks_status(c: C<'_>) -> webhooks::Status {
     c.webhooks_status()
 }

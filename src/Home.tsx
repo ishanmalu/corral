@@ -3,6 +3,7 @@ import { api, providerName, type Chat, type Profile, type Snapshot, type Tok, ty
 import { cost, dollars, until, WEEK_MS, type Usage } from "./usage";
 import { logoFor, logoKey, LOGO_COLOR, PixelLogo } from "./Logo";
 import { board, todoOrder, type Task } from "./boardApi";
+import { keyLabel } from "./keys";
 
 const GLYPH: Record<string, string> = { working: "◉", waiting: "◍", idle: "○", done: "✓", stopped: "·", error: "✕" };
 
@@ -345,10 +346,10 @@ export function Home(props: {
         )}
 
         <div className="h-foot dim">
-          <span><kbd>⌘N</kbd> new</span>
-          <span><kbd>⌘K</kbd> jump</span>
-          <span><kbd>⌘J</kbd> next that needs you</span>
-          <span><kbd>⌘0</kbd> home</span>
+          {keyLabel("new") && <span><kbd>{keyLabel("new")}</kbd> new</span>}
+          {keyLabel("jump") && <span><kbd>{keyLabel("jump")}</kbd> jump</span>}
+          {keyLabel("next") && <span><kbd>{keyLabel("next")}</kbd> next that needs you</span>}
+          {keyLabel("home") && <span><kbd>{keyLabel("home")}</kbd> home</span>}
           <button className="link" onClick={() => props.onSettings("Accounts")}>Add an account</button>
           <button className="link" onClick={() => window.dispatchEvent(new CustomEvent("corral-customize", { detail: "home" }))}>Choose what's on Home</button>
           {missing > 0 && (

@@ -146,6 +146,14 @@ struct Running {
 struct Global {
     running: Option<Running>,
     error: Option<String>,
+    /// The core whose phone link should be up. Tried again until it is.
+    wanted: Option<std::sync::Weak<Core>>,
+}
+
+impl Global {
+    fn up(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.handle.as_ref().is_some_and(|h| !h.is_finished()))
+    }
 }
 
 fn global() -> &'static Mutex<Global> {
@@ -168,7 +176,10 @@ fn cfg_path(dir: &Path) -> PathBuf {
 }
 
 fn load(dir: &Path) -> Config {
-    let mut c: Config = std::fs::read_to_string(cfg_path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    fresh_code(store::read_json(&cfg_path(dir)))
+}
+
+fn fresh_code(mut c: Config) -> Config {
     if c.code.len() < 32 || now().saturating_sub(c.code_at) > CODE_TTL_MS {
         c.code = new_token();
         c.code_at = now();
@@ -177,12 +188,13 @@ fn load(dir: &Path) -> Config {
 }
 
 fn save(dir: &Path, c: &Config) -> Result<(), String> {
-    store::write_private(&cfg_path(dir), &serde_json::to_string_pretty(c).map_err(|e| e.to_string())?)
+    store::write_safe(&cfg_path(dir), &serde_json::to_string_pretty(c).map_err(|e| e.to_string())?)
 }
 
 fn update<T>(dir: &Path, f: impl FnOnce(&mut Config) -> T) -> Result<T, String> {
     let _g = lock(cfg_lock());
-    let mut c = load(dir);
+    // Never save over paired phones that just couldn't be read.
+    let mut c = fresh_code(store::read_kept(&cfg_path(dir))?);
     let out = f(&mut c);
     save(dir, &c)?;
     Ok(out)
@@ -255,9 +267,13 @@ impl Core {
     pub fn remote_status(&self) -> Status {
         let c = {
             let _g = lock(cfg_lock());
-            let c = load(&self.data_dir);
-            let _ = save(&self.data_dir, &c);
-            c
+            match store::read_kept(&cfg_path(&self.data_dir)).map(fresh_code) {
+                Ok(c) => {
+                    let _ = save(&self.data_dir, &c);
+                    c
+                }
+                Err(_) => load(&self.data_dir),
+            }
         };
         let tailscale = tailscale_ip();
         let url = format!("http://{}:{}/#pair={}", host_for_url(&c.bind, tailscale.as_deref()), c.port, c.code);
@@ -266,7 +282,7 @@ impl Core {
             enabled: c.enabled,
             bind: c.bind.clone(),
             port: c.port,
-            running: g.running.is_some(),
+            running: g.up(),
             error: g.error.clone(),
             qr: qr_svg(&url),
             url,
@@ -303,18 +319,58 @@ pub fn configure(core: &Arc<Core>, enabled: bool, bind: &str, port: u16) -> Resu
 
 /// Starts the server if it's enabled (call at launch), else stops it.
 pub fn apply(core: &Arc<Core>) -> Result<(), String> {
+    let _one = lock(starting());
+    keep_up();
+    start(core)
+}
+
+fn starting() -> &'static Mutex<()> {
+    static L: OnceLock<Mutex<()>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+/// Brings the link back by itself: after a restart Corral is often up before Tailscale has its
+/// address, and a network error can end a server that was fine.
+fn keep_up() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(RETRY);
+            revive();
+        });
+    });
+}
+
+#[cfg(not(test))]
+const RETRY: std::time::Duration = std::time::Duration::from_secs(15);
+#[cfg(test)]
+const RETRY: std::time::Duration = std::time::Duration::from_millis(300);
+
+fn revive() {
+    let _one = lock(starting());
+    let core = {
+        let g = lock(global());
+        if g.up() { None } else { g.wanted.as_ref().and_then(|w| w.upgrade()) }
+    };
+    if let Some(core) = core {
+        let _ = start(&core);
+    }
+}
+
+fn start(core: &Arc<Core>) -> Result<(), String> {
     let c = load(&core.data_dir);
     stop();
     lock(global()).error = None;
     if !c.enabled {
         return Ok(());
     }
+    lock(global()).wanted = Some(Arc::downgrade(core));
     if !valid_bind(&c.bind) {
         lock(global()).error = Some(BIND_HELP.into());
         return Err(BIND_HELP.into());
     }
     let addr = if c.bind.contains(':') { format!("[{}]:{}", c.bind, c.port) } else { format!("{}:{}", c.bind, c.port) };
-    match tiny_http::Server::http(&addr) {
+    match listen(&addr) {
         Ok(server) => {
             let stop = Arc::new(AtomicBool::new(false));
             let (s2, core2) = (stop.clone(), core.clone());
@@ -330,7 +386,20 @@ pub fn apply(core: &Arc<Core>) -> Result<(), String> {
     }
 }
 
+/// Connections take the listener's keep-alive, so a phone that vanished doesn't hold one forever.
+fn listen(addr: &str) -> Result<tiny_http::Server, Box<dyn std::error::Error + Send + Sync>> {
+    use std::os::fd::AsRawFd;
+    let l = std::net::TcpListener::bind(addr)?;
+    let on: libc::c_int = 1;
+    // SAFETY: `on` outlives the call and its size is passed along.
+    unsafe {
+        libc::setsockopt(l.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE, (&raw const on).cast(), std::mem::size_of_val(&on) as libc::socklen_t);
+    }
+    tiny_http::Server::from_listener(l, None)
+}
+
 pub fn stop() {
+    lock(global()).wanted = None;
     let r = lock(global()).running.take();
     if let Some(mut r) = r {
         r.stop.store(true, Ordering::Relaxed);
@@ -364,31 +433,62 @@ fn err(code: u16, msg: &str) -> Resp {
     json(code, &serde_json::json!({ "error": msg }))
 }
 
+#[cfg(not(test))]
+const SLOT: std::time::Duration = std::time::Duration::from_secs(120);
+#[cfg(test)]
+const SLOT: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn serve(server: tiny_http::Server, core: Arc<Core>, stop: Arc<AtomicBool>) {
     let limiter = Arc::new(Mutex::new(Limiter::default()));
     // Each request on its own thread (few at a time), so one slow client can't freeze the rest.
     let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // Pairing needs no cookie, so it gets its own few slots: a stranger sending slowly can't fill the rest.
     let pairing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Requests to pair that gave up their place but never ended: enough of those, and pairing waits.
+    let stuck = Arc::new(());
+    /// A request in progress. Its place is given up when it's done (even by a panic), or after a
+    /// while: a phone that left halfway through sending may never finish.
+    struct Slot(Arc<std::sync::atomic::AtomicUsize>, AtomicBool);
+    impl Slot {
+        fn free(&self) {
+            if !self.1.swap(true, Ordering::Relaxed) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            self.free();
+        }
+    }
+    let mut open: Vec<(std::time::Instant, std::sync::Weak<Slot>)> = vec![];
     while !stop.load(Ordering::Relaxed) {
-        let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_millis(250)) else { continue };
+        open.retain(|(at, s)| match s.upgrade() {
+            Some(s) if at.elapsed() > SLOT => {
+                s.free();
+                false
+            }
+            s => s.is_some(),
+        });
+        let mut req = match server.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok(Some(r)) => r,
+            Ok(None) => continue,
+            // It takes no more connections after an error: end here, and keep_up starts a new one.
+            Err(_) => return,
+        };
         let pair = req.url().starts_with("/api/pair");
         let (busy, max) = if pair { (&pairing, 2) } else { (&busy, 8) };
-        if busy.load(Ordering::Relaxed) >= max {
+        if busy.load(Ordering::Relaxed) >= max || (pair && Arc::strong_count(&stuck) > 32) {
             let _ = req.respond(err(503, "Busy, try again."));
             continue;
         }
         busy.fetch_add(1, Ordering::Relaxed);
-        let (core, limiter, busy) = (core.clone(), limiter.clone(), busy.clone());
+        let (core, limiter) = (core.clone(), limiter.clone());
+        let slot = Arc::new(Slot(busy.clone(), AtomicBool::new(false)));
+        open.push((std::time::Instant::now(), Arc::downgrade(&slot)));
+        let held = pair.then(|| stuck.clone());
         std::thread::spawn(move || {
-            // Frees the slot even if a handler panics, so the server can't fill up with dead slots.
-            struct Slot(Arc<std::sync::atomic::AtomicUsize>);
-            impl Drop for Slot {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, Ordering::Relaxed);
-                }
-            }
-            let _slot = Slot(busy);
+            let (_slot, _held) = (slot, held);
             let resp = handle(&core, &limiter, &mut req);
             let _ = req.respond(resp);
         });
@@ -397,6 +497,10 @@ fn serve(server: tiny_http::Server, core: Arc<Core>, stop: Arc<AtomicBool>) {
 
 fn header_val(req: &tiny_http::Request, name: &str) -> String {
     req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string()).unwrap_or_default()
+}
+
+fn paired_cookie(secret: &str) -> tiny_http::Header {
+    header("Set-Cookie", &format!("{COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"))
 }
 
 fn cookie_value(req: &tiny_http::Request) -> Option<String> {
@@ -508,7 +612,7 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
             true
         });
         return match paired {
-            Ok(true) => json(200, &serde_json::json!({ "ok": true })).with_header(header("Set-Cookie", &format!("{COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"))),
+            Ok(true) => json(200, &serde_json::json!({ "ok": true })).with_header(paired_cookie(&secret)),
             Ok(false) => {
                 lock(limiter).fail(&who, t);
                 err(401, "That pairing code isn't valid. Make a new one in Corral → Settings → Phone.")
@@ -525,7 +629,8 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
         return err(401, "Not paired.");
     };
     match (method, path.as_str()) {
-        (Get, "/api/state") => json(200, &state(core)),
+        // The phone's cookie runs for 30 days from the last time it asked, not from pairing.
+        (Get, "/api/state") => json(200, &state(core)).with_header(paired_cookie(cookie.as_deref().unwrap_or(""))),
         (Post, "/api/approve") => {
             let b = match body(req) {
                 Ok(b) => b,
@@ -560,7 +665,8 @@ fn handle(core: &Arc<Core>, limiter: &Mutex<Limiter>, req: &mut tiny_http::Reque
             if crate::autopilot::plain_text(text).trim_start().starts_with('!') {
                 return err(403, "Shell commands (!) can't be sent from the phone.");
             }
-            let r = if b.get("queue").and_then(|v| v.as_bool()).unwrap_or(false) { core.queue_prompt(id, text).map(|_| ()) } else { core.send_prompt(id, text) };
+            // Queued prompts go when a turn ends. The phone can be behind: with no turn on, send it now.
+            let r = if b.get("queue").and_then(|v| v.as_bool()).unwrap_or(false) && core.mid_turn(id) { core.queue_prompt(id, text).map(|_| ()) } else { core.send_prompt(id, text) };
             match r {
                 Ok(()) => json(200, &serde_json::json!({ "ok": true })),
                 Err(e) => err(400, &e),
@@ -621,7 +727,7 @@ fn state(core: &Core) -> serde_json::Value {
 /// Last `n` lines of a chat as plain text.
 fn tail(core: &Core, id: &str, n: usize) -> String {
     let text = if core.chat_is_structured(id) {
-        messages(core.structured_history(id).iter().map(String::as_str))
+        return structured_text(core, id, n);
     } else {
         let hist = core.chat_history(id);
         if !hist.is_empty() {
@@ -632,6 +738,21 @@ fn tail(core: &Core, id: &str, n: usize) -> String {
             screen_text(core, id)
         }
     };
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// A chat view's messages, from the end of its log (days of use make it big). Kept until it grows.
+fn structured_text(core: &Core, id: &str, n: usize) -> String {
+    static LAST: Mutex<Option<(PathBuf, u64, String)>> = Mutex::new(None);
+    let path = core.structured_path(id);
+    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let kept = lock(&LAST).as_ref().filter(|(p, l, _)| *p == path && *l == len).map(|x| x.2.clone());
+    let text = kept.unwrap_or_else(|| {
+        let t = log_messages(&path).unwrap_or_default();
+        *lock(&LAST) = Some((path, len, t.clone()));
+        t
+    });
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
@@ -872,6 +993,63 @@ mod tests {
     pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         static L: Mutex<()> = Mutex::new(());
         lock(&L)
+    }
+
+    #[test]
+    fn the_phone_link_comes_back_by_itself() {
+        use std::io::Write;
+        let _s = serial();
+        let dir = std::env::temp_dir().join(format!("corral-remote-back-{}", std::process::id()));
+        let core = Arc::new(Core::open(dir.clone()).unwrap());
+        let up = |want: bool| {
+            for _ in 0..100 {
+                if lock(global()).up() == want {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            false
+        };
+        // Something else has the address, like Tailscale not being up yet.
+        let taken = std::net::TcpListener::bind("127.0.0.1:47441").unwrap();
+        assert!(configure(&core, true, "127.0.0.1", 47_441).is_err());
+        assert!(!lock(global()).up());
+        drop(taken);
+        assert!(up(true), "tried again");
+        assert!(lock(global()).error.is_none());
+        // The server thread ended under it.
+        if let Some(r) = &lock(global()).running {
+            r.stop.store(true, Ordering::Relaxed);
+        }
+        assert!(up(false) || up(true));
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(up(true), "started again");
+
+        // Two phones vanish halfway through sending: pairing's two places are given up in the end.
+        let half = || {
+            let mut s = std::net::TcpStream::connect("127.0.0.1:47441").unwrap();
+            s.write_all(b"POST /api/pair HTTP/1.1\r\nHost: 127.0.0.1:47441\r\nX-Corral: 1\r\nContent-Type: application/json\r\nContent-Length: 5000\r\n\r\n{").unwrap();
+            s
+        };
+        let _gone = (half(), half());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let code = load(&dir).code;
+        let pair = || match ureq::post("http://127.0.0.1:47441/api/pair").set("X-Corral", "1").send_json(serde_json::json!({ "code": code })) {
+            Ok(r) => r,
+            Err(e) => e.into_response().unwrap(),
+        };
+        assert_eq!(pair().status(), 503);
+        std::thread::sleep(std::time::Duration::from_millis(2600));
+        let cookie = pair().header("Set-Cookie").unwrap().to_string();
+        // Every look renews the phone's 30 days.
+        let state = ureq::get("http://127.0.0.1:47441/api/state").set("Cookie", cookie.split(';').next().unwrap()).call().unwrap();
+        assert_eq!(state.header("Set-Cookie"), Some(cookie.as_str()));
+        // Turned off stays off.
+        configure(&core, false, "127.0.0.1", 47_441).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(!lock(global()).up());
+        stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub fn remote_revoke(c: C<'_>, id: String) -> Result<(), String> {
     c.remote_revoke(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_settings(c: C<'_>, path: String) -> Result<(), String> {
     std::fs::write(&path, c.export_settings()?).map_err(|e| e.to_string())
 }

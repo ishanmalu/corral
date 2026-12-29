@@ -203,6 +203,8 @@ pub fn record(usage_dir: &Path, profile: &str, json: &str) {
 pub struct State {
     /// Terminal output offset up to which limit lines were already handled, per chat.
     pub seen_limit: HashMap<String, u64>,
+    /// When each chat's process started.
+    pub started: HashMap<String, u64>,
     /// Last on-demand usage refresh per account (ms).
     pub refreshed: HashMap<String, u64>,
     pub sink: Option<Sink>,
@@ -328,6 +330,7 @@ impl Core {
         let mut st = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         st.asked_from.remove(id);
         st.seen_limit.remove(id);
+        st.started.insert(id.into(), now());
     }
 
     /// A terminal chat has a question open (a permission, a plan, folder trust). Typing a prompt
@@ -422,6 +425,7 @@ impl Core {
             let _ = self.edit_auto(id, |a| a.resume_at = None);
             self.auto_say(id, &format!("{} · working again, so it won't continue by itself at the reset", chat.title));
         }
+        self.keep_published(id);
         self.collect_left(id);
         self.refresh_account_usage(&prof.id);
         self.automation_after_turn(id, &chat, &prof);
@@ -596,9 +600,16 @@ impl Core {
                 Some(_) => {}
                 None => {
                     if self.sessions.is_running(&id) {
-                        let busy = self.last_event_full(&id).map(|e| e.0 == "working" && now().saturating_sub(e.2) < 15_000).unwrap_or(false);
+                        let last = self.last_event_full(&id);
+                        let busy = last.as_ref().is_some_and(|e| e.0 == "working" && now().saturating_sub(e.2) < 15_000);
+                        let started = self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).started.get(&id).copied().unwrap_or(0);
                         if !busy {
                             if let Some((_, prof)) = self.auto_chat(&id) {
+                                // Just resumed and nothing asked yet: a limit line on screen is from the
+                                // conversation Claude redrew, not a limit you're at now.
+                                if prof.agent == "claude" && last.is_none_or(|e| e.2 < started) {
+                                    continue;
+                                }
                                 self.check_limit(&id, &prof);
                             }
                         }

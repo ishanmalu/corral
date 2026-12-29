@@ -26,7 +26,16 @@
 .cs-strip button { position: relative; flex: none; height: 70px; aspect-ratio: var(--ar); max-width: 130px; padding: 0; border: 0; background: #fff; outline: 1px solid var(--line); cursor: pointer; overflow: hidden; }
 .cs-strip button[aria-pressed="true"] { outline: 2px solid var(--accent, #3f6bff); } .cs-strip .ds-frame { height: 100%; aspect-ratio: auto; pointer-events: none; }
 .cs-strip i { position: absolute; left: 4px; bottom: 4px; font: 600 11px/18px system-ui, sans-serif; min-width: 18px; text-align: center; color: #fff; background: #000b; border-radius: 5px; }
+.cs-use { display: block; width: 100%; margin-top: 10px; text-align: center; }
+.cs-tools .btn[aria-pressed="true"] { border-color: var(--accent, #3f6bff); color: var(--t1); }
 .cs-tools .ds-foot { background: none; border: 0; padding: 0; flex-wrap: nowrap; }
 @media (max-width: 960px) { .cs-tools .ds-foot { flex-wrap: wrap; } }
 .ds-big { max-width: min(760px, 80vw); max-height: 76vh; }
 .bd-paper > .cs-cmp::-webkit-scrollbar { display: none; }
+
+/* Part numbers: a circle, the same as the one drawn on the page. */
+.cs-item .cs-n { display: grid; place-items: center; flex: none; width: 22px; height: 22px; min-width: 22px; min-height: 22px; padding: 0; border-radius: 50%; font: 600 11px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: center; }
+.cs-item > div > button:last-child { display: grid; place-items: center; flex: none; padding: 0; border-radius: 6px; } .cs-item > div > button:last-child:hover { background: var(--hover); }
+.cs-many { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--fs-s); color: var(--t2); }
+.cs-many .seg { flex: none; } .cs-many .seg button { width: 34px; min-width: 0; padding: 4px 0; text-align: center; font-variant-numeric: tabular-nums; }
+:root .cs-go .btn.primary:disabled { opacity: 1; background: var(--hover); color: var(--t2); border-color: var(--line); box-shadow: none; }

@@ -54,7 +54,7 @@ export function speedMock(cmd: string, a: any): unknown {
   const now = new Date();
   const ago = (h: number) => new Date(now.getTime() - h * 3600_000).toISOString();
   switch (cmd) {
-    case "hotkey_get": return "Alt+Space";
+    case "hotkey_get": return "";
     case "hotkey_set": case "quick_hide": case "quick_open_main": return null;
     case "session_search": {
       const q = String(a.query ?? "").toLowerCase();

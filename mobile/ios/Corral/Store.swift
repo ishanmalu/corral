@@ -19,6 +19,9 @@ final class Store: ObservableObject {
     private var loop: Task<Void, Never>?
     private var seenApprovals = Set<String>()
     private var primed = false
+    /// Looks started, and the newest one shown: a slow answer never replaces a newer one.
+    private var asked = 0
+    private var shown = 0
 
     init() {
         NotificationCenter.default.addObserver(forName: .corralUnpaired, object: nil, queue: .main) { [weak self] _ in
@@ -52,17 +55,22 @@ final class Store: ObservableObject {
     func stop() { loop?.cancel(); loop = nil }
 
     func refresh() async {
+        asked += 1
+        let mine = asked
         do {
             async let s = API.shared.state()
             async let t = API.shared.tasks()
             let (st, ts) = try await (s, t)
+            guard paired, mine > shown else { return }
+            shown = mine
             withAnimation(.snappy) { state = st; tasks = ts }
             error = nil
             lastSync = .now
             notifyNew(st.approvals)
-            if let a = try? await API.shared.activity() { withAnimation(.snappy) { activity = a } }
+            if let a = try? await API.shared.activity(), mine == shown { withAnimation(.snappy) { activity = a } }
         } catch {
-            if paired { self.error = error.localizedDescription }
+            // Cut off because the app went to the background: that says nothing about your Mac.
+            if paired, !Task.isCancelled, mine > shown { self.error = error.localizedDescription }
         }
     }
 
@@ -83,7 +91,11 @@ final class Store: ObservableObject {
             }
         }
         primed = true
-        seenApprovals = Set(list.map(\.id))
+        let now = Set(list.map(\.id))
+        // Answered somewhere else: its Allow and Deny are of no use any more.
+        let gone = seenApprovals.subtracting(now)
+        if !gone.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone)) }
+        seenApprovals = now
     }
 
     func pair(_ link: String) async {
@@ -105,6 +117,7 @@ final class Store: ObservableObject {
         tasks = []
         activity = []
         primed = false
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(seenApprovals))
         seenApprovals = []
     }
 

@@ -53,12 +53,12 @@ pub async fn review_send_comments(c: C<'_>, id: String, comments: Vec<LineCommen
     blocking(move || core.review_send_comments(&id, comments, queue)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn error_report(c: C<'_>, app: tauri::AppHandle, events: Vec<ErrorEvent>) -> String {
     c.error_report(&app.package_info().version.to_string(), &events)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn error_report_save(c: C<'_>, app: tauri::AppHandle, events: Vec<ErrorEvent>) -> Result<String, String> {
     c.save_error_report(&app.package_info().version.to_string(), &events).map(|p| p.to_string_lossy().into_owned())
 }

@@ -2,17 +2,17 @@
 // Output carries byte offsets so re-attaching after a reload never duplicates or drops.
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { WebglAddon } from "@xterm/addon-webgl";
 import { api, b64 } from "./api";
-import { draftAfter } from "./termDraft";
+import { draftAfter, isReport, optionSign, promptAt, promptText } from "./termDraft";
+import { Feed } from "./termFeed";
+import { track, untrack, visible, type Painted } from "./termPaint";
 
 interface Entry {
   term: Terminal;
   fit: FitAddon;
   el: HTMLDivElement;
-  end: number;
-  hydrated: boolean;
-  queue: [number, Uint8Array][];
+  feed: Feed;
+  paint: Painted;
 }
 
 const entries = new Map<string, Entry>();
@@ -22,7 +22,10 @@ let look = { fontFamily: '"JetBrains Mono", ui-monospace, Menlo, monospace', cur
 
 /** Appearance: font, cursor, and see-through background when a backdrop is on. */
 export function setLook(l: { fontFamily: string; cursor: "block" | "bar" | "underline"; bg: string; transparent: boolean }) {
-  look = { ...l, fontFamily: `"${l.fontFamily}", ui-monospace, Menlo, monospace` };
+  const next = { ...l, fontFamily: `"${l.fontFamily}", ui-monospace, Menlo, monospace` };
+  // Every other preference comes through here too (a slider, many times a second).
+  if (JSON.stringify(next) === JSON.stringify(look)) return;
+  look = next;
   for (const [id, e] of entries) {
     e.term.options.fontFamily = look.fontFamily;
     e.term.options.cursorStyle = look.cursor;
@@ -33,7 +36,9 @@ export function setLook(l: { fontFamily: string; cursor: "block" | "bar" | "unde
 
 /** Appearance setting: applies to open terminals and new ones. */
 export function setFontSize(n: number) {
-  fontSize = Math.max(10, Math.min(20, n));
+  const next = Math.max(10, Math.min(20, n));
+  if (next === fontSize) return;
+  fontSize = next;
   for (const [id, e] of entries) {
     e.term.options.fontSize = fontSize;
     if (e.el.style.display !== "none") fitNow(id);
@@ -41,6 +46,8 @@ export function setFontSize(n: number) {
 }
 const lastOut = new Map<string, number>();
 const lastIn = new Map<string, number>();
+/** When you last typed in each chat. (lastIn also moves on resizes and focus.) */
+const typed = new Map<string, number>();
 const drafts = new Map<string, boolean>();
 /** The terminal's prompt may hold words you haven't sent yet. */
 export const hasDraft = (id: string) => drafts.get(id) ?? false;
@@ -88,15 +95,11 @@ export function ensure(id: string, stage: HTMLElement): Entry {
   // No cursor until a process starts here (prepareStart shows it).
   term.write("\x1b[?25l");
   // GPU renderer: crisp box-drawing (no gaps in agent UIs) and smooth scrolling.
-  try {
-    const gl = new WebglAddon();
-    gl.onContextLoss(() => gl.dispose());
-    term.loadAddon(gl);
-  } catch {
-    /* falls back to the DOM renderer */
-  }
+  const paint: Painted = { term, el };
+  track(paint);
   term.onData((d) => {
     lastIn.set(id, Date.now());
+    if (!isReport(d)) typed.set(id, Date.now());
     drafts.set(id, draftAfter(hasDraft(id), d));
     api.write(id, d).catch(() => {});
   });
@@ -118,13 +121,38 @@ export function ensure(id: string, stage: HTMLElement): Entry {
       }
     }
   }).observe(el);
-  // ⌘-shortcuts belong to the app; ⌘C copies a selection; ⌘V falls through to native paste.
+  // ⌘-shortcuts belong to the app; ⌘A selects, ⌘C copies a selection; ⌘V falls through to native paste.
   term.attachCustomKeyEventHandler((ev) => {
-    if (!ev.metaKey) return true;
-    if (ev.type === "keydown" && ev.key === "c" && term.hasSelection()) {
-      navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+    const down = ev.type === "keydown";
+    const mine = down ? chosen(id, term) : undefined;
+    const done = () => { ev.preventDefault(); return false; };
+    if (ev.metaKey) {
+      if (!down || ev.ctrlKey || ev.altKey || ev.shiftKey) return false;
+      if (ev.key === "a") {
+        if (mine || !pickPrompt(id, term)) term.selectAll();
+        return done();
+      }
+      if ((ev.key === "c" || (ev.key === "x" && mine)) && term.hasSelection()) {
+        const copied = navigator.clipboard.writeText(mine?.text ?? term.getSelection());
+        // Cut only what is safely on the clipboard.
+        if (ev.key === "x" && mine) copied.then(() => empty(id, term, mine)).catch(() => {});
+        else copied.catch(() => {});
+        if (mine) return done();
+      }
+      return false;
     }
-    return false;
+    if (mine) {
+      if (ev.key === "Backspace" || ev.key === "Delete") { empty(id, term, mine); return done(); }
+      if (ev.key === "Escape") { term.clearSelection(); return done(); } // not an Esc for the agent
+      if (ev.key.length === 1 && !ev.ctrlKey && (!ev.altKey || optionSign(ev))) empty(id, term, mine);
+    }
+    if (optionSign(ev)) {
+      if (down) term.input(ev.key);
+      return done();
+    }
+    // ⌥¨ and the like start a sign (~): let the keyboard finish it. ⌥ with a letter stays a command.
+    if (down && ev.altKey && ev.key === "Dead" && !ev.code.startsWith("Key")) return false;
+    return true;
   });
   term.registerLinkProvider({
     provideLinks(y, cb) {
@@ -141,9 +169,62 @@ export function ensure(id: string, stage: HTMLElement): Entry {
     },
   });
   watchPaste(id, el);
-  e = { term, fit, el, end: 0, hydrated: false, queue: [] };
-  entries.set(id, e);
-  return e;
+  const made: Entry = { term, fit, el, paint, feed: new Feed({
+    write: (d) => draw(made, d),
+    clear: () => { letGo(made); term.reset(); },
+    fresh: (again) => {
+      flush(made);
+      if (again) term.write("\r\n\x1b[2m── new session ──\x1b[0m\r\n");
+      awake(made);
+      tellSize(id);
+    },
+    caughtUp: () => { awake(made); tellSize(id); },
+  }, async () => { const b = await api.buffer(id); return { run: b.run, end: b.end, data: b64(b.data) }; }) };
+  entries.set(id, made);
+  return made;
+}
+
+/** The unsent words ⌘A selected, and the keys that delete them. Only while exactly that is still selected. */
+const picked = new Map<string, { at: string; text: string; clear: string }>();
+const chosen = (id: string, term: Terminal) => {
+  const p = picked.get(id);
+  return p && p.at === JSON.stringify(term.getSelectionPosition()) ? p : undefined;
+};
+function pickPrompt(id: string, term: Terminal): boolean {
+  if (!hasDraft(id)) return false;
+  const b = term.buffer.active;
+  const lines = Array.from({ length: term.rows }, (_, i) => b.getLine(b.baseY + i));
+  const rows = lines.map((l) => l?.translateToString(true) ?? "");
+  const p = promptAt(rows, (i) => !!lines[i]?.isWrapped, b.cursorY);
+  if (!p) return false;
+  let end = term.cols;
+  while (end > 0 && !lines[p.last]?.getCell(end - 1)?.getChars().trim()) end--;
+  if (lines[p.last]?.getCell(end - 1)?.getWidth() === 2) end++;
+  const n = p.last - p.row, length = n * term.cols + end - p.col;
+  if (length <= 0) return false;
+  term.select(p.col, b.baseY + p.row, length);
+  // To the last row, then ⌃E ⌃U: delete each line, and the break before it.
+  const down = term.modes.applicationCursorKeysMode ? "\x1bOB" : "\x1b[B";
+  const clear = p.box ? down.repeat(n) + "\x05\x15".repeat(2 * n + 1) : "\x05\x15";
+  picked.set(id, { at: JSON.stringify(term.getSelectionPosition()), text: promptText(rows, p, term.cols), clear });
+  return true;
+}
+function empty(id: string, term: Terminal, p: { clear: string }) {
+  picked.delete(id);
+  term.clearSelection();
+  lastIn.set(id, Date.now());
+  typed.set(id, Date.now());
+  drafts.set(id, false);
+  api.write(id, p.clear).catch(() => {});
+}
+/** Presses keys in a chat's terminal, as if typed. */
+export function type(id: string, keys: string) {
+  const e = entries.get(id);
+  if (!e) return;
+  const mine = chosen(id, e.term);
+  if (mine) empty(id, e.term, mine);
+  e.term.input(keys);
+  e.term.focus();
 }
 
 // Synchronized output (DEC 2026): agents like Claude Code wrap each repaint in
@@ -169,6 +250,23 @@ function flush(e: Entry) {
   for (const p of h.parts) e.term.write(p);
 }
 
+/** Forgets a half-drawn frame. */
+function letGo(e: Entry) {
+  window.clearTimeout(held.get(e)?.timer);
+  held.delete(e);
+}
+
+function awake(e: Entry) {
+  e.term.options.cursorBlink = true;
+  e.term.write("\x1b[?25h");
+}
+
+/** A program started elsewhere has its own idea of the size: tell it what's on screen here. */
+function tellSize(id: string) {
+  const e = entries.get(id);
+  if (e && e.el.style.display !== "none" && e.el.clientWidth > 0) api.resize(id, e.term.cols, e.term.rows).catch(() => {});
+}
+
 function draw(e: Entry, d: Uint8Array) {
   const h = held.get(e);
   const begin = lastIndex(d, BSU);
@@ -189,45 +287,22 @@ function draw(e: Entry, d: Uint8Array) {
   e.term.write(d);
 }
 
-function writeAt(e: Entry, offset: number, data: Uint8Array) {
-  const stop = offset + data.length;
-  if (stop <= e.end) return;
-  const start = Math.max(0, e.end - offset);
-  draw(e, start ? data.subarray(start) : data);
-  e.end = stop;
-}
-
-export function onOutput(id: string, offset: number, data: Uint8Array) {
+export function onOutput(id: string, run: number, offset: number, data: Uint8Array) {
   if (Date.now() - (lastIn.get(id) ?? 0) > 500) lastOut.set(id, Date.now());
-  const e = entries.get(id);
-  if (!e) return;
-  if (!e.hydrated) e.queue.push([offset, data]);
-  else writeAt(e, offset, data);
+  entries.get(id)?.feed.push(run, offset, data);
 }
 
 export async function hydrate(id: string) {
-  const e = entries.get(id);
-  if (!e || e.hydrated) return;
-  const { data, end } = await api.buffer(id);
-  e.term.reset();
-  e.term.write(b64(data));
-  e.end = end;
-  e.hydrated = true;
-  for (const [o, d] of e.queue) writeAt(e, o, d);
-  e.queue = [];
+  await entries.get(id)?.feed.catchUp();
 }
 
-/** A new process starts its byte count at zero. */
+/** You're starting this chat from here. */
 export function prepareStart(id: string) {
   drafts.delete(id);
   const e = entries.get(id);
   if (!e) return;
-  if (e.end > 0) e.term.write("\r\n\x1b[2m── new session ──\x1b[0m\r\n");
-  e.term.options.cursorBlink = true;
-  e.term.write("\x1b[?25h");
-  e.end = 0;
-  e.hydrated = true;
-  e.queue = [];
+  awake(e);
+  e.feed.begin();
 }
 
 let focusCb: ((id: string) => void) | null = null;
@@ -267,6 +342,7 @@ export function show(id: string | null, others: string[] = []) {
       e.el.dataset.slot = String(i);
     }
   }
+  visible();
   // Measure after the browser has applied the new layout (two frames).
   requestAnimationFrame(() => requestAnimationFrame(() => ids.forEach((k) => fitNow(k))));
 }
@@ -282,7 +358,7 @@ export function fitNow(id: string): { cols: number; rows: number } {
   return { cols: e.term.cols, rows: e.term.rows };
 }
 
-export const lastInput = (id: string) => lastIn.get(id) ?? 0;
+export const lastTyped = (id: string) => typed.get(id) ?? 0;
 export const focus = (id: string) => entries.get(id)?.term.focus();
 export const isWorking = (id: string) => Date.now() - (lastOut.get(id) ?? 0) < 1500;
 export const onExit = (id: string) => {
@@ -294,9 +370,12 @@ export const onExit = (id: string) => {
 export function dispose(id: string) {
   const e = entries.get(id);
   if (!e) return;
+  letGo(e);
+  untrack(e.paint);
   e.term.dispose();
   e.el.remove();
   entries.delete(id);
+  for (const m of [lastOut, lastIn, typed, drafts, picked]) m.delete(id);
 }
 
 // ── Input helpers (file drop, image paste, voice) ──────────────────────────
@@ -315,6 +394,7 @@ export function insertText(id: string, text: string) {
   if (!e || !text) return;
   if (e.term.modes.bracketedPasteMode) text = `\x1b[200~${text}\x1b[201~`;
   lastIn.set(id, Date.now());
+  typed.set(id, Date.now());
   drafts.set(id, true);
   api.write(id, text).catch(() => {});
   e.term.focus();
@@ -326,6 +406,8 @@ function watchPaste(id: string, el: HTMLElement) {
   el.addEventListener(
     "paste",
     (ev) => {
+      const e = entries.get(id), mine = e && chosen(id, e.term);
+      if (e && mine) empty(id, e.term, mine);
       const items = Array.from(ev.clipboardData?.items ?? []);
       const img = items.find((it) => it.kind === "file" && it.type.startsWith("image/"))?.getAsFile();
       if (!img || !pasteImage) return;

@@ -12,6 +12,8 @@ pub struct Worktree {
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = crate::env::tool("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "core.quotePath=false"])
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -94,18 +96,23 @@ pub fn changes(dir: &Path, base: Option<&str>) -> Result<Changes, String> {
         let (a, d, p) = (it.next().unwrap_or("0"), it.next().unwrap_or("0"), it.next().unwrap_or(""));
         files.push(FileChange { path: p.into(), status: "M".into(), added: a.parse().unwrap_or(0), deleted: d.parse().unwrap_or(0) });
     }
-    for line in git(dir, &["diff", "--name-status", &from])?.lines() {
+    // The same files in the same order. A renamed one gets its new name instead of "old => new".
+    let names = git(dir, &["diff", "--name-status", &from])?;
+    let same = names.lines().count() == files.len();
+    for (i, line) in names.lines().enumerate() {
         let mut it = line.split('\t');
         let st = it.next().unwrap_or("M").chars().next().unwrap_or('M').to_string();
         if let Some(p) = it.next_back() {
-            if let Some(f) = files.iter_mut().find(|f| f.path == p || f.path.ends_with(&format!("=> {p}}}")) || f.path.ends_with(p)) {
+            // A file saved between the two calls: go by name.
+            if let Some(f) = if same { files.get_mut(i) } else { files.iter_mut().find(|f| f.path == p) } {
+                f.path = p.into();
                 f.status = st;
             }
         }
     }
     let status = git(dir, &["status", "--porcelain"])?;
     for line in status.lines().filter(|l| l.starts_with("??")) {
-        let p = line[3..].trim().to_string();
+        let p = line[2..].trim().trim_matches('"').to_string();
         files.push(FileChange { path: p, status: "??".into(), added: 0, deleted: 0 });
     }
     let mut diff = git(dir, &["diff", "--no-color", "--no-ext-diff", &from])?;
@@ -227,10 +234,26 @@ mod tests {
         assert!(ready().unwrap_err().contains("Nothing to merge"));
         std::fs::write(wt.path.join("a.txt"), "a\nb\n").unwrap();
         std::fs::write(wt.path.join("new.txt"), "n").unwrap();
+        std::fs::write(wt.path.join("ä b.txt"), "n").unwrap();
         let ch = changes(&wt.path, Some(&wt.base)).unwrap();
         assert!(ch.is_repo && ch.dirty);
         assert!(ch.files.iter().any(|f| f.path == "a.txt" && f.added >= 1));
         assert!(ch.files.iter().any(|f| f.path == "new.txt" && f.status == "??"));
+        // A rename keeps to itself, also next to a file whose name ends the same.
+        let r = tmp.join("ren");
+        std::fs::create_dir_all(r.join("a")).unwrap();
+        git(&r, &["init", "-q"]).unwrap();
+        std::fs::write(r.join("a/b.ts"), "one\n").unwrap();
+        std::fs::write(r.join("old.ts"), "some words that stay the same\nand more\n").unwrap();
+        git(&r, &["add", "."]).unwrap();
+        git(&r, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]).unwrap();
+        std::fs::write(r.join("a/b.ts"), "two\n").unwrap();
+        git(&r, &["mv", "old.ts", "b.ts"]).unwrap();
+        let mut got: Vec<_> = changes(&r, None).unwrap().files.into_iter().map(|f| (f.path, f.status)).collect();
+        got.sort();
+        assert_eq!(got, [("a/b.ts".to_string(), "M".to_string()), ("b.ts".into(), "R".into())]);
+
+        assert!(ch.files.iter().any(|f| f.path == "ä b.txt"), "{:?}", ch.files.iter().map(|f| &f.path).collect::<Vec<_>>());
         assert!(ch.diff.contains("+b"));
         assert!(commit(&wt.path, "  ").is_err());
         assert!(ready().unwrap_err().contains("aren't committed"));

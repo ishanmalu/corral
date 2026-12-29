@@ -14,6 +14,7 @@ type C<'a> = State<'a, Arc<Core>>;
 
 mod canvas;
 mod input;
+mod pages;
 mod speak;
 mod unattended;
 
@@ -25,11 +26,11 @@ fn speak_text(app: AppHandle, c: C<'_>, text: String, engine: String, voice: Opt
 fn speak_stop(app: AppHandle) {
     speak::stop(&app)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn speak_status(c: C<'_>) -> speak::Status {
     speak::status(&c.data_dir_path())
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn speak_voices() -> Vec<String> {
     speak::voices()
 }
@@ -61,7 +62,7 @@ fn signin_pick(app: &AppHandle) -> String {
 #[derive(serde::Serialize)]
 struct SigninBrowsers { pick: String, installed: Vec<String> }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn signin_browser_get(app: AppHandle) -> SigninBrowsers {
     let installed = SIGNIN_BROWSERS.iter().filter(|b| std::path::Path::new(&format!("/Applications/{b}.app")).exists()
         || (**b == "Safari" && std::path::Path::new("/System/Applications/Safari.app").exists()))
@@ -81,7 +82,16 @@ fn signin_browser_set(app: AppHandle, pick: String) -> Result<(), String> {
     std::fs::write(f, pick).map_err(|e| e.to_string())
 }
 
-/// Is this a Claude artifact (or the artifacts gallery)? Exact site and https only.
+/// The agent whose site this artifact link is on: Claude's artifacts (and gallery), or a canvas or
+/// answer shared from ChatGPT, which Codex accounts are signed in to. Exact site and https only.
+fn artifact_agent(u: &tauri::Url) -> Option<&'static str> {
+    if is_artifact(u) {
+        return Some("claude");
+    }
+    let plain = u.scheme() == "https" && u.port().is_none() && u.username().is_empty() && u.password().is_none();
+    (plain && u.host_str() == Some("chatgpt.com") && ["/canvas/shared/", "/share/", "/s/", "/codex/"].iter().any(|p| u.path().starts_with(p))).then_some("codex")
+}
+
 fn is_artifact(u: &tauri::Url) -> bool {
     if u.scheme() != "https" || u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
         return false;
@@ -94,17 +104,22 @@ fn is_artifact(u: &tauri::Url) -> bool {
     }
 }
 
-/// Opens a Claude artifact in its own window, signed in as the account whose chat made it:
+/// Opens an artifact in its own window, signed in as the account whose chat made it:
 /// it shares that account's sign-in store with Corral's sign-in window, so you sign in once.
 /// The page gets no Corral permissions (it isn't in the capability list).
 #[tauri::command]
-fn artifact_open(app: AppHandle, c: C<'_>, url: String, profile_id: String) -> Result<(), String> {
+async fn artifact_open(app: AppHandle, c: C<'_>, url: String, profile_id: String, chat_id: Option<String>) -> Result<(), String> {
     use std::hash::{Hash, Hasher};
     let u: tauri::Url = url.trim().parse().map_err(|_| "That isn't a web address".to_string())?;
-    if !is_artifact(&u) {
-        return Err("That isn't a Claude artifact link".into());
-    }
-    let name = c.snapshot().profiles.iter().find(|p| p.id == profile_id && p.agent == "claude").map(|p| p.name.clone()).ok_or("Pick a Claude account for this artifact")?;
+    let agent = artifact_agent(&u).ok_or("That isn't an artifact link")?;
+    let account = c.snapshot().profiles.iter().find(|p| p.id == profile_id && p.agent == agent).map(|p| p.name.clone()).ok_or(if agent == "claude" { "Pick a Claude account for this artifact" } else { "Pick a Codex account for this page" })?;
+    // Who made it, and with which model.
+    let core = c.inner().clone();
+    let model = match chat_id {
+        Some(id) => tauri::async_runtime::spawn_blocking(move || core.chat_model_name(&id)).await.ok().flatten(),
+        None => None,
+    };
+    let name = match model { Some(m) => format!("{account} · {m}"), None => account };
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (u.path(), &profile_id).hash(&mut h);
     let label = format!("artifact-{:x}", h.finish());
@@ -123,12 +138,12 @@ fn artifact_open(app: AppHandle, c: C<'_>, url: String, profile_id: String) -> R
         // There's no address bar, so the title says when the window has left Claude.
         .on_page_load(move |w, p| {
             let host = p.url().host_str().unwrap_or("").to_string();
-            let ours = host == "claude.site" || host == "claude.ai" || host.ends_with(".claude.ai");
+            let ours = matches!(host.as_str(), "claude.site" | "claude.ai" | "chatgpt.com") || host.ends_with(".claude.ai");
             let _ = w.set_title(&if ours { format!("Artifact · {who}") } else { format!("{host} · {who}") });
         })
         // Sign-in popups stay here; links out of an artifact go to your browser.
         .on_new_window(move |url, features| {
-            const SIGNIN: [&str; 4] = ["claude.ai", "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com"];
+            const SIGNIN: [&str; 5] = ["claude.ai", "auth.openai.com", "accounts.google.com", "appleid.apple.com", "login.microsoftonline.com"];
             if matches!(url.scheme(), "http" | "https") && !url.host_str().is_some_and(|h| SIGNIN.contains(&h)) {
                 let _ = open_external(url.to_string());
                 return NewWindowResponse::Deny;
@@ -152,11 +167,24 @@ fn artifact_open(app: AppHandle, c: C<'_>, url: String, profile_id: String) -> R
     Ok(())
 }
 
-/// Artifacts your open Claude chats made or linked to.
+/// Artifacts and pages your open chats made.
 #[tauri::command]
 async fn artifacts_list(c: C<'_>) -> Result<Vec<corral_core::replay::Artifact>, String> {
     let core = c.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || core.artifacts()).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || core.pages()).await.map_err(|e| e.to_string())
+}
+
+/// One published artifact Corral has a copy of, up to date with its chat.
+#[tauri::command]
+async fn kept_get(c: C<'_>, key: String) -> Result<corral_core::published::Kept, String> {
+    let core = c.inner().clone();
+    blocking(move || core.kept_one(&key)).await
+}
+/// What to tell a chat about the screens you chose.
+#[tauri::command]
+async fn kept_message(c: C<'_>, key: String, files: Vec<String>, note: String) -> Result<String, String> {
+    let core = c.inner().clone();
+    blocking(move || core.kept_message(&key, &files, &note)).await
 }
 
 /// Opens a file a chat mentioned (`src/App.tsx:42`) in your code editor at that line.
@@ -240,7 +268,7 @@ fn voice_start(app: AppHandle, c: C<'_>, locale: Option<String>) -> Result<(), S
 fn voice_stop(app: AppHandle) {
     input::stop(&app)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn save_paste(c: C<'_>, id: String, data: String, ext: String) -> Result<String, String> {
     input::save_paste(&c.data_dir_path(), &id, &data, &ext)
 }
@@ -255,6 +283,7 @@ const TRAY: &str = "corral";
 #[derive(Serialize, Clone)]
 struct OutputEvt {
     id: String,
+    run: u64,
     offset: u64,
     data: String,
 }
@@ -289,20 +318,23 @@ struct DeltaEvt {
 struct BufferDto {
     data: String,
     end: u64,
+    run: u64,
 }
 
 fn sink(app: AppHandle) -> Sink {
     Arc::new(move |e| {
     // Structured requests and exits come straight here (not through the hook
     // watcher): keep the pending-approvals list in step with them.
-    if matches!(e, CoreEvent::Exit { .. } | CoreEvent::Stream { .. }) {
+    // "idle" too: a chat view that was stopped, or a request you turned down.
+    let idle = matches!(&e, CoreEvent::Agent { kind, .. } if kind == "idle");
+    if idle || matches!(e, CoreEvent::Exit { .. } | CoreEvent::Stream { .. }) {
         if let Some(core) = app.try_state::<Arc<Core>>() {
             core.track_approval(&e);
         }
     }
     match e {
-        CoreEvent::Output { id, offset, data } => {
-            let _ = app.emit("chat-output", OutputEvt { id, offset, data: STANDARD.encode(data) });
+        CoreEvent::Output { id, run, offset, data } => {
+            let _ = app.emit("chat-output", OutputEvt { id, run, offset, data: STANDARD.encode(data) });
         }
         CoreEvent::Exit { id, code } => {
             if let Some(core) = app.try_state::<Arc<Core>>() {
@@ -363,7 +395,7 @@ fn show_main(app: &AppHandle) {
 
 // ---- accounts & terminal chats -------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_state(c: C<'_>) -> Snapshot {
     c.snapshot()
 }
@@ -375,7 +407,7 @@ fn add_profile(c: C<'_>, input: NewProfile) -> Result<Profile, String> {
 fn update_profile(c: C<'_>, profile: Profile) -> Result<(), String> {
     c.update_profile(profile)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_profile(c: C<'_>, id: String) -> Result<(), String> {
     c.delete_profile(&id)
 }
@@ -415,10 +447,15 @@ async fn delete_chat(c: C<'_>, id: String) -> Result<Option<String>, String> {
 fn rename_chat(c: C<'_>, id: String, title: String) -> Result<(), String> {
     c.rename_chat(&id, &title)
 }
-#[tauri::command]
+/// Where each chat stands: a page that has just loaded missed the events.
+#[tauri::command(async)]
+fn live_states(c: C<'_>) -> Vec<corral_core::approvals::LiveState> {
+    c.live_states()
+}
+#[tauri::command(async)]
 fn chat_buffer(c: C<'_>, id: String) -> BufferDto {
-    let (data, end) = c.buffer(&id);
-    BufferDto { data: STANDARD.encode(data), end }
+    let (data, end, run) = c.attach(&id);
+    BufferDto { data: STANDARD.encode(data), end, run }
 }
 
 /// Which kind of notification this is, to match the user's settings.
@@ -612,11 +649,11 @@ async fn design_ui(c: C<'_>, job: String, ask: corral_core::design::UiAsk, meta:
     blocking(move || core.design_make(&job, &ask, meta)).await
 }
 /// Options on the shelf, so the ones asked for from the phone show up here too.
-#[tauri::command]
+#[tauri::command(async)]
 fn designs_list(c: C<'_>) -> Vec<serde_json::Value> {
     c.designs()
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn design_get(c: C<'_>, id: String) -> Option<corral_core::designs::Made> {
     c.design_get(&id)
 }
@@ -633,7 +670,7 @@ async fn design_skills(c: C<'_>, folder: Option<String>) -> Result<Vec<corral_co
 async fn design_save_html(folder: String, name: String, html: String) -> Result<String, String> {
     blocking(move || corral_core::design::save_html(&folder, &name, &html)).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn brand_get(folder: String) -> corral_core::design::Brand {
     corral_core::design::brand_get(&folder)
 }
@@ -664,7 +701,7 @@ async fn agent_run_discard(c: C<'_>, id: String) -> Result<Option<String>, Strin
     let c = c.inner().clone();
     blocking(move || c.agent_run_discard(&id)).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn spend_get() -> models::Spend {
     models::spend()
 }
@@ -672,7 +709,7 @@ fn spend_get() -> models::Spend {
 fn spend_set_cap(provider: String, cap: Option<u32>) -> Result<models::Spend, String> {
     models::set_cap(&provider, cap)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn project_notes_get(c: C<'_>, folder: String) -> String {
     c.project_notes(&folder)
 }
@@ -733,7 +770,7 @@ async fn chat_merge(c: C<'_>, id: String) -> Result<String, String> {
     blocking(move || core.chat_merge(&id)).await
 }
 // ---- task board, templates, projects (corral_core::tasks / templates) ----
-#[tauri::command]
+#[tauri::command(async)]
 fn tasks_board(c: C<'_>) -> corral_core::tasks::Board {
     c.task_board()
 }
@@ -777,7 +814,7 @@ async fn left_continue(c: C<'_>, chat: String) -> Result<usize, String> {
     blocking(move || core.left_continue(&chat)).await
 }
 // ---- lean mode + custom / commands ----
-#[tauri::command]
+#[tauri::command(async)]
 fn lean_get(c: C<'_>, profile: String) -> corral_core::lean::LeanSettings {
     c.lean_settings(&profile)
 }
@@ -804,7 +841,7 @@ async fn claude_md_check(c: C<'_>, id: String) -> Result<corral_core::lean::MdCh
     let core = c.inner().clone();
     blocking(move || core.claude_md_check(&id)).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn commands_list(c: C<'_>) -> corral_core::commands::Commands {
     c.commands()
 }
@@ -828,7 +865,7 @@ async fn command_sync(c: C<'_>, on: bool) -> Result<Vec<(String, corral_core::co
     let core = c.inner().clone();
     blocking(move || core.set_command_sync(on)).await
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn templates_list(c: C<'_>) -> Vec<corral_core::templates::Template> {
     c.templates()
 }
@@ -870,7 +907,7 @@ fn mcp_toggle(c: C<'_>, id: String, profile_id: String, on: bool) -> Result<(), 
     c.mcp_toggle(&id, &profile_id, on)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn purge_archived(c: C<'_>) -> Result<usize, String> {
     c.purge_archived()
 }
@@ -878,7 +915,7 @@ fn purge_archived(c: C<'_>) -> Result<usize, String> {
 fn clear_stats(c: C<'_>) -> Result<(), String> {
     c.clear_stats()
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn data_info(c: C<'_>) -> (String, usize) {
     (c.data_dir(), c.archived_count())
 }
@@ -905,7 +942,7 @@ fn install_cli() -> Result<String, String> {
     Ok(link.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn archived_chats(c: C<'_>) -> Vec<corral_core::Chat> {
     c.archived_chats()
 }
@@ -925,7 +962,7 @@ async fn rescan_agents(c: C<'_>) -> Result<bool, String> {
 
 // ---- autopilot: queue, continue at reset, task runs, moving accounts ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 fn usage_history(c: C<'_>) -> HashMap<String, Vec<corral_core::Sample>> {
     c.usage_history()
 }
@@ -999,7 +1036,7 @@ async fn chat_replay(c: C<'_>, id: String) -> Result<corral_core::replay::Replay
 }
 
 /// Permission requests waiting on you, across every chat.
-#[tauri::command]
+#[tauri::command(async)]
 fn approvals(c: C<'_>) -> Vec<corral_core::Approval> {
     c.approvals()
 }
@@ -1063,7 +1100,7 @@ async fn limit_forecasts(c: C<'_>) -> Result<HashMap<String, corral_core::routin
     blocking(move || Ok(core.forecasts())).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn smart_routing(c: C<'_>) -> bool {
     c.smart_routing()
 }
@@ -1104,12 +1141,12 @@ async fn set_review_gate(c: C<'_>, id: String, on: bool) -> Result<corral_core::
     blocking(move || core.set_review_gate(&id, on)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn review_notes(c: C<'_>, id: String) -> Option<corral_core::automation::Notes> {
     c.review_notes(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn plan_status(c: C<'_>) -> HashMap<String, corral_core::automation::PlanStatus> {
     c.plan_status()
 }
@@ -1138,7 +1175,7 @@ async fn refresh_usage(c: C<'_>) -> Result<(), String> {
 fn set_claude_prefs(c: C<'_>, prefs: corral_core::ClaudePrefs) -> Result<(), String> {
     c.set_claude_prefs(prefs)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn folder_info(c: C<'_>, profile_id: String) -> Vec<corral_core::FolderInfo> {
     c.folder_info(&profile_id)
 }
@@ -1163,7 +1200,7 @@ fn set_view(c: C<'_>, id: String, structured: bool) -> Result<(), String> {
 fn make_structured(c: C<'_>, id: String) -> Result<(), String> {
     c.make_structured(&id)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn structured_history(c: C<'_>, id: String) -> Vec<String> {
     c.structured_history(&id)
 }
@@ -1180,7 +1217,7 @@ fn structured_answer(app: AppHandle, c: C<'_>, id: String, request_id: String, a
 fn structured_stop(c: C<'_>, id: String) {
     c.structured_stop(&id)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn extensions_list(c: C<'_>) -> Vec<corral_core::extensions::Extension> {
     c.extensions()
 }
@@ -1197,7 +1234,7 @@ fn structured_mode(c: C<'_>, id: String, mode: String) -> Result<(), String> {
     c.structured_set_mode(&id, &mode)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn chat_history(c: C<'_>, id: String) -> Vec<models::Msg> {
     c.chat_history(&id)
 }
@@ -1365,6 +1402,38 @@ fn open_signin(app: &AppHandle, profile_id: &str, name: &str, url: &str) {
 
 // ---- menu bar -------------------------------------------------------------
 
+fn tray_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok().map(|d| d.join("menubar-off"))
+}
+
+/// The icon shows unless it was turned off in Settings.
+fn tray_on(app: &AppHandle) -> bool {
+    !tray_file(app).is_some_and(|f| f.exists())
+}
+
+#[tauri::command]
+fn tray_get(app: AppHandle) -> bool {
+    tray_on(&app)
+}
+
+#[tauri::command]
+fn tray_show(app: AppHandle, on: bool) -> Result<(), String> {
+    let file = tray_file(&app).ok_or("No data folder")?;
+    if on {
+        if let Err(e) = std::fs::remove_file(&file) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.to_string());
+            }
+        }
+    } else {
+        std::fs::write(&file, "").map_err(|e| e.to_string())?;
+        if let Some(w) = app.get_webview_window(PANEL) {
+            let _ = w.hide();
+        }
+    }
+    app.tray_by_id(TRAY).ok_or("Menu bar item missing")?.set_visible(on).map_err(|e| e.to_string())
+}
+
 /// The icon's title: only shows a count when something waits for you.
 #[tauri::command]
 fn update_tray(app: AppHandle, title: String) -> Result<(), String> {
@@ -1374,9 +1443,13 @@ fn update_tray(app: AppHandle, title: String) -> Result<(), String> {
 
 /// The app menu. Shortcuts live here so they work wherever focus is — inside a
 /// terminal, a model chat, or a web tab like Kimi.
-fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+/// `keys` holds what Settings → Shortcuts says ("" = none); the rest keep the standard ones.
+fn app_menu(app: &AppHandle, keys: &std::collections::HashMap<String, String>) -> tauri::Result<Menu<tauri::Wry>> {
     type P = PredefinedMenuItem<tauri::Wry>;
-    let item = |id: &str, text: &str, acc: &str| MenuItem::with_id(app, id, text, true, Some(acc));
+    let item = |id: &str, text: &str, acc: &str| {
+        let acc = keys.get(id).map_or(acc, String::as_str);
+        MenuItem::with_id(app, id, text, true, (!acc.is_empty()).then_some(acc))
+    };
     let corral = Submenu::with_items(
         app,
         "Corral",
@@ -1390,6 +1463,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &P::hide_others(app, None)?,
             &P::separator(app)?,
             &item("quit", "Quit Corral", "CmdOrCtrl+Q")?,
+            &item("quit-all", "Quit and Stop Agents", "")?,
         ],
     )?;
     let edit = Submenu::with_items(
@@ -1423,8 +1497,11 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let go = Submenu::new(app, "Go", true)?;
     go.append(&item("home", "Home", "CmdOrCtrl+0")?)?;
     go.append(&P::separator(app)?)?;
+    // One setting for all nine, saved as the first: "Cmd+1".
+    let first = keys.get("go").map_or("CmdOrCtrl+1", String::as_str);
     for n in 1..=9 {
-        go.append(&item(&format!("go:{n}"), &format!("Chat {n}"), &format!("CmdOrCtrl+{n}"))?)?;
+        let acc = first.strip_suffix('1').map(|m| format!("{m}{n}")).unwrap_or_default();
+        go.append(&item(&format!("go:{n}"), &format!("Chat {n}"), &acc)?)?;
     }
     let window = Submenu::with_items(
         app,
@@ -1434,6 +1511,13 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
     let help = Submenu::with_items(app, "Help", true, &[&MenuItem::with_id(app, "help:tour", "Corral Tour", true, None::<&str>)?, &MenuItem::with_id(app, "help:report", "Error Report…", true, None::<&str>)?])?;
     Menu::with_items(app, &[&corral, &edit, &chat, &go, &window, &help])
+}
+
+/// Puts the shortcuts from Settings in the app menu.
+#[tauri::command]
+fn menu_keys(app: AppHandle, keys: std::collections::HashMap<String, String>) -> Result<(), String> {
+    let menu = app_menu(&app, &keys).map_err(|e| e.to_string())?;
+    app.set_menu(menu).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Any chat has a live agent: a terminal, a chat view or a model answering.
@@ -1454,14 +1538,21 @@ fn soft_quit(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
-    #[cfg(target_os = "macos")]
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    send_native(app, "Corral is still running".into(), "Your agents keep working. Open it from the menu bar; quit there to stop them.".into(), None, None);
+    // Without the menu bar icon the Dock is the only way back in, so stay there.
+    let how = if tray_on(app) {
+        #[cfg(target_os = "macos")]
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        "Open it from the menu bar; quit there to stop them."
+    } else {
+        "Open it from the Dock. Corral menu › Quit and Stop Agents ends them."
+    };
+    send_native(app, "Corral is still running".into(), format!("Your agents keep working. {how}"), None, None);
 }
 
 fn on_app_menu(app: &AppHandle, id: &str) {
     match id {
         "quit" => soft_quit(app),
+        "quit-all" => app.exit(0),
         "close" => {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.hide();
@@ -1566,15 +1657,13 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 show_main(app);
             } else if id == "quick" {
                 speed::toggle_quick(app, Some("tray".into()));
-            } else if id == "quit-all" {
-                app.exit(0);
             } else if let Some(chat) = id.strip_prefix("chat:") {
                 show_main(app);
                 let _ = app.emit("open-chat", chat.to_string());
             }
         })
-        .build(app)?;
-    Ok(())
+        .build(app)?
+        .set_visible(tray_on(app))
 }
 
 /// Corral's own pages. Everything else (web tabs, sign-in and artifact windows, the page open in
@@ -1593,11 +1682,31 @@ fn only_ours(handler: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + S
     }
 }
 
+/// macOS can end a page's process when memory runs low, which leaves its window blank for
+/// good. The chats live in this process and keep running, so load the page again.
+#[cfg(target_os = "macos")]
+fn revive(w: &tauri::Webview) {
+    static LAST: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.retain(|(_, t)| t.elapsed().as_secs() < 60);
+    // A page that ends every time it loads would go round forever.
+    if last.iter().filter(|(l, _)| l == w.label()).count() >= 5 {
+        eprintln!("{} keeps ending, leaving it", w.label());
+        return;
+    }
+    last.push((w.label().to_string(), std::time::Instant::now()));
+    drop(last);
+    if let Err(e) = w.reload() {
+        eprintln!("couldn't reload {}: {e}", w.label());
+    }
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .register_uri_scheme_protocol(canvas::SCHEME, canvas::serve)
         .plugin(tauri_plugin_dialog::init())
         .plugin(speed::plugin())
+        .on_web_content_process_terminate(revive)
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let core = Arc::new(Core::open(dir)?);
@@ -1613,7 +1722,7 @@ pub fn run() {
             setup_tray(app.handle())?;
             setup_panel(app.handle())?;
             speed::setup(app.handle())?;
-            let menu = app_menu(app.handle())?;
+            let menu = app_menu(app.handle(), &Default::default())?;
             app.set_menu(menu)?;
             app.on_menu_event(|app, e| on_app_menu(app, e.id().as_ref()));
             if let Some(w) = app.get_webview_window("main") {
@@ -1635,8 +1744,8 @@ pub fn run() {
         })
         .manage(input::Voice::default())
         .invoke_handler(only_ours(tauri::generate_handler![
-            voice_start, voice_stop, save_paste, speak_text, speak_stop, speak_status, speak_voices, kokoro_setup, last_reply, chat_todos, chat_options, extensions_list, extension_set, news_get, open_external, open_file, artifact_open, artifacts_list, signin_browser_get, signin_browser_set, set_custom_url, login_item_get, login_item_set, x_key_set, design_svg, design_ui, designs_list, design_get, design_remove, design_stop, design_skills, design_save_html, design_save,
-            canvas::canvas_open, canvas::canvas_place, canvas::canvas_hide, canvas::canvas_close, canvas::canvas_do, canvas::canvas_restore, canvas::canvas_servers, canvas::canvas_snapshot, canvas::canvas_picture, canvas::canvas_window, brand_get, brand_set, design_export_icons, agent_runs, agent_run_keep, agent_run_discard, spend_get, spend_set_cap, project_notes_get, project_notes_set,
+            voice_start, voice_stop, save_paste, speak_text, speak_stop, speak_status, speak_voices, kokoro_setup, last_reply, chat_todos, chat_options, extensions_list, extension_set, news_get, open_external, open_file, artifact_open, artifacts_list, pages::page_open, pages::page_where, signin_browser_get, signin_browser_set, set_custom_url, login_item_get, login_item_set, x_key_set, design_svg, design_ui, designs_list, design_get, design_remove, design_stop, design_skills, design_save_html, design_save,
+            kept_get, kept_message, canvas::canvas_open, canvas::canvas_place, canvas::canvas_hide, canvas::canvas_close, canvas::canvas_do, canvas::canvas_restore, canvas::canvas_servers, canvas::canvas_snapshot, canvas::canvas_picture, canvas::canvas_window, brand_get, brand_set, design_export_icons, agent_runs, agent_run_keep, agent_run_discard, spend_get, spend_set_cap, project_notes_get, project_notes_set,
             phone::remote_status, phone::remote_configure, phone::remote_regenerate, phone::remote_revoke,
             phone::export_settings, phone::import_settings,
             reach::webhooks_status, reach::webhooks_set, reach::webhooks_test,
@@ -1644,8 +1753,8 @@ pub fn run() {
             prflow_cmds::pr_draft, prflow_cmds::pr_commit, prflow_cmds::pr_push, prflow_cmds::pr_create, prflow_cmds::pr_checks, prflow_cmds::pr_send_checks,
             prflow_cmds::review_send_comments, prflow_cmds::error_report, prflow_cmds::error_report_save,
             get_state, add_profile, update_profile, delete_profile, create_chat, start_chat,
-            write_chat, resize_chat, stop_chat, archive_chat, delete_chat, rename_chat, chat_buffer,
-            notify, list_models, provider_status, set_key, delete_key,
+            write_chat, resize_chat, stop_chat, archive_chat, delete_chat, rename_chat, chat_buffer, live_states,
+            tray_get, tray_show, menu_keys, notify, list_models, provider_status, set_key, delete_key,
             chat_history, chat_send, chat_cancel, refresh_usage, rescan_agents, archived_chats, restore_chat, install_cli, token_stats, reorder, clear_restorable, set_claude_prefs, folder_info, set_view, make_structured, structured_history, structured_send, structured_answer, structured_stop, structured_mode, panel_open, quit_all, mcp_save, mcp_delete, mcp_toggle, purge_archived, clear_stats, data_info, chat_changes, chat_commit, chat_merge, report_save, open_notices, update_tray, web_show, web_hide, web_nav, web_close,
             usage_history, queue_prompt, set_queue, set_resume, start_run, stop_run, send_prompt, move_chat, chat_tokens, set_daily, continue_all, approvals, answer_approval, chat_review, chat_apply_review, chat_review_count, chat_context,
             route_accounts, routed_profile, limit_forecasts, smart_routing, set_smart_routing, handoff_chat,
@@ -1716,6 +1825,12 @@ mod artifact_link_tests {
         }
         for u in ["http://claude.ai/artifact/x", "https://claude.ai.evil.com/artifact/x", "https://claude.ai@evil.com/artifact/x", "https://claude.ai:8443/artifact/x", "https://claude.ai/chat/x", "https://claude.ai/artifact/../chat/x", "file:///artifact/x"] {
             assert!(!ok(u), "{u}");
+        }
+        let agent = |s: &str| super::artifact_agent(&s.parse().unwrap());
+        assert_eq!(agent("https://claude.ai/artifact/12Tke"), Some("claude"));
+        assert_eq!(agent("https://chatgpt.com/canvas/shared/abc"), Some("codex"));
+        for u in ["https://chatgpt.com/", "https://chatgpt.com/c/1", "http://chatgpt.com/share/1", "https://chatgpt.com.evil.com/share/1", "https://x@chatgpt.com/share/1"] {
+            assert_eq!(agent(u), None, "{u}");
         }
     }
 }

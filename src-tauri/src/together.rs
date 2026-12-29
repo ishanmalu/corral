@@ -11,7 +11,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cross_review_get(c: C<'_>, id: String) -> String {
     c.cross_review(&id)
 }
@@ -21,7 +21,7 @@ pub fn cross_review_set(c: C<'_>, id: String, who: String) -> Result<String, Str
     c.set_cross_review(&id, &who)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn races_list(c: C<'_>) -> Vec<RaceView> {
     c.races()
 }
@@ -49,7 +49,7 @@ pub fn race_forget(c: C<'_>, id: String) -> Result<(), String> {
     c.race_forget(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn team_export(c: C<'_>, path: String, lean_from: Option<String>) -> Result<(), String> {
     std::fs::write(&path, c.export_team(lean_from.as_deref())?).map_err(|e| e.to_string())
 }
@@ -63,7 +63,7 @@ pub fn team_import(c: C<'_>, path: String, preview: bool) -> Result<TeamPreview,
     c.import_team(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?, preview)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn team_conventions(c: C<'_>) -> String {
     c.team_conventions()
 }

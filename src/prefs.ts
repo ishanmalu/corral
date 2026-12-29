@@ -69,7 +69,7 @@ export const DEFAULT_PREFS: Prefs = {
   fontSize: 13,
   density: "comfortable",
   accent: "#7c9cff",
-  v: 3,
+  v: 4,
   motion: true,
   theme: "dark",
   uiFont: "sans",
@@ -166,7 +166,7 @@ export const PRESETS: { id: string; label: string; hint: string; p: Partial<Pref
   { id: "terminal", label: "Terminal", hint: "mono, sharp, pure black", p: { theme: "oled", uiFont: "mono", radius: "sharp", sideStyle: "solid", glass: false, density: "compact", accent: "#6fcf97" } },
   { id: "cozy", label: "Cozy", hint: "rounded type, warm, roomy", p: { theme: "mocha", uiFont: "rounded", radius: "round", sideStyle: "floating", glass: true, density: "spacious", accent: "#f2b56b" } },
   { id: "minimal", label: "Minimal", hint: "simple bar, icon row, quiet Home", p: { sideHide: ["meta", "shortcuts"], sideTools: "icons", topHide: SIMPLE, topQuiet: true, homeHide: [...HOME_HIDE, "start"], statusLine: false, sideStyle: "blend" } },
-  { id: "focus", label: "Focus", hint: "hides everything but chats", p: { sideHide: ["brain", "news", "design", "agents", "board", "pinned", "groupby"], topHide: TOP_SETS[1].p.topHide, topQuiet: true, statusLine: false, density: "compact" } },
+  { id: "focus", label: "Focus", hint: "hides everything but chats", p: { sideHide: ["brain", "news", "design", "board", "pinned", "groupby"], topHide: TOP_SETS[1].p.topHide, topQuiet: true, statusLine: false, density: "compact" } },
   { id: "night", label: "Midnight", hint: "deep blue, floating sidebar", p: { theme: "midnight", uiFont: "sans", radius: "round", sideStyle: "floating", glass: true, accent: "#9bb4ff" } },
 ];
 const KEY = "corral.prefs";
@@ -194,6 +194,8 @@ export function loadPrefs(): Prefs {
     if (!(saved.v >= 2) && (saved.skin ?? "none") === "none") p.icons = true;
     // The top bar became simpler: keep what was already hidden, and start from the simple set.
     if (!(saved.v >= 3)) p.topHide = [...new Set([...SIMPLE, ...(Array.isArray(saved.topHide) ? saved.topHide : [])])];
+    // Agents moved into the Brain: whoever hid only the Brain still needs a way there.
+    if (!(saved.v >= 4) && Array.isArray(p.sideHide) && !p.sideHide.includes("agents")) p.sideHide = p.sideHide.filter((x) => x !== "brain");
     p.v = DEFAULT_PREFS.v;
     // Older saves: keep their pick, but fall back if a value no longer exists.
     if (!(p.uiFont in FONTS)) p.uiFont = DEFAULT_PREFS.uiFont;

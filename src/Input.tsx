@@ -38,10 +38,20 @@ export function shellQuote(p: string): string {
 /** The composer textarea to type into, when the chat isn't a terminal. */
 function composer(): HTMLTextAreaElement | HTMLInputElement | null {
   const a = document.activeElement;
-  if (a instanceof HTMLTextAreaElement || (a instanceof HTMLInputElement && a.type === "text")) return a;
+  // The terminal has a hidden box of its own; words put there never reach the chat.
+  if ((a instanceof HTMLTextAreaElement && !a.classList.contains("xterm-helper-textarea")) || (a instanceof HTMLInputElement && a.type === "text")) return a;
   if (T.shownChat()) return null;
   const all = Array.from(document.querySelectorAll<HTMLTextAreaElement>("textarea"));
   return all.find((t) => t.offsetParent !== null && !t.disabled) ?? null;
+}
+
+/** Types @ where you are, so the agent offers its files. */
+export function typeAt(): boolean {
+  const box = composer();
+  if (box) return insertInto(box, "@");
+  const id = T.shownChat();
+  if (id) T.type(id, "@");
+  return !!id;
 }
 
 /** Inserts text where the user is typing: the active terminal or the chat composer. Never presses Enter. */

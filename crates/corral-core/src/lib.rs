@@ -35,6 +35,8 @@ pub mod webhooks;
 mod settings_io;
 pub use settings_io::ImportPreview;
 mod session;
+pub mod pages;
+pub mod published;
 mod store;
 mod structured;
 pub mod tasks;
@@ -58,7 +60,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub enum CoreEvent {
-    Output { id: String, offset: u64, data: Vec<u8> },
+    /// `run` tells one start of a program from the next; `offset` counts within it.
+    Output { id: String, run: u64, offset: u64, data: Vec<u8> },
     Exit { id: String, code: Option<u32> },
     /// From agent hooks: kind = working | stop | notification.
     Agent { id: String, kind: String, message: String },
@@ -287,16 +290,25 @@ fn run_with_timeout(cmd: &mut std::process::Command, limit: std::time::Duration)
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut pipe = child.stdout.take()?;
     // Drain stdout on its own thread so a full pipe can't stall the child.
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        buf
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let into = got.clone();
+    std::thread::spawn(move || {
+        let _end = end;
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+            into.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(&chunk[..n]);
+        }
     });
     let start = std::time::Instant::now();
     loop {
         match child.try_wait() {
             // Output is parsed whatever the exit code, as before.
-            Ok(Some(_)) => return reader.join().ok(),
+            // Something it started may keep the pipe open long after: don't wait for that.
+            Ok(Some(_)) => {
+                let _ = ended.recv_timeout(std::time::Duration::from_secs(2));
+                return Some(std::mem::take(&mut *got.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+            }
             Ok(None) if start.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(100)),
             _ => {
                 let _ = child.kill();
@@ -312,7 +324,25 @@ fn claude_identity(p: &Profile) -> Option<Identity> {
         Some(d) => PathBuf::from(d).join(".claude.json"),
         None => dirs::home_dir()?.join(".claude.json"),
     };
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    // Hundreds of kilobytes each, and asked for on every refresh: read again only when the file changed.
+    type Seen = HashMap<PathBuf, (std::time::SystemTime, u64, Option<Identity>)>;
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let meta = std::fs::metadata(&path).ok()?;
+    let (at, len) = (meta.modified().ok()?, meta.len());
+    if let Some((t, l, i)) = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get(&path) {
+        if *t == at && *l == len {
+            return i.clone();
+        }
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    // Claude may be in the middle of writing it: don't remember that.
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let i = identity_in(&v);
+    SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(path, (at, len, i.clone()));
+    i
+}
+
+fn identity_in(v: &serde_json::Value) -> Option<Identity> {
     let a = v.get("oauthAccount")?;
     let s = |k: &str| a.get(k).and_then(|x| x.as_str()).map(String::from);
     use std::hash::{Hash, Hasher};
@@ -602,6 +632,21 @@ fn web_target(site: Option<&str>, url: Option<&str>) -> Result<(Option<String>, 
     Ok((Some(site.into()), Some(url.into())))
 }
 
+const ARCHIVED: &str = "This chat is archived. Restore it in Settings → Data first.";
+
+/// macOS gives apps 256 open files. Every chat and phone connection takes a few, and at the
+/// limit no chat can start.
+fn raise_file_limit() {
+    // SAFETY: plain system calls on a local struct.
+    unsafe {
+        let mut l: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < 10_240 {
+            l.rlim_cur = l.rlim_max.min(10_240);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
+}
+
 fn chat_title(model: &str) -> String {
     let m = model.rsplit('/').next().unwrap_or(model);
     m.trim_end_matches(":free").to_string()
@@ -637,6 +682,7 @@ impl Core {
 
     /// Start delivering hook and usage events. Call once, after open.
     pub fn watch(self: &Arc<Self>, sink: Sink) {
+        raise_file_limit();
         self.auto.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sink = Some(sink.clone());
         // Usage samples go into the history; a finished turn may start the next one.
         let weak = Arc::downgrade(self);
@@ -808,6 +854,8 @@ impl Core {
                 }
             }
         }
+        let profiles = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).profiles.clone();
+        let identities = profiles.iter().filter(|p| p.agent == "claude").filter_map(|p| claude_identity(p).map(|i| (p.id.clone(), i))).collect();
         let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Snapshot {
             profiles: db.profiles.clone(),
@@ -823,7 +871,7 @@ impl Core {
             mcp: db.mcp.clone(),
             claude: db.claude.clone(),
             restorable: if self.sessions.running().is_empty() { db.was_running.clone() } else { vec![] },
-            identities: db.profiles.iter().filter(|p| p.agent == "claude").filter_map(|p| claude_identity(p).map(|i| (p.id.clone(), i))).collect(),
+            identities,
             today: today(),
         }
     }
@@ -966,6 +1014,9 @@ impl Core {
     /// Runs git: call it without the lock.
     fn remove_chat_files(&self, c: &Chat) {
         let Ok(id) = safe_id(&c.id) else { return };
+        if let Some(c) = self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id) {
+            c.store(true, Ordering::Relaxed);
+        }
         let _ = std::fs::remove_file(self.transcript_path(id));
         let _ = std::fs::remove_file(self.structured_path(id));
         let _ = std::fs::remove_file(self.data_dir.join("notes").join(format!("{id}.json")));
@@ -1078,6 +1129,9 @@ impl Core {
         let (prof, chat, cwd) = {
             let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let chat = db.chats.iter().find(|c| c.id == id).cloned().ok_or("Chat not found.")?;
+            if chat.archived {
+                return Err(ARCHIVED.into());
+            }
             let prof = db.profiles.iter().find(|p| p.id == chat.profile_id).cloned().ok_or("Account not found.")?;
             if prof.agent == agents::CHAT {
                 return Err("Model chats don't run in a terminal.".into());
@@ -1237,6 +1291,11 @@ impl Core {
 
     pub fn buffer(&self, id: &str) -> (Vec<u8>, u64) {
         self.sessions.buffer(id)
+    }
+
+    /// The kept output, where it ends, and which run it belongs to (0 = not running).
+    pub fn attach(&self, id: &str) -> (Vec<u8>, u64, u64) {
+        self.sessions.attach(id)
     }
 
     pub fn stop(&self, id: &str) {
@@ -1483,9 +1542,8 @@ impl Core {
         if safe_id(id).is_err() {
             return vec![];
         }
-        std::fs::read_to_string(self.structured_path(id))
-            .map(|s| s.lines().map(String::from).collect())
-            .unwrap_or_default()
+        // One cut character (a full disk, a power cut) must not hide the whole conversation.
+        std::fs::read(self.structured_path(id)).map(|b| String::from_utf8_lossy(&b).lines().map(String::from).collect()).unwrap_or_default()
     }
 
     pub fn chat_is_structured(&self, id: &str) -> bool {
@@ -1508,6 +1566,9 @@ impl Core {
                 let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let chat = db.chats.iter().find(|c| c.id == id).cloned().ok_or("Chat not found.")?;
                 let prof = db.profiles.iter().find(|p| p.id == chat.profile_id).cloned().ok_or("Account not found.")?;
+                if chat.archived {
+                    return Err(ARCHIVED.into());
+                }
                 guard::check(&db, &prof, chat.origin.as_deref().unwrap_or(&chat.cwd))?;
                 (prof, chat.clone(), PathBuf::from(&chat.cwd))
             };
@@ -1906,7 +1967,7 @@ impl Core {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             store::private(dir);
         }
-        store::write_private(&p, &serde_json::to_string(msgs).map_err(|e| e.to_string())?)
+        store::write_safe(&p, &serde_json::to_string(msgs).map_err(|e| e.to_string())?)
     }
 
     /// Sends `text` and streams the reply on a background thread. Events:
@@ -1949,7 +2010,13 @@ impl Core {
             }
             streams.insert(id.to_string(), cancel.clone());
         }
-        let mut msgs = self.chat_history(id);
+        let mut msgs: Vec<models::Msg> = match store::read_kept(&self.transcript_path(id)) {
+            Ok(m) => m,
+            Err(e) => {
+                self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+                return Err(e);
+            }
+        };
         msgs.push(models::Msg { role: "user".into(), content: text.into(), images });
         if let Err(e) = self.save_history(id, &msgs) {
             self.streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
@@ -1961,20 +2028,26 @@ impl Core {
         let path = self.transcript_path(&id);
         std::thread::spawn(move || {
             sink(CoreEvent::Agent { id: id.clone(), kind: "working".into(), message: String::new() });
+            let mut so_far = String::new();
             let result = models::stream(&provider, &model, &msgs, &cancel, &mut |t| {
+                so_far.push_str(t);
                 sink(CoreEvent::Delta { id: id.clone(), text: t.to_string() })
             });
             let (kind, message, reply) = match result {
                 Ok(r) => ("stop", String::new(), r),
-                Err(e) => ("error", e, String::new()),
+                // The connection dropped halfway: keep what you were reading.
+                Err(e) => ("error", e, so_far),
             };
-            if !reply.is_empty() {
+            let mut streams = streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Deleting the chat took it off this list: don't bring its text back.
+            if !reply.is_empty() && streams.get(&id).is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
                 msgs.push(models::Msg { role: "assistant".into(), content: reply, images: vec![] });
                 if let Ok(s) = serde_json::to_string(&msgs) {
-                    let _ = store::write_private(&path, &s);
+                    let _ = store::write_safe(&path, &s);
                 }
             }
-            streams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+            streams.remove(&id);
+            drop(streams);
             sink(CoreEvent::Agent { id, kind: kind.into(), message });
         });
         Ok(())
@@ -2068,6 +2141,31 @@ impl Core {
         let _g = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         extensions::set(&self.data_dir, kind, name, on)?;
         hooks::install(&self.data_dir).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod steady_tests {
+    use super::*;
+
+    #[test]
+    fn a_leftover_child_cannot_hold_up_a_check() {
+        let t = std::time::Instant::now();
+        // The command ends at once; what it started keeps the pipe open.
+        let out = run_with_timeout(std::process::Command::new("/bin/sh").args(["-c", "echo hi; sleep 20 &"]), std::time::Duration::from_secs(10));
+        assert_eq!(out.unwrap(), b"hi\n");
+        assert!(t.elapsed().as_secs() < 6);
+    }
+
+    #[test]
+    fn archived_chats_do_not_start() {
+        let d = std::env::temp_dir().join(format!("corral-arch-{}", new_id()));
+        let core = Core::open(d.clone()).unwrap();
+        let shell = core.snapshot().profiles.iter().find(|p| p.agent == agents::SHELL).unwrap().id.clone();
+        let c = core.create_chat(&shell, dirs::home_dir().unwrap().to_str().unwrap(), false, None).unwrap();
+        core.archive_chat(&c.id).unwrap();
+        assert_eq!(core.start_chat_with(&c.id, 80, 24, false, None, Arc::new(|_| {})), Err(ARCHIVED.into()));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

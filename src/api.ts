@@ -169,6 +169,15 @@ export interface Approval {
   since: number;
 }
 
+/** Where a running chat stands, and what its chat view is asking. */
+export interface LiveState {
+  id: string;
+  state: "waiting" | "working" | "idle";
+  message: string;
+  since: number;
+  asks: { requestId: string; input: Record<string, unknown>; message: string; detail: string }[];
+}
+
 export interface Snapshot {
   profiles: Profile[];
   chats: Chat[];
@@ -228,7 +237,12 @@ let saving: Promise<void> = Promise.resolve();
 export const api = {
   chatOptions: (id: string, opts: { model?: string; mode?: string }) => invoke<void>("chat_options", { id, model: opts.model ?? null, mode: opts.mode ?? null }),
   artifacts: () => invoke<Artifact[]>("artifacts_list"),
-  artifactOpen: (url: string, profileId: string) => invoke<void>("artifact_open", { url, profileId }),
+  /** An artifact Corral keeps a copy of, up to date with its chat. */
+  keptGet: (key: string) => invoke<Kept>("kept_get", { key }),
+  keptMessage: (key: string, files: string[], note: string) => invoke<string>("kept_message", { key, files, note }),
+  artifactOpen: (url: string, profileId: string, chatId?: string) => invoke<void>("artifact_open", { url, profileId, chatId: chatId ?? null }),
+  pageWhere: (chatId: string, path: string) => invoke<{ path: string; title: string }>("page_where", { chatId, path }),
+  pageOpen: (chatId: string, path: string) => invoke<void>("page_open", { chatId, path }),
   chatTodos: (id: string) => invoke<Todo[]>("chat_todos", { id }),
   /** A web link, in your browser. */
   /** The licences of the open source parts Corral is built from. */
@@ -252,7 +266,7 @@ export const api = {
   deleteChat: (id: string) => invoke<string | null>("delete_chat", { id }),
   notify: (title: string, body: string, chat?: string) => invoke<void>("notify", { title, body, chat }),
   rename: (id: string, title: string) => invoke<void>("rename_chat", { id, title }),
-  buffer: (id: string) => invoke<{ data: string; end: number }>("chat_buffer", { id }),
+  buffer: (id: string) => invoke<{ data: string; end: number; run: number }>("chat_buffer", { id }),
   models: (provider: string) => invoke<ModelInfo[]>("list_models", { provider }),
   providers: () => invoke<Record<string, boolean>>("provider_status"),
   setKey: (provider: string, key: string) => invoke<void>("set_key", { provider, key }),
@@ -300,6 +314,9 @@ export const api = {
     invoke<{ path: string; name: string; parent: string; git: boolean; recent: boolean; lastUsed: number; chats: number }[]>("folder_info", { profileId }),
   structuredStop: (id: string) => invoke<void>("structured_stop", { id }),
   structuredMode: (id: string, mode: string) => invoke<void>("structured_mode", { id, mode }),
+  /** Is the menu bar icon showing? */
+  trayGet: () => invoke<boolean>("tray_get"),
+  trayShow: (on: boolean) => invoke<void>("tray_show", { on }),
   tray: (title: string) => invoke<void>("update_tray", { title }),
   usageHistory: () => invoke<Record<string, Sample[]>>("usage_history"),
   queuePrompt: (id: string, text: string) => invoke<Auto>("queue_prompt", { id, text }),
@@ -316,6 +333,7 @@ export const api = {
   setDaily: (id: string, at: string | null, prompt: string) => invoke<Auto>("set_daily", { id, at, prompt }),
   continueAll: () => invoke<number>("continue_all"),
   approvals: () => invoke<Approval[]>("approvals"),
+  liveStates: () => invoke<LiveState[]>("live_states"),
   review: (id: string) => invoke<Review>("chat_review", { id }),
   applyReview: (id: string, fingerprint: string, decisions: ReviewDecision[]) => invoke<ApplyResult>("chat_apply_review", { id, fingerprint, decisions }),
   reviewCount: (id: string) => invoke<number>("chat_review_count", { id }),
@@ -345,9 +363,9 @@ export function b64(s: string): Uint8Array {
   return out;
 }
 
-export const onOutput = (cb: (id: string, offset: number, data: Uint8Array) => void) =>
-  listen<{ id: string; offset: number; data: string }>("chat-output", (e) =>
-    cb(e.payload.id, e.payload.offset, b64(e.payload.data)),
+export const onOutput = (cb: (id: string, run: number, offset: number, data: Uint8Array) => void) =>
+  listen<{ id: string; run: number; offset: number; data: string }>("chat-output", (e) =>
+    cb(e.payload.id, e.payload.run, e.payload.offset, b64(e.payload.data)),
   );
 
 export const onExit = (cb: (id: string, code: number | null) => void) =>
@@ -365,5 +383,8 @@ export function shortPath(p: string, home: string): string {
   return home && p.startsWith(home) ? "~" + p.slice(home.length) : p;
 }
 
-/** A Claude artifact one of your chats made or linked to. */
-export interface Artifact { url: string; title: string; chatId: string; profileId: string; chat: string }
+/** An artifact one of your chats published, or a page file it made (`file`: `url` is its path). */
+export interface Artifact { url: string; title: string; chatId: string; profileId: string; chat: string; model?: string | null; file?: boolean; /** The file it was published from, while that is still here. */ source?: string | null; /** Corral's own copy, and how many screens it has. */ kept?: string | null; screens?: number; /** Parts of it only work on claude.ai. */ live?: boolean }
+/** One screen of a kept artifact. No size (0) means a page: as wide as you make it. */
+export interface Screen { file: string; title: string; w: number; h: number; page: string; path: string }
+export interface Kept { key: string; url: string; title: string; chatId: string; chat: string; profileId: string; account: string; model: string | null; at: number; canvas: boolean; live: boolean; missing: number; boards: Screen[] }

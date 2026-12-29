@@ -9,6 +9,7 @@ import type { PaletteItem } from "./Palette";
 import { clockTime, type Usage } from "./usage";
 import { parseRun } from "./autopilot";
 import { schedulePalette } from "./automationUi";
+import { keyLabel } from "./keys";
 
 export type AutoMode = "queue" | "run" | "daily" | "compare" | "inbox" | "schedule";
 export type MenuItem = { label: string; run: () => void; danger?: boolean; confirm?: string } | "sep";
@@ -83,7 +84,7 @@ export function autoMenu(d: AutoDeps, c: Chat, agent: string): MenuItem[] {
   const others = agent === "claude" ? d.profiles.filter((o) => o.agent === "claude" && o.id !== c.profileId && (leftOf(d.usage[o.id]) ?? 100) > 1) : [];
   return [
     "sep",
-    { label: "Review changes…  ⌘⇧R", run: () => d.openReview(c.id) },
+    { label: `Review changes…  ${keyLabel("fullreview")}`.trimEnd(), run: () => d.openReview(c.id) },
     a?.resumeAt
       ? { label: `Cancel continue at ${clockTime(a.resumeAt)}`, run: () => wrap(d, api.setResume(c.id, null)) }
       : { label: "Continue when limit resets", run: () => wrap(d, api.setResume(c.id, 0).then((x) => d.say(`Will continue at ${clockTime(x.resumeAt!)}`))) },
@@ -269,7 +270,7 @@ function inbox(d: AutoDeps): PaletteSpec {
     title: "Inbox",
     placeholder: items.length ? "Needs you, paused, and running on its own…" : "All clear · nothing needs you",
     items,
-    footer: "⌘⇧J · ↵ open · Allow / Deny answer without opening",
+    footer: "↵ open · Allow / Deny answer without opening",
   };
 }
 

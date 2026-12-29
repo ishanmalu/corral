@@ -477,12 +477,23 @@ pub struct Artifact {
     pub chat_id: String,
     pub profile_id: String,
     pub chat: String,
+    /// The chat's model, when known.
+    pub model: Option<String>,
+    /// A page file in the project (`url` is its path), not a published artifact.
+    pub file: bool,
+    /// The page file a published artifact was made from, while it's still on this Mac.
+    pub source: Option<String>,
+    /// Corral's own copy of a published artifact, and how many screens it has.
+    pub kept: Option<String>,
+    pub screens: usize,
+    /// Parts of it only work on claude.ai.
+    pub live: bool,
 }
 
 const ARTIFACT_PATHS: [&str; 4] = ["https://claude.ai/artifact/", "https://claude.ai/code/artifact/", "https://claude.ai/public/artifacts/", "https://claude.ai/artifacts/"];
 
 /// Artifact links in a text, with the markdown link text before each when there is one.
-fn artifact_links(text: &str) -> Vec<(String, Option<String>)> {
+pub(crate) fn artifact_links(text: &str) -> Vec<(String, Option<String>)> {
     let mut out = vec![];
     for (at, _) in text.match_indices("https://claude.ai/") {
         let rest = &text[at..];
@@ -499,56 +510,6 @@ fn artifact_links(text: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
-/// Artifacts in one Claude log, newest first: those it published, and those its replies link to.
-/// Listings and pages an agent only read are left out.
-pub fn log_artifacts(text: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, Option<String>)> = vec![];
-    let mut uses: std::collections::HashMap<String, Option<String>> = Default::default();
-    let mut add = |url: String, title: Option<String>| {
-        let old = found.iter().position(|(u, _)| *u == url).map(|i| found.remove(i));
-        found.push((url, title.or_else(|| old.and_then(|(_, t)| t))));
-    };
-    for line in text.lines() {
-        if !line.contains("rtifact") && (uses.is_empty() || !line.contains("tool_result")) {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let assistant = v.get("type").and_then(|t| t.as_str()) == Some("assistant");
-        for part in v.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
-            let get = |k: &str| part.get(k).and_then(|x| x.as_str());
-            match get("type") {
-                Some("text") if assistant => artifact_links(get("text").unwrap_or("")).into_iter().for_each(|(u, t)| add(u, t)),
-                Some("tool_use") => {
-                    let name = get("name").unwrap_or("");
-                    let input = |k: &str| part.pointer(&format!("/input/{k}")).and_then(|x| x.as_str());
-                    let publishes = (name == "Artifact" && matches!(input("action"), None | Some("publish" | "create" | "update")))
-                        || (name.contains("rtifact") && ["publish_files", "publish_version", "edit_version", "create_from_type"].iter().any(|t| name.ends_with(t)));
-                    if publishes {
-                        let title = input("title").map(str::to_string).or_else(|| Path::new(input("file_path")?).file_stem().map(|f| f.to_string_lossy().into_owned()));
-                        uses.insert(get("id").unwrap_or("").to_string(), title);
-                    }
-                }
-                Some("tool_result") if part.get("is_error").and_then(|e| e.as_bool()) != Some(true) => {
-                    let Some(title) = uses.remove(get("tool_use_id").unwrap_or("")) else { continue };
-                    let body = match part.get("content") {
-                        Some(serde_json::Value::String(s)) => s.clone(),
-                        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|b| b.get("text")?.as_str()).collect::<Vec<_>>().join("\n"),
-                        _ => continue,
-                    };
-                    if let Some((u, _)) = artifact_links(&body).into_iter().next() {
-                        add(u, title);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    found.into_iter().rev().map(|(u, t)| (u, t.unwrap_or_else(|| "Untitled artifact".into()))).collect()
-}
-
-type ArtifactCache = std::collections::HashMap<PathBuf, (std::time::SystemTime, Vec<(String, String)>)>;
-static ARTIFACT_CACHE: std::sync::Mutex<Option<ArtifactCache>> = std::sync::Mutex::new(None);
-
 impl Core {
     /// Artifacts from every open Claude chat, most recently used chat first, each link once.
     pub fn artifacts(&self) -> Vec<Artifact> {
@@ -559,42 +520,14 @@ impl Core {
         chats.sort_by_key(|(c, _)| std::cmp::Reverse(c.last_active));
         let mut out: Vec<Artifact> = vec![];
         for (chat, prof) in chats {
-            let structured = self.data_dir.join("structured").join(format!("{}.jsonl", chat.id));
-            let path = if structured.is_file() { Some(structured) } else { chat.agent_session.as_deref().and_then(|s| find_log(&prof, s)) };
-            let Some(path) = path else { continue };
-            let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
-            let hit = ARTIFACT_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(&path)).filter(|(t, _)| *t == mtime).map(|(_, l)| l.clone());
-            let list = hit.unwrap_or_else(|| {
-                let l = std::fs::read(&path).map(|b| log_artifacts(&String::from_utf8_lossy(&b))).unwrap_or_default();
-                ARTIFACT_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(path, (mtime, l.clone()));
-                l
-            });
-            for (url, title) in list {
-                if !out.iter().any(|a| a.url == url) {
-                    out.push(Artifact { url, title, chat_id: chat.id.clone(), profile_id: prof.id.clone(), chat: chat.title.clone() });
+            let Some(path) = self.claude_log(&chat, &prof) else { continue };
+            for f in crate::published::follow(&path).into_iter().rev() {
+                if !out.iter().any(|a| a.url == f.url) {
+                    let source = f.page().filter(|p| crate::pages::is_page(p)).map(|p| p.to_string_lossy().into_owned());
+                    out.push(Artifact { title: f.title.unwrap_or_else(|| "Untitled artifact".into()), url: f.url, chat_id: chat.id.clone(), profile_id: prof.id.clone(), chat: chat.title.clone(), model: None, file: false, source, kept: None, screens: 0, live: false });
                 }
             }
         }
         out
-    }
-}
-
-#[cfg(test)]
-mod artifact_tests {
-    use super::*;
-
-    #[test]
-    fn finds_published_and_linked_only() {
-        let log = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Artifact","input":{"action":"list"}}]}}
-{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"- Someone else https://claude.ai/artifact/LISTED12345"}]}}
-{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Artifact","input":{"file_path":"/tmp/sales-report.html"}}]}}
-{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"Published at https://claude.ai/artifact/PUBLISHED123"}]}}
-{"type":"assistant","message":{"content":[{"type":"text","text":"Here: [Launch plan](https://claude.ai/code/artifact/11111111-2222-3333-4444-555555555555). Format: https://claude.ai/artifact/<id>"}]}}
-{"type":"user","message":{"content":[{"type":"text","text":"see https://claude.ai/artifact/USERPASTED99"}]}}
-{"type":"assistant","message":{"content":[{"type":"text","text":"Updated https://claude.ai/artifact/PUBLISHED123."}]}}"#;
-        assert_eq!(log_artifacts(log), vec![
-            ("https://claude.ai/artifact/PUBLISHED123".to_string(), "sales-report".to_string()),
-            ("https://claude.ai/code/artifact/11111111-2222-3333-4444-555555555555".to_string(), "Launch plan".to_string()),
-        ]);
     }
 }

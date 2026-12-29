@@ -1,6 +1,6 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { linkCommand, parseLinks } from "./links";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { openLink, openPageFile } from "./made";
+import { isPage, parseLinks } from "./links";
 import { listen } from "@tauri-apps/api/event";
 import { api, type Chat, type Profile } from "./api";
 import { askText } from "./approval";
@@ -18,7 +18,7 @@ function summary(input: Ev): string {
 /** The chat's folder, so a path in a reply opens the right file. */
 const CwdCtx = createContext("");
 /** The chat's Claude account, so artifact links open signed in as it. */
-const ClaudeCtx = createContext<string | undefined>(undefined);
+const ClaudeCtx = createContext<{ chat: string; account?: { id: string; agent: string } }>({ chat: "" });
 const SayCtx = createContext<(m: string) => void>(() => {});
 function Linked({ text }: { text: string }) {
   const cwd = useContext(CwdCtx);
@@ -32,10 +32,11 @@ function Linked({ text }: { text: string }) {
     if (l.start > at) out.push(text.slice(at, l.start));
     const t = text.slice(l.start, l.end);
     out.push(
-      <a key={i} className="st-link" href={l.url ?? "#"} title={l.url ? l.url : "Open in your editor"}
+      <a key={i} className="st-link" href={l.url ?? "#"} title={l.url ? l.url : l.path && isPage(l.path, l.line) ? "Open it here · ⌥ for your editor" : "Open in your editor"}
         onClick={(e) => {
           e.preventDefault(); e.stopPropagation();
-          if (l.url) { const [cmd, args] = linkCommand(l.url, claude); invoke(cmd, args).catch((x) => say(String(x))); }
+          if (l.url) openLink(l.url, claude.account, claude.chat).catch((x) => say(String(x)));
+          else if (l.path && isPage(l.path, l.line) && !e.altKey) openPageFile(claude.chat, l.path).catch((x) => say(String(x)));
           else if (l.path) api.openFile(cwd, l.path, l.line, l.col).catch((x) => say(String(x)));
         }}>{t}</a>,
     );
@@ -137,8 +138,10 @@ export function StructuredView(props: { chat: Chat; profile: Profile; working: b
   const answer = (a: Ask, allow: boolean, always = false) =>
     api.structuredAnswer(chat.id, a.requestId, allow, a.input, always ? a.suggestions ?? null : null).catch((e) => props.onError(String(e)));
 
+  const { id: account, agent } = props.profile;
+  const link = useMemo(() => ({ chat: chat.id, account: { id: account, agent } }), [chat.id, account, agent]);
   return (
-    <SayCtx.Provider value={props.onError}><CwdCtx.Provider value={chat.cwd}><ClaudeCtx.Provider value={props.profile.agent === "claude" ? props.profile.id : undefined}>
+    <SayCtx.Provider value={props.onError}><CwdCtx.Provider value={chat.cwd}><ClaudeCtx.Provider value={link}>
     <div className="mchat st">
       <div className="st-bar">
         <PixelLogo id="claude" size={13} color={props.profile.color || undefined} />

@@ -10,10 +10,9 @@ export const SIDE_PARTS: [string, string, string?][] = [
   ["groupby", "Account / project switch"],
   ["pinned", "Pinned projects"],
   ["meta", "Folder and time on chats", "shown on hover"],
-  ["brain", "Brain"],
+  ["brain", "Brain", "live work, agents, map"],
   ["news", "Model news"],
   ["design", "Design studio"],
-  ["agents", "Agents"],
   ["board", "Task board"],
   ["shortcuts", "Shortcut hints"],
 ];
@@ -313,7 +312,7 @@ export function Customize({ onClose, start = "looks" }: { onClose: () => void; s
               </div>
               <h4>Show in the sidebar</h4>
               {parts("sideHide", SIDE_PARTS)}
-              <p className="dim small" style={{ marginTop: 10 }}>New chat and Settings always stay. Everything you hide is still in ⌘K.</p>
+              <p className="dim small" style={{ marginTop: 10 }}>New chat and Settings always stay. Everything you hide is still in search. To turn a page off, use Settings → Shortcuts.</p>
             </>
           )}
 
@@ -333,7 +332,7 @@ export function Customize({ onClose, start = "looks" }: { onClose: () => void; s
                   </button>
                 ))}
               </div>
-              <p className="dim small" style={{ marginTop: 10 }}>What you hide stays in the bar's … menu and in ⌘K. Right-click the bar to switch any time.</p>
+              <p className="dim small" style={{ marginTop: 10 }}>What you hide stays in the bar's … menu and in search. Right-click the bar to switch any time.</p>
               <h4>Everywhere</h4>
               <div className="cz-row">
                 <span>Only when it matters<small>leaves out an empty inbox, an idle counter and a half-empty context meter</small></span>
@@ -379,10 +378,9 @@ function Mini({ p }: { p: Prefs }) {
         <div>Portfolio copy</div>
         <div className="sp" />
         {p.sideTools === "icons" ? (
-          <div className="ic">{["brain", "news", "design", "agents", "board"].filter((x) => !hide(x)).map((x) => <i key={x} />)}<i /></div>
+          <div className="ic">{["brain", "news", "design", "board"].filter((x) => !hide(x)).map((x) => <i key={x} />)}<i /></div>
         ) : (
           <>
-            {!hide("agents") && <div>Agents</div>}
             {!hide("brain") && <div>Brain</div>}
             <div>Settings</div>
           </>

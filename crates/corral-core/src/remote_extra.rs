@@ -90,8 +90,12 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
             let Some(n) = b.get("since").and_then(|v| v.as_u64()) else {
                 return Some(err(400, "Missing which question this answers. Update Corral on your phone."));
             };
-            if open_question(core, id).and_then(|q| q["since"].as_u64()) != Some(n) {
+            let q = open_question(core, id);
+            if q.as_ref().and_then(|q| q["since"].as_u64()) != Some(n) {
                 return Some(err(409, "That question changed. Have another look."));
+            }
+            if q.is_some_and(|q| q["more"].as_u64().unwrap_or(0) > 0) {
+                return Some(err(409, "Claude asked several questions at once. Answer them on your Mac."));
             }
             let keys: Vec<&str> = b.get("keys").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|k| k.as_str()).collect()).unwrap_or_default();
             match answer_bytes(&keys) {
@@ -203,6 +207,37 @@ pub(super) fn route(core: &Arc<Core>, req: &mut tiny_http::Request, path: &str) 
             };
             core.design_remove(b.get("id").and_then(|v| v.as_str()).unwrap_or(""));
             json(200, &serde_json::json!({ "ok": true }))
+        }
+        (Get, "/api/made") => json(200, &serde_json::json!({ "made": core.kept() })),
+        // An artifact's files, for the app's own viewer. An agent wrote them, so a browser that
+        // comes here gets a download, never a page that could use this server as you.
+        (Get, p) if p.starts_with("/api/made/") => {
+            if !csrf_ok(req) {
+                return Some(err(403, "Missing X-Corral header."));
+            }
+            let (key, file) = p["/api/made/".len()..].split_once('/').unwrap_or_default();
+            match core.kept_dir(key).and_then(|d| crate::published::serve(&d, file)) {
+                Some((b, m)) => super::with_common(
+                    tiny_http::Response::from_data(b)
+                        .with_header(super::header("Content-Type", "application/octet-stream"))
+                        .with_header(super::header("Content-Disposition", "attachment"))
+                        .with_header(super::header("Content-Security-Policy", "sandbox; default-src 'none'"))
+                        .with_header(super::header("X-Corral-Type", m)),
+                ),
+                None => err(404, "That file isn't there."),
+            }
+        }
+        (Post, "/api/made/use") => {
+            let b = match body(req) {
+                Ok(b) => b,
+                Err(r) => return Some(r),
+            };
+            let s = |k: &str| b.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let files: Vec<String> = b.get("files").and_then(|f| f.as_array()).into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+            match core.kept_message(s("key"), &files, s("note")) {
+                Ok(m) => json(200, &serde_json::json!({ "ok": true, "message": m })),
+                Err(e) => err(400, &e),
+            }
         }
         (Get, "/api/folders") => json(200, &serde_json::json!({ "folders": known_folders(core) })),
         (Get, "/api/activity") => json(200, &serde_json::json!({ "activity": core.brain_activity() })),
@@ -344,7 +379,8 @@ fn summary(core: &Core, id: &str) -> serde_json::Value {
     let diff: String = ch.as_ref().map(|c| c.diff.chars().take(12_000).collect()).unwrap_or_default();
     let reply = core.last_reply(id).map(|r| { let r = r.trim(); if r.chars().count() > 900 { format!("{}…", r.chars().take(900).collect::<String>()) } else { r.to_string() } });
     serde_json::json!({
-        "doing": act.as_ref().map(|a| a.action.clone()).filter(|s| !s.is_empty()),
+        // The last tool call stays on file after a turn: only what it's doing now.
+        "doing": act.as_ref().filter(|a| a.state == "working").map(|a| a.action.clone()).filter(|s| !s.is_empty()),
         "state": act.as_ref().map(|a| a.state.clone()).unwrap_or_else(|| "idle".into()),
         "todos": core.chat_todos(id),
         "files": files,
@@ -386,7 +422,16 @@ fn open_question(core: &Core, id: &str) -> Option<serde_json::Value> {
         }
     }
     let (tool, input) = ask?;
-    let mut q = input.get("questions")?.as_array()?.first()?.clone();
+    let all = input.get("questions")?.as_array()?;
+    let mut q = all.first()?.clone();
+    // Several at once: which one is on screen can't be told from here, and a tap would answer
+    // whichever it is. So the phone only shows them.
+    if all.len() > 1 {
+        let text = |q: &serde_json::Value| q["question"].as_str().unwrap_or("").to_string();
+        q["question"] = all.iter().enumerate().map(|(i, q)| format!("{}. {}", i + 1, text(q))).collect::<Vec<_>>().join("\n").into();
+        q["options"] = serde_json::json!([]);
+        q["more"] = (all.len() - 1).into();
+    }
     // Names this question, so a late answer can't land on the next one (53 bits: exact in JSON).
     q["since"] = (u64::from_str_radix(&rev(&tool), 16).ok()? >> 11).into();
     Some(q)
@@ -424,13 +469,13 @@ mod tests {
         let code = load(&dir).code;
         let ok = ureq::post(&format!("{base}/api/pair")).set("X-Corral", "1").send_json(serde_json::json!({ "code": code })).unwrap();
         let cookie = ok.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
-        let gets = ["/api/designs", "/api/limits", "/api/tasks", "/api/live/abc", "/api/folders", "/api/agents"];
-        let posts = ["/api/continue-all", "/api/tasks/start", "/api/tasks/continue", "/api/tasks/remove", "/api/tasks/add", "/api/tasks/done", "/api/stop", "/api/agents/run", "/api/designs/make", "/api/designs/keep", "/api/designs/remove"];
+        let gets = ["/api/made", "/api/designs", "/api/limits", "/api/tasks", "/api/live/abc", "/api/folders", "/api/agents"];
+        let posts = ["/api/continue-all", "/api/tasks/start", "/api/tasks/continue", "/api/tasks/remove", "/api/tasks/add", "/api/tasks/done", "/api/stop", "/api/agents/run", "/api/designs/make", "/api/designs/keep", "/api/designs/remove", "/api/made/use"];
 
         // No cookie / wrong cookie.
         for p in gets {
             assert_eq!(status(ureq::get(&format!("{base}{p}")).call()), 401, "{p} needs auth");
-            if p != "/api/agents" && p != "/api/designs" {
+            if !matches!(p, "/api/agents" | "/api/designs" | "/api/made") {
                 // (wrong cookies count toward the 5-a-minute lockout; four is enough here)
                 assert_eq!(status(ureq::get(&format!("{base}{p}")).set("Cookie", "corral_s=wrong").call()), 401);
             }
@@ -445,6 +490,18 @@ mod tests {
         assert_eq!(status(ureq::get(&format!("{base}/api/activity")).call()), 401, "activity needs auth");
         assert_eq!(status(ureq::get(&format!("{base}/api/activity")).set("Cookie", &cookie).call()), 200);
         assert_eq!(status(ureq::get(&format!("{base}/api/live/..%2Fx")).set("Cookie", &cookie).call()), 400, "ids checked");
+        // A design's files: only for the app, and never as a page a browser would run.
+        let kept = dir.join("artifacts/ABCDEFGH1");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("index.html"), "<script>1</script>").unwrap();
+        let file = format!("{base}/api/made/ABCDEFGH1/index.html");
+        assert_eq!(status(ureq::get(&file).set("X-Corral", "1").call()), 401);
+        assert_eq!(status(ureq::get(&file).set("Cookie", &cookie).call()), 403);
+        let got = ureq::get(&file).set("Cookie", &cookie).set("X-Corral", "1").call().unwrap();
+        assert_eq!((got.header("Content-Type"), got.header("X-Corral-Type")), (Some("application/octet-stream"), Some("text/html; charset=utf-8")));
+        for p in ["ABCDEFGH1/../../corral.json", "ABCDEFGH1/%2e%2e/%2e%2e/corral.json", "../artifacts/index.html", "nope12345/index.html", "ABCDEFGH1"] {
+            assert_eq!(status(ureq::get(&format!("{base}/api/made/{p}")).set("Cookie", &cookie).set("X-Corral", "1").call()), 404, "{p}");
+        }
         // Unchanged live output isn't resent.
         let first: serde_json::Value = ureq::get(&format!("{base}/api/live/abc")).set("Cookie", &cookie).call().unwrap().into_json().unwrap();
         let rev = first["rev"].as_str().unwrap();

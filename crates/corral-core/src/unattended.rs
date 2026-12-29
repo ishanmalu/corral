@@ -120,14 +120,14 @@ fn path(data: &Path) -> PathBuf {
 }
 
 fn load(data: &Path) -> Saved {
-    std::fs::read_to_string(path(data)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    crate::store::read_json(&path(data))
 }
 
 fn edit<T>(data: &Path, f: impl FnOnce(&mut Saved) -> T) -> Result<T, String> {
     let _g = lock(&FILE);
-    let mut s = load(data);
+    let mut s: Saved = crate::store::read_kept(&path(data))?;
     let r = f(&mut s);
-    crate::store::write_private(&path(data), &serde_json::to_string(&s).map_err(|e| e.to_string())?)?;
+    crate::store::write_safe(&path(data), &serde_json::to_string(&s).map_err(|e| e.to_string())?)?;
     Ok(r)
 }
 
@@ -162,7 +162,10 @@ impl Core {
                 if message == "prompt" && !self.chat_is_structured(id) {
                     lock(live()).in_turn.remove(id);
                 }
-                self.turn_starting(id)
+                // On its own thread: a big folder takes git a while, and every chat's events wait here.
+                if lock(live()).in_turn.insert(id.to_string()) {
+                    self.checkpoint_soon(id);
+                }
             }
             CoreEvent::Agent { id, kind, .. } if kind == "stop" => {
                 if lock(live()).in_turn.remove(id) {

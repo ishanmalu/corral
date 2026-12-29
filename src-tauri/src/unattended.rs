@@ -43,7 +43,7 @@ pub async fn keep_awake_set(c: State<'_, Arc<Core>>, on: bool) -> Result<AwakeSt
     .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn safety_get(c: C<'_>) -> SafetyPrefs {
     c.safety_prefs()
 }
@@ -53,7 +53,7 @@ pub fn safety_set(c: C<'_>, prefs: SafetyPrefs) -> Result<SafetyPrefs, String> {
     c.set_safety_prefs(prefs)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn safety_defaults() -> corral_core::safety::Rules {
     corral_core::safety::default_rules()
 }
@@ -70,7 +70,7 @@ pub async fn chat_undo(c: State<'_, Arc<Core>>, id: String, checkpoint: String) 
     blocking(move || core.chat_undo(&id, &checkpoint)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_chains(c: C<'_>) -> BTreeMap<String, Chain> {
     c.task_chains()
 }

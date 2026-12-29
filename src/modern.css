@@ -142,7 +142,7 @@
 :root[data-sidehide~="groupby"] [data-part="groupby"], :root[data-sidehide~="pinned"] [data-part="pinned"],
 :root[data-sidehide~="meta"] .side [data-part="meta"], :root[data-sidehide~="brain"] [data-part="brain"],
 :root[data-sidehide~="news"] [data-part="news"], :root[data-sidehide~="design"] [data-part="design"],
-:root[data-sidehide~="agents"] [data-part="agents"], :root[data-sidehide~="board"] [data-part="board"],
+:root[data-sidehide~="board"] [data-part="board"],
 :root[data-sidehide~="shortcuts"] .side-foot kbd { display: none !important; }
 
 /* Sidebar on the right: leave room for the window's traffic lights in the top bar. */
@@ -239,15 +239,15 @@ button.st-link { background: none; border: 0; padding: 0; font: inherit; }
 :root .s-sec h2 { font-size: var(--fs-l); font-weight: 600; }
 :root .s-sec h3 { font-weight: 600; }
 
-/* Agents and the Task board open beside the sidebar, like News and the Brain, so you can always go somewhere else.
+/* The Task board opens beside the sidebar, like News and the Brain, so you can always go somewhere else.
    A narrow window gives them all the room. */
 :root { --page-l: var(--side-w, 0px); --page-r: 0px; }
 :root[data-sidestyle="floating"] { --page-l: calc(var(--side-w, 0px) + 8px); }
 :root[data-side="right"] { --page-l: 0px; --page-r: var(--side-w, 0px); }
 :root[data-side="right"][data-sidestyle="floating"] { --page-r: calc(var(--side-w, 0px) + 8px); }
 @media (min-width: 1041px) {
-  :root .ag-page:not(.ds-page), :root .tkb { left: var(--page-l); right: var(--page-r); animation: page-in .22s var(--ease); }
-  :root:not([data-side="right"]) :is(.ag-page:not(.ds-page) .ag-top, .tkb-top) { padding-left: 22px; }
+  :root .tkb { left: var(--page-l); right: var(--page-r); animation: page-in .22s var(--ease); }
+  :root:not([data-side="right"]) .tkb-top { padding-left: 22px; }
 }
 :root .nw-top { padding-left: 22px; }
 @keyframes page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

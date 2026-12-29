@@ -7,6 +7,7 @@ import { ProjectView, RenameField } from "./workspaceUi";
 import { drag, moveTo } from "./drag";
 import { LeanChip } from "./leanUi";
 import { PinnedProjects } from "./projectDash";
+import { keyLabel } from "./keys";
 
 export type Status = "working" | "waiting" | "idle" | "done" | "stopped" | "error";
 export const GLYPH: Record<Status, string> = { working: "◉", waiting: "◍", idle: "○", done: "✓", stopped: "·", error: "✕" };
@@ -75,10 +76,9 @@ export interface SidebarProps {
   /** "By project" view: new chat in this repo. */
   onNewHere?: (folder: string) => void;
   onOpenBoard?: () => void;
-  onOpenAgents?: () => void;
   onOpenDesign?: () => void;
   /** The full page that is open, if any. */
-  page?: "design" | "agents" | "board" | null;
+  page?: "design" | "board" | null;
   onOpenBrain?: () => void;
   onOpenNews?: () => void;
   newsOpen?: boolean;
@@ -263,7 +263,7 @@ export function Sidebar(props: SidebarProps) {
                         >
                           ×
                         </span>
-                        <span className="meta">{n <= 9 ? `⌘${n}` : ""}</span>
+                        <span className="meta">{n <= 9 && keyLabel("go") ? keyLabel("go").slice(0, -1) + n : ""}</span>
                       </button>
                     );
                   })}
@@ -275,8 +275,8 @@ export function Sidebar(props: SidebarProps) {
       </div>
       <div className="side-foot">
         {props.onOpenBrain && (
-          <button data-part="brain" title="Brain" className={"foot" + (props.brainOpen && !props.page ? " on" : "")} onClick={props.onOpenBrain}>
-            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M6 3.5a2 2 0 0 0-2 2v.3A2.2 2.2 0 0 0 3 9.8 2.2 2.2 0 0 0 5.5 12.5 1.8 1.8 0 0 0 8 13V4.5a1.6 1.6 0 0 0-2-1Z"/><path d="M10 3.5a2 2 0 0 1 2 2v.3a2.2 2.2 0 0 1 1 4 2.2 2.2 0 0 1-2.5 2.7A1.8 1.8 0 0 1 8 13"/></svg>Brain</span><kbd>⌘B</kbd>
+          <button data-part="brain" title="Brain: live work, agents, map" className={"foot" + (props.brainOpen && !props.page ? " on" : "")} onClick={props.onOpenBrain}>
+            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M6 3.5a2 2 0 0 0-2 2v.3A2.2 2.2 0 0 0 3 9.8 2.2 2.2 0 0 0 5.5 12.5 1.8 1.8 0 0 0 8 13V4.5a1.6 1.6 0 0 0-2-1Z"/><path d="M10 3.5a2 2 0 0 1 2 2v.3a2.2 2.2 0 0 1 1 4 2.2 2.2 0 0 1-2.5 2.7A1.8 1.8 0 0 1 8 13"/></svg>Brain</span>{keyLabel("brain") && <kbd>{keyLabel("brain")}</kbd>}
           </button>
         )}
         {props.onOpenNews && (
@@ -289,21 +289,16 @@ export function Sidebar(props: SidebarProps) {
             <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M8 2.5a5.5 5.5 0 1 0 0 11c.8 0 1.2-.6 1-1.3-.3-.9.3-1.7 1.2-1.7h1.3a2 2 0 0 0 2-2A5.8 5.8 0 0 0 8 2.5Z"/><circle cx="5.3" cy="7" r=".8"/><circle cx="8" cy="5.2" r=".8"/><circle cx="10.7" cy="7" r=".8"/></svg>Design studio</span>
           </button>
         )}
-        {props.onOpenAgents && (
-          <button data-part="agents" title="Agents" className={"foot" + (props.page === "agents" ? " on" : "")} aria-current={props.page === "agents" ? "page" : undefined} onClick={props.onOpenAgents}>
-            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><rect x="3" y="5" width="10" height="8" rx="2.5"/><path d="M8 5V3M6 9h.01M10 9h.01"/></svg>Agents</span><kbd>⌘⇧A</kbd>
-          </button>
-        )}
         {props.onOpenBoard && (
           <button data-part="board" title="Task board" className={"foot" + (props.page === "board" ? " on" : "")} aria-current={props.page === "board" ? "page" : undefined} onClick={props.onOpenBoard}>
-            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><rect x="2.5" y="3" width="3.2" height="10" rx="1"/><rect x="6.4" y="3" width="3.2" height="7" rx="1"/><rect x="10.3" y="3" width="3.2" height="5" rx="1"/></svg>Task board</span><kbd>⌘⇧T</kbd>
+            <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><rect x="2.5" y="3" width="3.2" height="10" rx="1"/><rect x="6.4" y="3" width="3.2" height="7" rx="1"/><rect x="10.3" y="3" width="3.2" height="5" rx="1"/></svg>Task board</span>{keyLabel("board") && <kbd>{keyLabel("board")}</kbd>}
           </button>
         )}
         <button className="foot" title="New chat" onClick={props.onNew}>
-          <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M8 3.5v9M3.5 8h9"/></svg>New chat</span><kbd>⌘N</kbd>
+          <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><path d="M8 3.5v9M3.5 8h9"/></svg>New chat</span>{keyLabel("new") && <kbd>{keyLabel("new")}</kbd>}
         </button>
         <button title="Settings" className={"foot" + (settings && !props.page ? " on" : "")} onClick={props.onToggleSettings}>
-          <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg>Settings</span><kbd>⌘,</kbd>
+          <span><svg className="foot-ic" viewBox="0 0 16 16" aria-hidden><circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg>Settings</span>{keyLabel("settings") && <kbd>{keyLabel("settings")}</kbd>}
         </button>
       </div>
     </aside>

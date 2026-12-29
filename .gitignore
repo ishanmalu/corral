@@ -20,3 +20,6 @@ launch/*.mp4
 launch/audio/*.wav
 launch/audio/lofi.py
 launch/audio/sound2.py
+
+# tool data
+.jaru/

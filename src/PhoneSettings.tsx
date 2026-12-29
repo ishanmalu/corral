@@ -48,6 +48,7 @@ const ago = (ms: number) => {
 export function PhoneSettings({ onError }: { onError: (m: string) => void }) {
   const [armed, arm] = useArm();
   const [s, setS] = useState<PhoneStatus | null>(null);
+  const [err, setErr] = useState("");
   const [bind, setBind] = useState("");
   const [port, setPort] = useState("");
   const [show, setShow] = useState(false);
@@ -56,10 +57,11 @@ export function PhoneSettings({ onError }: { onError: (m: string) => void }) {
       .status()
       .then((x) => {
         setS(x);
+        setErr("");
         setBind((b) => b || x.bind);
         setPort((p) => p || String(x.port));
       })
-      .catch((e) => onError(String(e)));
+      .catch((e) => setErr(String(e))); // asked every 5 s: say it on the page, not in a new message each time
   useEffect(() => {
     load();
     const t = setInterval(() => !document.hidden && load(), 5000);
@@ -82,11 +84,12 @@ export function PhoneSettings({ onError }: { onError: (m: string) => void }) {
     }
     load();
   };
-  if (!s) return <div className="s-sec"><h2>Phone</h2><p className="dim">…</p></div>;
+  if (!s) return <div className="s-sec"><h2>Phone</h2><p className="dim" role="status">{err ? `Couldn't read the phone link: ${err}. Trying again…` : "Checking the phone link…"}</p></div>;
   const local = ["127.0.0.1", "::1"].includes(s.bind);
   return (
     <div className="s-sec">
       <h2>Phone</h2>
+      {err && <p className="warn-t" role="alert">Couldn't read the phone link: {err}</p>}
       <p className="dim">
         Check chats, answer approvals and send prompts from your phone's browser. Off by default. Corral serves a small page on the
         address you pick; pair a phone once with the code below. Use your Tailscale address to reach it away from this Mac.

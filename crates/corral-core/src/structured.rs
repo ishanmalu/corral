@@ -7,12 +7,13 @@ use crate::{CoreEvent, Sink};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 
 struct Proc {
     child: Child,
-    stdin: ChildStdin,
+    /// To the thread that writes: a Claude that stopped reading must not hold anyone else up.
+    stdin: mpsc::Sender<String>,
 }
 
 #[derive(Default, Clone)]
@@ -118,15 +119,25 @@ impl Structured {
         let stdout = child.stdout.take().ok_or("No stdout")?;
         // SDK handshake, before anyone else can write: without it, tool permission requests aren't sent to us.
         let hello = serde_json::json!({ "type": "control_request", "request_id": "corral-init", "request": { "subtype": "initialize" } });
-        let _ = writeln!(stdin, "{hello}").and_then(|_| stdin.flush());
+        let (tx, rx) = mpsc::channel::<String>();
+        let _ = tx.send(hello.to_string());
+        std::thread::spawn(move || {
+            for line in rx {
+                if writeln!(stdin, "{line}").and_then(|_| stdin.flush()).is_err() {
+                    return;
+                }
+            }
+        });
         let pid = child.id();
-        procs.insert(id.to_string(), Proc { child, stdin });
+        procs.insert(id.to_string(), Proc { child, stdin: tx });
         drop(procs);
 
         let procs = self.procs.clone();
         let id = id.to_string();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            // Bytes, not lines(): one bad character must not end the chat.
+            for raw in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&raw).trim_end_matches('\r').to_string();
                 if line.trim().is_empty() {
                     continue;
                 }
@@ -166,9 +177,9 @@ impl Structured {
 
     /// Writes one JSON line to the chat's Claude.
     pub fn write(&self, id: &str, value: &serde_json::Value) -> Result<(), String> {
-        let mut procs = self.procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let p = procs.get_mut(id).ok_or("Not running.")?;
-        writeln!(p.stdin, "{value}").and_then(|_| p.stdin.flush()).map_err(|e| e.to_string())
+        let procs = self.procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let p = procs.get(id).ok_or("Not running.")?;
+        p.stdin.send(value.to_string()).map_err(|_| "Claude stopped listening. Stop this chat and send that again.".into())
     }
 
     pub fn stop(&self, id: &str) {
@@ -260,6 +271,39 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1800));
         assert!(s.is_running("c"), "the new process is still tracked");
         s.stop("c");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_claude_that_stopped_reading_holds_nobody_up() {
+        let d = std::env::temp_dir().join(format!("corral-st-hung-{}", crate::new_id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let s = Structured::default();
+        let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
+        s.spawn("h", Path::new("/bin/sh"), &["-c".into(), "exec sleep 30".into()], &d, &env, d.join("t.jsonl"), d.join("u.json"), Arc::new(|_| {})).unwrap();
+        let t = std::time::Instant::now();
+        // Far more than a pipe holds.
+        s.write("h", &serde_json::json!({ "text": "x".repeat(1 << 20) })).unwrap();
+        assert!(s.is_running("h"));
+        s.stop("h");
+        assert!(t.elapsed().as_secs() < 3, "nothing waited for it");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bad_character_does_not_end_the_chat() {
+        let d = std::env::temp_dir().join(format!("corral-st-bad-{}", crate::new_id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let s = Structured::default();
+        let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let sink: Sink = Arc::new(move |e| if let CoreEvent::Stream { line, .. } = e { let _ = tx.lock().unwrap().send(line); });
+        s.spawn("b", Path::new("/bin/sh"), &["-c".into(), r#"printf '{"type":"a\303"}\n{"type":"b"}\n'; sleep 5"#.into()], &d, &env, d.join("t.jsonl"), d.join("u.json"), sink).unwrap();
+        let wait = std::time::Duration::from_secs(3);
+        assert!(rx.recv_timeout(wait).unwrap().contains('a'));
+        assert_eq!(rx.recv_timeout(wait).unwrap(), r#"{"type":"b"}"#);
+        s.stop("b");
         let _ = std::fs::remove_dir_all(&d);
     }
 

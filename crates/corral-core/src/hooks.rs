@@ -6,7 +6,6 @@ use crate::{CoreEvent, Sink};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -83,11 +82,6 @@ own=$(/usr/bin/plutil -extract statusLine.command raw -o - "${CLAUDE_CONFIG_DIR:
 exit 0
 "#;
 
-fn write_exec(p: &Path, body: &str) -> Result<(), String> {
-    fs::write(p, body).map_err(|e| e.to_string())?;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
-}
-
 pub fn install(data_dir: &Path) -> Result<Paths, String> {
     let dir = data_dir.join("hooks");
     let events = data_dir.join("events");
@@ -99,9 +93,9 @@ pub fn install(data_dir: &Path) -> Result<Paths, String> {
     let hook = dir.join("corral-hook.sh");
     let status = dir.join("corral-status.sh");
     let open = dir.join("corral-open.sh");
-    write_exec(&open, OPEN)?;
-    write_exec(&hook, HOOK)?;
-    write_exec(&status, STATUS)?;
+    crate::store::install_file(&open, OPEN, 0o700)?;
+    crate::store::install_file(&hook, HOOK, 0o700)?;
+    crate::store::install_file(&status, STATUS, 0o700)?;
     let h = |ev: &str| {
         serde_json::json!([{ "hooks": [{ "type": "command", "command": format!("'{}' {}", hook.display(), ev) }] }])
     };
@@ -119,7 +113,7 @@ pub fn install(data_dir: &Path) -> Result<Paths, String> {
     });
     crate::extensions::apply(&mut settings, &crate::extensions::load_off(data_dir));
     let claude_settings = dir.join("claude-settings.json");
-    fs::write(&claude_settings, serde_json::to_string_pretty(&settings).unwrap()).map_err(|e| e.to_string())?;
+    crate::store::install_file(&claude_settings, &serde_json::to_string_pretty(&settings).unwrap_or_default(), 0o600)?;
     Ok(Paths { hook, open, claude_settings, events, usage })
 }
 
@@ -200,12 +194,14 @@ pub fn watch(events: PathBuf, usage: PathBuf, sink: Sink) {
                     }
                     let Ok(mut f) = fs::File::open(&p) else { continue };
                     let _ = f.seek(SeekFrom::Start(*off));
-                    let mut s = String::new();
-                    let _ = f.read_to_string(&mut s);
-                    let complete = s.rfind('\n').map(|i| i + 1).unwrap_or(0);
+                    // Bytes, not text: one cut character must not stop this chat's events for good.
+                    let mut raw = vec![];
+                    let _ = f.read_to_end(&mut raw);
+                    let complete = raw.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
                     *off += complete as u64;
+                    let s = String::from_utf8_lossy(&raw[..complete]);
                     busy |= complete > 0;
-                    for line in s[..complete].lines() {
+                    for line in s.lines() {
                         let mut it = line.splitn(2, '\t');
                         let kind = it.next().unwrap_or("").to_string();
                         let message = it.next().unwrap_or("").to_string();

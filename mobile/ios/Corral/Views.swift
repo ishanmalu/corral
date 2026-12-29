@@ -688,7 +688,12 @@ struct ChatDetail: View {
     @State private var unseen = false
     @State private var failed: String?
     @State private var tries = 0
+    /// Artifacts this chat published.
+    @State private var made: [API.Made] = []
+    @State private var look: API.Made?
     var chat: ChatRow? { store.chats.first { $0.id == chatId } }
+    /// Archived or deleted on the Mac while it was open here.
+    var closed: Bool { store.state != nil && chat == nil }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -701,10 +706,18 @@ struct ChatDetail: View {
                         VStack(spacing: 10) {
                             if loaded { Image(systemName: "text.bubble").font(.system(size: 34, weight: .light)).foregroundStyle(Color.ink2) } else { ProgressView() }
                             Text(loaded ? "No output yet" : "Loading output…").font(.headline)
-                            if loaded { Text("Send a message and Corral starts this chat on your Mac.").font(.subheadline).foregroundStyle(Color.ink2).multilineTextAlignment(.center) }
+                            if loaded, !closed { Text("Send a message and Corral starts this chat on your Mac.").font(.subheadline).foregroundStyle(Color.ink2).multilineTextAlignment(.center) }
                         }.frame(maxWidth: .infinity).padding(.top, 120).padding(.horizontal, 30)
                     } else {
                         Transcript(text: text, shell: ["shell", "ssh"].contains(chat?.agent ?? ""))
+                        if !made.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Made in this chat").font(.footnote.weight(.semibold)).foregroundStyle(Color.ink2)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(alignment: .top, spacing: 12) { ForEach(made) { m in MadeCard(made: m) { look = m } } }
+                                }.scrollClipDisabled()
+                            }.padding(.top, 6)
+                        }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -729,7 +742,12 @@ struct ChatDetail: View {
             .onChange(of: text) { _, _ in guard atEnd else { withAnimation(.snappy) { unseen = true }; return }; withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
             .scrollDismissesKeyboard(.interactively)
         }
-        .safeAreaInset(edge: .bottom) { composer }
+        .safeAreaInset(edge: .bottom) {
+            if closed {
+                Label("This chat was closed on your Mac", systemImage: "archivebox").font(.subheadline).foregroundStyle(Color.ink2)
+                    .padding(.horizontal, 16).padding(.vertical, 11).glassEffect(.regular, in: Capsule()).padding(.bottom, 10)
+            } else { composer }
+        }
         // Not for a chat that never loaded: that says so itself.
         .safeAreaInset(edge: .top) { if loaded { ConnectionBanner().padding(.horizontal, 12).padding(.top, 4) } }
         .background(BackdropView())
@@ -762,6 +780,15 @@ struct ChatDetail: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .sheet(isPresented: $showSummary) { SummarySheet(chatId: chatId, title: chat?.title ?? "Chat").presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
+        .fullScreenCover(item: $look) { MadeView(made: $0) }
+        // On opening the chat and after each of its turns: that's when there is something new.
+        .task(id: "\(chatId) \(chat?.state ?? "")") {
+            guard chat?.agent == "claude" else { return }
+            #if DEBUG
+            if MadeDemo.on { made = MadeDemo.list; return }
+            #endif
+            if let m = try? await API.shared.made().filter({ $0.chatId == chatId }), m != made { withAnimation(.snappy) { made = m } }
+        }
         .task(id: "\(chatId) \(tries)") {
             while !Task.isCancelled {
                 do {
@@ -778,6 +805,7 @@ struct ChatDetail: View {
 
     var label: String {
         if store.error != nil { return "Not connected" }
+        if closed { return "Closed" }
         return switch chat?.state { case "working": "Working"; case "waiting": "Needs you"; default: chat?.running == true ? "Ready" : "Stopped" }
     }
 
@@ -835,12 +863,14 @@ struct ChatDetail: View {
 
     func send(queue: Bool) {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+        // The button's menu works while a message is on its way: never send it twice.
+        guard !t.isEmpty, !sending else { return }
         sending = true
         Task {
             let ok = await store.act(queue ? "Queued" : "Sent") { try await API.shared.prompt(chatId, t, queue: queue) }
             // What you typed while it was sending stays.
-            if ok { if draft.trimmingCharacters(in: .whitespacesAndNewlines) == t { draft = "" }; sent += 1; atEnd = true; unseen = false }
+            // You may have left this chat meanwhile: its kept draft goes too.
+            if ok { if store.drafts[chatId]?.trimmingCharacters(in: .whitespacesAndNewlines) == t { store.drafts[chatId] = nil }; if draft.trimmingCharacters(in: .whitespacesAndNewlines) == t { draft = "" }; sent += 1; atEnd = true; unseen = false }
             sending = false
         }
     }
@@ -852,7 +882,8 @@ struct TasksView: View {
     @EnvironmentObject var store: Store
     @State private var adding = false
     @State private var agents: API.AgentsPayload?
-    func loadAgents() async { agents = try? await API.shared.agents() }
+    /// One missed answer keeps what was there.
+    func loadAgents() async { if let a = try? await API.shared.agents() { agents = a } }
     @ViewBuilder var agentSections: some View {
         if let a = agents, !a.agents.isEmpty {
             Section {
@@ -937,7 +968,8 @@ struct TasksView: View {
             .toolbar { Button { adding = true } label: { Image(systemName: "plus") }.accessibilityLabel("Add task") }
             .sheet(isPresented: $adding) { AddTask().presentationDetents([.medium, .large]) }
             .refreshable { await store.refresh(); await loadAgents() }
-            .task { await loadAgents() }
+            // Runs end while you watch.
+            .task { while !Task.isCancelled { await loadAgents(); try? await Task.sleep(for: .seconds(agents?.runs.contains { $0.running } == true ? 5 : 30)) } }
         }
     }
 }
@@ -1173,7 +1205,8 @@ struct ActivityStrip: View {
                         .accessibilityLabel(open ? "Hide changed files" : "Show changed files")
                 }
             }
-            if !a.action.isEmpty {
+            // The last step stays on file after a turn: only show one that's going on.
+            if !a.action.isEmpty, a.state == "working" {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkle").font(.caption2).foregroundStyle(Color.working).symbolEffect(.pulse)
                     Text("\(a.tool) · \(a.file.map { ($0 as NSString).lastPathComponent } ?? a.action)")
@@ -1402,7 +1435,9 @@ struct SummarySheet: View {
         let multi = q.multiSelect == true
         return section(q.header ?? "Claude is asking") {
             Text(q.question).font(.body.weight(.semibold))
-            if multi { Text("Pick any that apply").font(.caption).foregroundStyle(Color.ink2) }
+            // Several questions at once come without choices: which one is on screen can't be told from here.
+            if q.options.isEmpty { Text("Answer on your Mac").font(.caption).foregroundStyle(Color.ink2) }
+            else if multi { Text("Pick any that apply").font(.caption).foregroundStyle(Color.ink2) }
             ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
                 Button {
                     if multi { if picked.contains(i) { picked.remove(i) } else { picked.insert(i) } }
@@ -1421,7 +1456,7 @@ struct SummarySheet: View {
                     .background(picked.contains(i) ? Color.accentC.opacity(0.15) : Color.inset, in: RoundedRectangle(cornerRadius: 12))
                 }.buttonStyle(.plain).disabled(busy)
             }
-            if multi {
+            if multi, !q.options.isEmpty {
                 Button { send(picked.sorted().map { "\($0 + 1)" } + ["right", "enter"], q) } label: {
                     Text(picked.isEmpty ? "Pick at least one" : "Send \(picked.count) answer\(picked.count == 1 ? "" : "s")").frame(maxWidth: .infinity)
                 }

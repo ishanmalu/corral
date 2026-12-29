@@ -5,9 +5,12 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 const CAP: usize = 2 * 1024 * 1024;
+/// Numbers every start of a program, so its output is never mistaken for an earlier one's.
+static RUNS: AtomicU64 = AtomicU64::new(1);
 
 struct Buf {
     data: VecDeque<u8>,
@@ -22,6 +25,7 @@ struct Session {
     input: mpsc::Sender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
     buf: Arc<Mutex<Buf>>,
+    run: u64,
 }
 
 #[derive(Default, Clone)]
@@ -72,9 +76,10 @@ impl Sessions {
             }
         });
         let buf = Arc::new(Mutex::new(Buf { data: VecDeque::new(), total: 0, sizes: vec![(0, cols, rows)] }));
+        let run = RUNS.fetch_add(1, Ordering::Relaxed);
         map_guard.insert(
             id.to_string(),
-            Session { master: pair.master, input, child, buf: buf.clone() },
+            Session { master: pair.master, input, child, buf: buf.clone(), run },
         );
         drop(map_guard);
 
@@ -97,7 +102,7 @@ impl Sessions {
                             }
                             off
                         };
-                        sink(CoreEvent::Output { id: id.clone(), offset, data: chunk[..n].to_vec() });
+                        sink(CoreEvent::Output { id: id.clone(), run, offset, data: chunk[..n].to_vec() });
                     }
                 }
             }
@@ -161,13 +166,19 @@ impl Sessions {
     }
 
     pub fn buffer(&self, id: &str) -> (Vec<u8>, u64) {
+        let (data, end, _) = self.attach(id);
+        (data, end)
+    }
+
+    /// The kept output, where it ends, and which run it belongs to (0 = not running).
+    pub fn attach(&self, id: &str) -> (Vec<u8>, u64, u64) {
         let map = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match map.get(id) {
             Some(s) => {
                 let b = s.buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                (b.data.iter().copied().collect(), b.total)
+                (b.data.iter().copied().collect(), b.total, s.run)
             }
-            None => (vec![], 0),
+            None => (vec![], 0, 0),
         }
     }
 
@@ -215,13 +226,56 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_is_a_new_run() {
+        let s = Sessions::default();
+        let seen: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+        let log = seen.clone();
+        let sink: Sink = Arc::new(move |e| {
+            if let CoreEvent::Output { run, offset, .. } = e {
+                log.lock().unwrap().push((run, offset));
+            }
+        });
+        let go = || s.spawn("r", Path::new("/bin/sh"), &["-c".into(), "echo hi; sleep 5".into()], Path::new("/tmp"), &[], 80, 24, sink.clone()).unwrap();
+        let wait = |n: usize| {
+            for _ in 0..200 {
+                if seen.lock().unwrap().iter().filter(|x| x.1 == 0).count() >= n {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("no output");
+        };
+        go();
+        wait(1);
+        let first = s.attach("r").2;
+        s.stop("r");
+        assert_eq!(s.attach("r"), (vec![], 0, 0));
+        go();
+        wait(2);
+        let second = s.attach("r").2;
+        assert!(first > 0 && second > first);
+        // Both count from zero, so only the run tells them apart.
+        let starts: Vec<u64> = seen.lock().unwrap().iter().filter(|x| x.1 == 0).map(|x| x.0).collect();
+        assert_eq!(starts, vec![first, second]);
+        s.stop("r");
+    }
+
+    #[test]
     fn typing_never_blocks_and_keeps_its_order() {
         let s = Sessions::default();
         let sink: Sink = Arc::new(|_| {});
         let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
         let run = |id: &str, cmd: &str| s.spawn(id, Path::new("/bin/sh"), &["-c".into(), cmd.into()], Path::new("/tmp"), &env, 80, 24, sink.clone()).unwrap();
         run("deaf", "stty raw -echo; sleep 30");
-        run("cat", "cat");
+        // No echo: macOS drops some of it when a lot arrives at once.
+        run("cat", "stty -echo; echo go; cat");
+        let out = || String::from_utf8_lossy(&s.buffer("cat").0).into_owned();
+        for _ in 0..500 {
+            if out().contains("go\r\n") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let start = std::time::Instant::now();
         s.write("deaf", "a line\n".repeat(50_000).as_bytes()).unwrap();
         s.write("deaf", b"more").unwrap();
@@ -229,15 +283,13 @@ mod tests {
             s.write("cat", format!("n{i:03}\n").as_bytes()).unwrap();
         }
         assert!(start.elapsed() < Duration::from_secs(2), "a program that isn't reading blocked the caller");
-        let out = || String::from_utf8_lossy(&s.buffer("cat").0).into_owned();
-        while !out().contains("n199") {
+        while !out().contains("n199\r\n") {
             assert!(start.elapsed() < Duration::from_secs(10), "{}", out());
             std::thread::sleep(Duration::from_millis(20));
         }
-        // The terminal echoes each line as it arrives, so first sightings show the order.
-        let text = out();
-        let at: Vec<usize> = (0..200).map(|i| text.find(&format!("n{i:03}")).unwrap()).collect();
-        assert!(at.windows(2).all(|w| w[0] < w[1]));
+        // What the program read, and nothing else: every line once, in order.
+        let all: String = (0..200).map(|i| format!("n{i:03}\r\n")).collect();
+        assert_eq!(out(), format!("go\r\n{all}"));
         assert_eq!(s.end("cat"), s.buffer("cat").1);
         s.stop_all();
         assert!(s.write("cat", b"x").is_err());
