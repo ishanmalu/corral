@@ -9,12 +9,12 @@ is always visible, and agents can run on their own, on a schedule or on GitHub e
 
 ## Install
 
-Download the app from [corral.ishanmalu.dev](https://corral.ishanmalu.dev), or build it from source
-(about 5 minutes, see below) and copy `Corral.app` into `/Applications`.
+1. **[Download Corral for Mac](https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg)** (Apple silicon and Intel, macOS 14 or later).
+2. Open it and drag Corral into Applications.
+3. Open Corral. The setup guide finds Claude Code, or installs it, and helps you sign in.
 
-Corral is not notarized yet (an Apple Developer account is on the way). If macOS
-blocks it, run `xattr -cr /Applications/Corral.app` once, or open it, then choose
-**Open Anyway** in System Settings › Privacy & Security.
+Releases are signed with an Apple Developer ID and notarized by Apple, so Corral opens like any other Mac app.
+You can also [build it from source](#build-and-run).
 
 ## What it does
 
@@ -162,13 +162,8 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bun run release   # universal (Apple Silicon + Intel) Corral.app + .dmg
 ```
 
-The app isn't signed or notarized yet, so a copy built on another Mac has to be
-allowed once: open it, then choose **Open Anyway** in System Settings › Privacy &
-Security. If macOS says it's "damaged":
-
-```bash
-xattr -cr /Applications/Corral.app
-```
+`bun run release` alone is not notarized. To sign and notarize it with your own Developer ID, use
+`scripts/release.sh` and see [RELEASING.md](RELEASING.md).
 
 On first launch a setup guide checks for Claude Code (offering the official
 installer), then walks through signing in. Reopen it any time from ⌘K → Setup guide.

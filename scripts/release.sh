@@ -1,39 +1,33 @@
 #!/bin/sh
-# Builds the universal Corral.app + DMG, signed and notarized when your Apple
-# Developer ID is set up, ad-hoc signed (for this Mac only) when it isn't.
+# Builds the universal Corral.app + DMG. With a Developer ID certificate in the
+# keychain it is signed and notarized; without one it is ad-hoc signed (runs on
+# this Mac, others see a warning). Setup, once: see RELEASING.md.
 #
-# Signed + notarized (Tauri reads these and does both during the build):
-#   export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-#   export APPLE_ID="you@example.com"
-#   export APPLE_PASSWORD="xxxx-xxxx-xxxx-xxxx"   # app-specific password, appleid.apple.com
-#   export APPLE_TEAM_ID="TEAMID"
-#   scripts/release.sh
-#
-# Keep these in your shell profile or a password manager, never in this repo.
+# The Apple password stays in the keychain, under the notarytool profile "corral"
+# (or $NOTARY_PROFILE). It is never in this repo or in the environment.
 set -eu
 cd "$(dirname "$0")/.."
 
-if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-  if ! security find-identity -v -p codesigning | grep -q "$APPLE_SIGNING_IDENTITY"; then
-    echo "Signing identity not in your keychain: $APPLE_SIGNING_IDENTITY" >&2
-    echo "Install the Developer ID certificate from developer.apple.com first." >&2
-    exit 1
-  fi
-  for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-    eval "val=\${$v:-}"
-    [ -n "$val" ] || { echo "Set $v to notarize (see the top of this script)." >&2; exit 1; }
-  done
-  echo "Building signed + notarized release as: $APPLE_SIGNING_IDENTITY"
+PROFILE=${NOTARY_PROFILE:-corral}
+ID=${APPLE_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)}
+
+if [ -n "$ID" ]; then
+  # Find out before the long build, not after it.
+  xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null || {
+    echo "No working notary login. Run: xcrun notarytool store-credentials $PROFILE" >&2; exit 1; }
+  export APPLE_SIGNING_IDENTITY="$ID"
+  echo "Building a signed and notarized release as: $ID"
 else
-  echo "No APPLE_SIGNING_IDENTITY: building an ad-hoc signed release (runs on this Mac; others will see a warning)."
+  echo "No Developer ID certificate: building an ad-hoc signed release (runs on this Mac; others will see a warning)."
 fi
+
+VERSION=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' src-tauri/tauri.conf.json)
+APP=target/universal-apple-darwin/release/bundle/macos/Corral.app
+DMG=target/universal-apple-darwin/release/bundle/dmg/Corral_${VERSION}_universal.dmg
 
 bun run release
 
-APP=target/universal-apple-darwin/release/bundle/macos/Corral.app
-DMG=$(ls target/universal-apple-darwin/release/bundle/dmg/Corral_*_universal.dmg)
-
-if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+if [ -z "$ID" ]; then
   # The bundler's ad-hoc signature doesn't cover the app's resources; redo it.
   codesign --force --deep --sign - "$APP"
   # Repack the DMG so the copy people download carries the complete signature.
@@ -45,10 +39,19 @@ fi
 
 codesign --verify --deep --strict "$APP"
 echo "Signature OK"
-if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+if [ -n "$ID" ]; then
+  codesign --verify --strict "$DMG"
+  # Apple checks the DMG and the app in it together. notarytool exits 0 on a rejection too, so read the status.
+  OUT=$(xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait)
+  echo "$OUT"
+  case "$OUT" in *"status: Accepted"*) ;; *)
+    echo "Apple did not accept it. Details: xcrun notarytool log <id above> --keychain-profile $PROFILE" >&2; exit 1 ;;
+  esac
+  xcrun stapler staple "$DMG"
+  xcrun stapler staple "$APP"
+  spctl --assess --type open --context context:primary-signature --verbose "$DMG"
   spctl --assess --type execute --verbose "$APP"
-  xcrun stapler validate "$APP"
-  echo "Gatekeeper accepts it and the notarization ticket is stapled."
+  echo "Gatekeeper accepts the DMG and the app, and both carry Apple's ticket."
 fi
 echo "App: $APP"
 echo "DMG: $DMG"

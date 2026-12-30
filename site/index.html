@@ -1,12 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-time="morning">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Corral · All your coding agents in one Mac app</title>
-<meta name="description" content="Run Claude Code, Codex, Gemini and any model across all your accounts in one Mac app. Every plan's limits in view, agents on a schedule, approvals from your phone, and an autopilot that continues when a limit resets.">
-<meta name="theme-color" content="#0a0b11">
-<meta name="color-scheme" content="dark">
+<meta name="description" content="Run Claude Code, Codex, Gemini and any model across all your accounts in one Mac app. Every plan's limits in view, agents on a schedule and approvals from your phone.">
+<meta name="theme-color" content="#d5e6fb">
 <meta property="og:title" content="Corral · All your coding agents in one Mac app">
 <meta property="og:description" content="Every coding agent and model across every account, limits in view, agents on a schedule and approvals from your phone.">
 <meta property="og:url" content="https://corral.ishanmalu.dev">
@@ -17,1034 +16,232 @@
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
-<style>
-:root {
-  --bg: #000; --ink: #f5f5f7; --mute: #a1a1a6; --dim: #6e6e73; --line: color-mix(in srgb, var(--ink) 8%, transparent);
-  --card: #0c0c0e; --card2: #151518;
-  --a: #7c9cff; --a-ink: #060a1f; --glow: #7c9cff2a;
-  --o: #f2a65a; --g: #3ddc84; --b: #6f8dff; --r: #ff7a59;
-  --ease: cubic-bezier(.2,.8,.2,1);
-  color-scheme: dark;
-}
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html { -webkit-text-size-adjust: 100%; }
-section[id] { scroll-margin-top: 64px; }
-@supports (-webkit-hyphens: none) { html { scroll-behavior: smooth; } }
-body { background: var(--bg); color: var(--ink); font: 400 17px/1.47 Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
-a { color: inherit; text-decoration: none; }
-code, pre, .mono { font-family: var(--fm); }
-.wrap { width: min(1080px, 100% - 32px); margin: 0 auto; }
-section { padding: 120px 0; }
-h1 { font-size: clamp(44px, 8vw, 92px); line-height: 1.03; letter-spacing: -.045em; font-weight: 600; }
-h2 { font-size: clamp(32px, 5vw, 56px); line-height: 1.06; letter-spacing: -.04em; font-weight: 600; }
-h3 { font-size: 21px; line-height: 1.2; letter-spacing: -.02em; font-weight: 600; }
-.eyebrow { color: var(--a); font-weight: 500; font-size: 15px; letter-spacing: .02em; margin-bottom: 12px; }
-.lede { color: var(--mute); font-size: clamp(18px, 2.2vw, 22px); line-height: 1.42; letter-spacing: -.012em; }
-.lede b, .copy b { color: var(--ink); font-weight: 500; }
-.grad { background: linear-gradient(100deg, var(--o), #ff8fb0 30%, var(--a) 65%, var(--g)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-
-/* nav */
-.nav { position: sticky; top: 0; z-index: 20; background: #050506f0; transform: translateZ(0); border-bottom: 1px solid var(--line); }
-.nav .wrap { height: 56px; display: flex; align-items: center; gap: 28px; font-size: 14px; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -.01em; font-size: 16px; }
-.brand img { width: 26px; height: 26px; }
-.nav .links { display: flex; gap: 24px; color: var(--mute); margin-left: auto; }
-.nav .links a:hover { color: var(--ink); }
-.btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 980px; background: var(--ink); color: #000; font-weight: 500; padding: 7px 15px; font-size: 14px; transition: transform .2s var(--ease), background .2s; white-space: nowrap; }
-.btn:hover { transform: translateY(-1px); background: #fff; }
-.btn.lg { font-size: 17px; padding: 14px 26px; }
-.btn svg { width: 18px; height: 18px; }
-.ghost { color: var(--a); font-size: 17px; }
-.ghost:hover { text-decoration: underline; }
-
-/* hero */
-.hero { padding: 104px 0 0; text-align: center; position: relative; isolation: isolate; }
-.hero::before { content: ""; position: absolute; left: 50%; top: -120px; width: min(1100px, 140vw); height: 720px; translate: -50% 0; z-index: -1;
-  background: radial-gradient(closest-side at 30% 50%, #f2a65a22, transparent), radial-gradient(closest-side at 70% 45%, #7c9cff2e, transparent), radial-gradient(closest-side at 50% 70%, #3ddc8418, transparent); }
-.hero .logo { width: 92px; height: 92px; margin: 0 auto 28px; display: block; filter: drop-shadow(0 20px 40px #7c9cff40); }
-.hero .lede { max-width: 700px; margin: 24px auto 0; }
-.cta { display: flex; gap: 26px; align-items: center; justify-content: center; margin-top: 36px; flex-wrap: wrap; }
-.meta { color: var(--dim); font-size: 13px; margin-top: 16px; }
-.works { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 28px; }
-.works span { font-size: 13px; color: var(--mute); border: 1px solid var(--line); border-radius: 99px; padding: 5px 12px; display: inline-flex; gap: 7px; align-items: center; }
-.works i { width: 7px; height: 7px; border-radius: 50%; }
-
-/* the window */
-.stage { margin: 72px auto 0; perspective: 1800px; }
-.win { width: min(1040px, 100%); margin: 0 auto; border-radius: 16px; overflow: hidden; background: #0a0a0d; text-align: left;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 11%, transparent), 0 50px 120px -30px #000, 0 30px 120px -60px var(--a); }
-.js .win { transform: rotateX(12deg) translateY(20px) scale(.96); opacity: .4; transform-origin: 50% 0; transition: transform 1.6s var(--ease), opacity 1.2s var(--ease); }
-.js .win.in { transform: none; opacity: 1; }
-.bar { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #141417; border-bottom: 1px solid color-mix(in srgb, var(--ink) 6%, transparent); font-size: 12px; color: var(--mute); }
-.bar > i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; } .bar > i:nth-child(2) { background: #febc2e; } .bar > i:nth-child(3) { background: #28c840; }
-.bar .t { margin-left: 14px; color: var(--ink); font-weight: 500; }
-.bar .sp { flex: 1; }
-.ring { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
-.ring svg { width: 18px; height: 18px; transform: rotate(-90deg); }
-.ring circle { fill: none; stroke-width: 4; stroke: color-mix(in srgb, var(--ink) 11%, transparent); }
-.ring .fg { stroke: var(--c, var(--a)); stroke-linecap: round; stroke-dasharray: 94.25; stroke-dashoffset: calc(94.25 * (1 - var(--v, 0))); transition: stroke-dashoffset 1.6s var(--ease); }
-.app { display: grid; grid-template-columns: 230px 1fr 1fr; height: 470px; font-size: 12.5px; }
-.side { border-right: 1px solid color-mix(in srgb, var(--ink) 6%, transparent); padding: 14px 10px; background: var(--pop); display: flex; flex-direction: column; gap: 3px; }
-.side small { color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; padding: 4px 9px 7px; }
-.chat { display: grid; grid-template-columns: 14px 1fr; padding: 8px 9px; border-radius: 9px; }
-.chat.on { background: color-mix(in srgb, var(--ink) 5%, transparent); }
-.chat b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat em { grid-column: 2; font-style: normal; color: var(--dim); font-size: 11px; }
-.dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; background: var(--dim); }
-.dot.run { background: var(--g); animation: breathe 2.4s ease-in-out infinite; }
-.dot.need { background: var(--o); animation: breathe 1.4s ease-in-out infinite; }
-.dot.q { background: var(--a); }
-@keyframes breathe { 50% { opacity: .4; } }
-.pane { position: relative; display: flex; flex-direction: column; min-width: 0; border-right: 1px solid color-mix(in srgb, var(--ink) 5%, transparent); }
-.pane:last-child { border-right: 0; }
-.ph { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid color-mix(in srgb, var(--ink) 5%, transparent); color: var(--mute); font-size: 11.5px; }
-.ph b { color: var(--ink); font-weight: 500; }
-.ph .tag { margin-left: auto; font-size: 10.5px; padding: 2px 8px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 5%, transparent); }
-.term { flex: 1; padding: 14px 16px; font: 11.5px/1.7 var(--fm); color: var(--mute); overflow: hidden; transition: opacity .5s ease; }
-.term span { display: block; white-space: pre; opacity: 0; transform: translateY(3px); transition: opacity .35s ease, transform .35s ease; }
-.term span.on { opacity: 1; transform: none; }
-.term.fade { opacity: 0; }
-.term .ok { color: var(--g); } .term .me { color: var(--a); } .term .w { color: var(--o); }
-.ask { position: absolute; left: 14px; right: 14px; bottom: 14px; padding: 13px 14px; border-radius: 14px; background: #18181d; border: 1px solid #f2a65a55;
-  box-shadow: 0 12px 30px #0009; display: grid; gap: 8px; opacity: 0; transform: translateY(14px); transition: opacity .5s var(--ease), transform .5s var(--ease); will-change: transform, opacity; }
-.ask.show { opacity: 1; transform: none; }
-.ask code { font-size: 11.5px; color: var(--code); background: color-mix(in srgb, var(--ink) 4%, transparent); padding: 6px 9px; border-radius: 7px; }
-.ask .row { display: flex; gap: 6px; justify-content: flex-end; }
-.ask .row i { font-style: normal; padding: 4px 13px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 7%, transparent); transition: transform .2s ease; }
-.ask .row i.ok { background: var(--a); color: var(--a-ink); }
-.ask.tap .row i.ok { transform: scale(.9); }
-
-/* features */
-.feat { display: grid; grid-template-columns: 1fr 1.1fr; gap: 72px; align-items: center; }
-.feat.flip > :first-child { order: 2; }
-.copy p { color: var(--mute); font-size: 19px; line-height: 1.45; margin-top: 18px; letter-spacing: -.01em; }
-.copy ul { list-style: none; margin-top: 22px; display: grid; gap: 10px; color: var(--mute); font-size: 16px; }
-.copy li { padding-left: 26px; position: relative; }
-.copy li::before { content: ""; position: absolute; left: 2px; top: 8px; width: 12px; height: 7px; border-left: 2px solid var(--a); border-bottom: 2px solid var(--a); transform: rotate(-45deg); }
-.vis { background: linear-gradient(160deg, #111116, #08080a); border: 1px solid var(--line); border-radius: 28px; min-height: 380px; display: grid; place-items: center; padding: 28px; position: relative; overflow: hidden; }
-.vis::before { content: ""; position: absolute; inset: auto -20% -40% -20%; height: 70%; background: radial-gradient(closest-side, var(--glow), transparent); }
-.vis > * { position: relative; }
-
-/* menu bar dropdown */
-.menu { width: min(340px, 100%); background: #1c1c21f2; border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent); border-radius: 14px; padding: 8px; box-shadow: 0 30px 60px #000a; font-size: 13px; }
-.menu .mh { display: flex; justify-content: space-between; padding: 6px 8px 10px; color: var(--mute); font-size: 12px; }
-.acct { padding: 10px 8px; border-radius: 9px; display: grid; gap: 8px; }
-.acct + .acct { border-top: 1px solid color-mix(in srgb, var(--ink) 5%, transparent); }
-.acct .top { display: flex; justify-content: space-between; } .acct .top b { font-weight: 500; } .acct .top span { color: var(--dim); font-size: 12px; }
-.meter { display: grid; grid-template-columns: 56px 1fr 38px; gap: 10px; align-items: center; color: var(--mute); font-size: 11.5px; }
-.meter i { height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
-.meter i::after { content: ""; display: block; height: 100%; width: var(--v); border-radius: inherit; background: var(--c, var(--a)); transform: scaleX(0); transform-origin: left; transition: transform 1.4s var(--ease) var(--d, .2s); }
-.in .meter i::after { transform: none; }
-.meter b { color: var(--ink); font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
-.menu .move { margin: 6px 8px 4px; padding: 8px 10px; border-radius: 8px; background: #7c9cff1c; color: var(--a); font-size: 12px; }
-
-/* timeline */
-.tl { width: min(380px, 100%); border-left: 2px solid color-mix(in srgb, var(--ink) 10%, transparent); padding-left: 26px; display: grid; }
-.tl div { position: relative; padding: 13px 0; display: flex; gap: 16px; font-size: 15px; color: var(--mute); opacity: 0; transform: translateY(10px); transition: opacity .7s ease, transform .7s ease; }
-.tl div:nth-child(2) { transition-delay: .25s; } .tl div:nth-child(3) { transition-delay: .5s; } .tl div:nth-child(4) { transition-delay: .75s; } .tl div:nth-child(5) { transition-delay: 1s; }
-.in .tl div { opacity: 1; transform: none; }
-.tl div::before { content: ""; position: absolute; left: -33px; top: 19px; width: 12px; height: 12px; border-radius: 50%; background: #111; border: 2px solid color-mix(in srgb, var(--ink) 22%, transparent); }
-.tl div.a::before { border-color: var(--a); background: #7c9cff33; } .tl div.r::before { border-color: var(--r); }
-.tl em { font-style: normal; color: var(--dim); width: 46px; font-variant-numeric: tabular-nums; flex: none; }
-.tl .a span { color: var(--a); }
-
-/* approvals list */
-.asks { width: min(360px, 100%); display: grid; gap: 10px; }
-.asks .ask { position: static; opacity: 1; transform: none; }
-.asks .ask small { color: var(--dim); font-size: 11.5px; }
-.asks .ask:nth-child(2) { border-color: color-mix(in srgb, var(--ink) 10%, transparent); opacity: .75; }
-
-/* review */
-.diff { width: min(460px, 100%); border-radius: 14px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent); background: var(--pop); font: 12px/1.75 var(--fm); }
-.diff .dh { display: flex; justify-content: space-between; padding: 9px 14px; background: var(--fill); color: var(--mute); font-family: var(--ft); font-size: 12px; }
-.diff .ln { padding: 0 14px; white-space: pre; overflow: hidden; color: var(--mute); }
-.diff .add { background: #3ddc8414; color: var(--add); } .diff .del { background: #ff7a5914; color: var(--del); }
-.keys { display: flex; gap: 10px; justify-content: center; padding: 14px; border-top: 1px solid color-mix(in srgb, var(--ink) 6%, transparent); font-family: var(--ft); font-size: 12px; color: var(--mute); flex-wrap: wrap; }
-.keys kbd { font: 500 12px var(--ft); border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent); border-bottom-width: 2px; border-radius: 6px; padding: 2px 8px; color: var(--ink); margin-right: 6px; }
-
-/* lean */
-.lean { width: min(400px, 100%); display: grid; gap: 22px; }
-.lean .row { display: grid; gap: 8px; } .lean .row div { display: flex; justify-content: space-between; color: var(--mute); font-size: 14px; } .lean .row b { color: var(--ink); font-weight: 500; }
-.lean i { height: 14px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 6%, transparent); overflow: hidden; display: block; }
-.lean i::after { content: ""; display: block; height: 100%; width: var(--v); background: var(--c, var(--a)); border-radius: inherit; transform: scaleX(0); transform-origin: left; transition: transform 1.6s var(--ease) var(--d, .2s); }
-.in .lean i::after { transform: none; }
-.lean p { color: var(--dim); font-size: 12.5px; }
-
-/* phone */
-.phone { width: 230px; aspect-ratio: 9 / 19; border-radius: 40px; padding: 9px; background: linear-gradient(145deg, #3a3a3c, #1c1c1e 40%, #2c2c2e); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent) inset, 0 40px 80px -20px #000; }
-.phone .s { height: 100%; border-radius: 32px; background: #0b0b0e; padding: 44px 14px 14px; display: grid; align-content: start; gap: 10px; font-size: 12px; position: relative; }
-.phone .s::before { content: ""; position: absolute; top: 10px; left: 50%; translate: -50% 0; width: 70px; height: 20px; border-radius: 12px; background: #000; }
-.phone .s > b { font-size: 18px; letter-spacing: -.02em; }
-.phone .card { background: #17171c; border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 12px; padding: 10px; display: grid; gap: 6px; }
-.phone .card small { color: var(--dim); }
-.phone .card code { font-size: 10.5px; color: var(--code); }
-.phone .card .row { display: flex; gap: 6px; } .phone .card .row i { flex: 1; text-align: center; font-style: normal; padding: 6px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 7%, transparent); }
-.phone .card .row i.ok { background: var(--a); color: var(--a-ink); }
-.phone .note { color: var(--dim); font-size: 11px; display: flex; gap: 6px; align-items: center; }
-.phone .note .dot { margin: 0; }
-
-/* brain */
-.brainvis { min-height: 420px; padding: 0; background: radial-gradient(70% 80% at 50% 45%, #121a2e, #05070c); }
-.brainvis canvas { width: 100%; height: 420px; display: block; }
-.brainvis .bl { position: absolute; left: 16px; bottom: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
-.brainvis .bl span { font-size: 11.5px; color: var(--mute); background: #0c0e16cc; border: 1px solid var(--line); border-radius: 99px; padding: 3px 10px; display: inline-flex; gap: 6px; align-items: center; }
-.brainvis .bl i { width: 7px; height: 7px; border-radius: 50%; }
-.brainvis .btick { position: absolute; left: 16px; right: 16px; top: 14px; font-size: 12.5px; color: #e9ecf8; background: #0c0e16d9; border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; display: flex; gap: 7px; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; backdrop-filter: blur(8px); }
-.brainvis .btick i { width: 7px; height: 7px; border-radius: 50%; flex: none; box-shadow: 0 0 8px currentColor; }
-.brainvis .btick span { color: #c9d1ee; overflow: hidden; text-overflow: ellipsis; }
-.brainvis .btick.in { animation: btick .35s cubic-bezier(.2,.8,.2,1); }
-@keyframes btick { from { opacity: 0; transform: translateY(-4px); } }
-.looks { display: flex; gap: 8px; margin-top: 22px; flex-wrap: wrap; }
-.looks span { font-size: 13px; border: 1px solid var(--line); border-radius: 99px; padding: 5px 12px; color: var(--mute); }
-
-/* bento */
-.bento { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 56px; text-align: left; }
-.tile { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 26px 24px 28px; transition: border-color .3s, transform .4s var(--ease), opacity .9s var(--ease); }
-.tile:hover { border-color: color-mix(in srgb, var(--ink) 16%, transparent); }
-.tile .ic { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--glow); color: var(--a); margin-bottom: 18px; }
-.tile .ic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.tile p { color: var(--mute); font-size: 15px; margin-top: 6px; line-height: 1.45; }
-.tile code { font-size: 13px; }
-.tile.wide { grid-column: span 2; }
-
-/* privacy */
-.priv { display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: 1fr; gap: 1px; background: var(--line); border-radius: 26px; overflow: hidden; margin-top: 48px; text-align: left; }
-.priv div { background: var(--card); padding: 30px 26px; }
-.priv b { display: block; font-size: 19px; letter-spacing: -.02em; font-weight: 600; margin-bottom: 6px; }
-.priv span { color: var(--mute); font-size: 15px; }
-
-/* install */
-.steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 48px; counter-reset: s; text-align: left; }
-.steps li { list-style: none; counter-increment: s; background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 24px 22px; color: var(--mute); font-size: 15px; min-width: 0; }
-.steps li::before { content: counter(s); display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--glow); color: var(--a); font-weight: 600; font-size: 14px; margin-bottom: 16px; }
-.steps b { color: var(--ink); font-weight: 500; display: block; margin-bottom: 4px; }
-.steps pre { margin-top: 10px; background: #000; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; font-size: 11.5px; color: var(--ink); overflow-x: auto; }
-.req { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 24px; justify-content: center; }
-.req span { font-size: 13.5px; color: var(--mute); border: 1px solid var(--line); border-radius: 99px; padding: 6px 14px; }
-
-/* faq */
-.faq { max-width: 760px; margin: 48px auto 0; }
-.faq details { border-bottom: 1px solid var(--line); }
-.faq summary { cursor: pointer; list-style: none; padding: 22px 0; font-size: 18px; font-weight: 500; letter-spacing: -.01em; display: flex; justify-content: space-between; gap: 20px; }
-.faq summary::-webkit-details-marker { display: none; }
-.faq summary::after { content: "+"; color: var(--mute); font-weight: 300; font-size: 24px; line-height: 1; transition: transform .3s var(--ease); }
-.faq details[open] summary::after { transform: rotate(45deg); }
-.faq p { color: var(--mute); padding: 0 0 22px; font-size: 16px; max-width: 640px; }
-.faq code { font-size: 13px; background: color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 5px; padding: 1px 6px; color: var(--ink); }
-
-.close { text-align: center; padding: 140px 0 130px; }
-.close img { width: 76px; height: 76px; margin: 0 auto 26px; display: block; }
-footer { border-top: 1px solid var(--line); padding: 24px 0 44px; color: var(--dim); font-size: 12.5px; }
-footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-footer a:hover { color: var(--ink); }
-.center { text-align: center; }
-.center .lede { max-width: 640px; margin: 18px auto 0; }
-
-/* reveal: opacity and transform only, once */
-.js .rv { opacity: 0; transform: translateY(24px); transition: opacity .9s var(--ease), transform .9s var(--ease); transition-delay: var(--d, 0s); }
-.js .rv.in { opacity: 1; transform: none; }
-
-@media (max-width: 980px) {
-  .nav .links { gap: 16px; } .nav .links a:nth-child(n+6) { display: none; }   /* keep Download on screen */
-}
-@media (max-width: 760px) { .nav .links { display: none; } .nav .btn { margin-left: auto; } }
-@media (max-width: 900px) {
-  .app { grid-template-columns: 1fr; height: 440px; } .side, .pane.two { display: none; }
-  .feat, .feat.flip { grid-template-columns: 1fr; gap: 36px; } .feat.flip > :first-child { order: 0; }
-  .bento { grid-template-columns: 1fr 1fr; } .tile.wide { grid-column: auto; } .steps { grid-template-columns: 1fr 1fr; }
-}
-@media (max-width: 620px) {
-  section { padding: 84px 0; } .hero { padding-top: 64px; } .stage { margin-top: 48px; }
-  .nav .links { display: none; } .nav .btn { margin-left: auto; }
-  .app { height: 420px; } .bar .t { display: none; } .ring > span { font-size: 11px; }
-  .term { font-size: 10.5px; padding: 12px; } .term span { white-space: pre-wrap; }
-  .bento, .steps, .priv { grid-template-columns: 1fr; } .tile.wide { grid-column: auto; }
-  .vis { min-height: 320px; padding: 22px 16px; border-radius: 22px; }
-  .copy p { font-size: 17px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
-  .js .rv, .js .win, .term span, .tl div { opacity: 1; transform: none; }
-}
-html, body { overflow-x: clip; }
-
-/* agents + compare sections */
-.runs { width: min(460px, 100%); display: grid; gap: 10px; }
-.runs .run { display: flex; align-items: center; gap: 12px; background: #16161bf2; border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); border-radius: 14px; padding: 13px 14px; font-size: 14px; box-shadow: 0 18px 40px #0008; }
-.runs .run .d { width: 8px; height: 8px; border-radius: 50%; background: var(--g); box-shadow: 0 0 12px var(--g); flex: none; }
-.runs .run .d.w { background: var(--o); box-shadow: 0 0 12px var(--o); animation: pulse 1.6s ease-in-out infinite; }
-.runs .run b { font-weight: 600; }
-.runs .run small { color: var(--mute); font-size: 12px; display: block; margin-top: 2px; }
-.runs .run .r { margin-left: auto; display: flex; gap: 6px; }
-.runs .run .r span { font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); color: var(--ink); }
-.runs .run .r span.p { background: var(--ink); color: var(--a-ink); border-color: var(--ink); font-weight: 600; }
-@keyframes pulse { 50% { opacity: .45; } }
-.lanes { width: min(480px, 100%); display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.lane { background: #16161bf2; border: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); border-radius: 14px; padding: 14px; font-size: 13px; display: grid; gap: 8px; }
-.lane.win { border-color: var(--g); box-shadow: 0 0 0 1px var(--g), 0 20px 50px #3ddc8422; }
-.lane .h { display: flex; justify-content: space-between; font-weight: 600; font-size: 14px; }
-.lane .t { color: var(--mute); }
-.lane .ok { color: var(--g); } .lane .no { color: var(--r); }
-.lane .bar { height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 7%, transparent); overflow: hidden; }
-.lane .bar i { display: block; height: 100%; width: var(--v); background: var(--c, var(--a)); border-radius: 3px; }
-.models { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
-.models span { font-size: 13px; color: var(--ink); border: 1px solid var(--line); border-radius: 99px; padding: 5px 12px; }
-
-/* Foldables (iPhone Duo / Fold, Galaxy Fold, Pixel Fold) */
-.wrap { width: min(1080px, 100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
-@media (max-width: 400px) {
-  .lanes { grid-template-columns: 1fr; } .run { flex-wrap: wrap; } .run .r { margin-left: 20px; }
-  h1 { word-break: break-word; } .models span { font-size: 12px; }
-}
-/* inner screen open: near-square, 600-900 wide */
-@media (min-width: 600px) and (max-width: 900px) and (min-aspect-ratio: 3/4) {
-  .feat, .feat.flip { grid-template-columns: 1fr 1fr; gap: 28px; } .feat.flip > :first-child { order: 2; }
-  .vis { min-height: 300px; padding: 20px; } .copy h2 { font-size: clamp(28px, 4.4vw, 40px); }
-}
-/* open across the hinge, side by side: copy on one screen, picture on the other */
-@media (horizontal-viewport-segments: 2) {
-  .wrap { width: auto; margin: 0; padding: 0 16px; }
-  .feat, .feat.flip { grid-template-columns: env(viewport-segment-width 0 0, 1fr) env(viewport-segment-width 1 0, 1fr);
-    column-gap: calc(env(viewport-segment-left 1 0, 0px) - env(viewport-segment-right 0 0, 0px) + 32px); }
-  .feat.flip > :first-child { order: 0; }
-}
-/* half-open like a laptop: keep sections off the fold */
-@media (vertical-viewport-segments: 2) {
-  .nav { position: static; }
-  section { scroll-margin-top: 0; padding-block: max(48px, calc(env(viewport-segment-top 0 1, 0px) - env(viewport-segment-bottom 0 0, 0px) + 32px)); }
-}
-
-/* Make it yours: one preview that switches between the Customize styles. */
-.looks { display: grid; gap: 22px; margin-top: 40px; }
-.lk-pick { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.lk-pick button { font: inherit; font-size: 14px; color: var(--mute); background: var(--card2); border: 1px solid var(--line); border-radius: 999px; padding: 8px 16px; cursor: pointer; transition: color .2s, background .2s, border-color .2s; }
-.lk-pick button:hover { color: var(--ink); }
-.lk-pick button[aria-pressed="true"] { color: var(--a-ink); background: var(--a); border-color: transparent; }
-.lk { --bg: #0b0b0c; --sd: #111114; --cd: #16161a; --ln: #ffffff14; --t1: #e7e7ea; --t2: #8a8a92; --ac: #7c9cff; --rd: 10px; --ft: -apple-system, system-ui, sans-serif;
-  max-width: 860px; margin: 0 auto; width: 100%; aspect-ratio: 16 / 7.6; display: grid; grid-template-columns: 30% 1fr; text-align: left; font: 13px/1.45 var(--ft); color: var(--t1); background: var(--bg); border: 1px solid var(--ln); border-radius: 18px; overflow: hidden; box-shadow: 0 40px 100px -30px #000; transition: background .45s var(--ease), color .45s var(--ease); }
-.lk * { transition: background .45s var(--ease), color .45s var(--ease), border-color .45s var(--ease), border-radius .45s var(--ease); }
-.lk-side { background: var(--sd); border-right: 1px solid var(--ln); padding: 30px 10px 12px; display: grid; align-content: start; gap: 3px; }
-.lk-side small { color: var(--t2); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; padding: 8px 10px 4px; }
-.lk-side span { border: 0; padding: 6px 10px; border-radius: var(--rd); color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lk-side span.on { background: color-mix(in srgb, var(--ac) 18%, transparent); color: var(--t1); }
-.lk-main { display: grid; grid-template-rows: auto 1fr; min-width: 0; }
-.lk-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--ln); color: var(--t2); font-size: 12px; }
-.lk-bar b { color: var(--t1); font-weight: 600; margin-right: auto; }
-.lk-bar i { font-style: normal; border: 1px solid var(--ln); border-radius: 999px; padding: 1px 8px; }
-.lk-body { padding: 18px; display: grid; gap: 12px; align-content: start; }
-.lk-row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px; }
-.lk-bars { display: grid; gap: 8px; align-content: start; }
-.lk-bars span { display: grid; grid-template-columns: 52px 1fr 34px; align-items: center; gap: 8px; color: var(--t2); font-size: 11px; }
-.lk-bars i { height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--t2) 22%, transparent); overflow: hidden; }
-.lk-bars i::before { content: ""; display: block; height: 100%; width: var(--w); background: var(--ac); border-radius: inherit; }
-.lk-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.lk-tile { background: var(--cd); border: 1px solid var(--ln); border-radius: var(--rd); padding: 12px; }
-.lk-tile small { color: var(--t2); font-size: 11px; display: block; }
-.lk-tile strong { font-size: 22px; letter-spacing: -.02em; }
-.lk-msg { background: var(--cd); border: 1px solid var(--ln); border-radius: var(--rd); padding: 12px 14px; color: var(--t1); }
-.lk-msg em { font-style: normal; color: var(--ac); font-weight: 600; }
-.lk-btn { justify-self: start; background: var(--ac); color: var(--on, #fff); border-radius: var(--rd); padding: 7px 14px; font-weight: 600; font-size: 12px; }
-/* Minimal: the Corral colours with the extras put away */
-.lk[data-l="minimal"] :is(.lk-side small, .lk-bar i, .lk-tiles, .lk-bars) { display: none; }
-.lk[data-l="minimal"] .lk-row { grid-template-columns: 1fr; } .lk[data-l="minimal"] .lk-body { align-content: center; padding: 18px 9% 60px; } .lk[data-l="minimal"] .lk-msg { font-size: 15px; padding: 18px 20px; }
-.lk[data-l="minimal"] :is(.lk-side, .lk-bar) { border-color: transparent; background: none; }
-/* Liquid Glass */
-.lk[data-l="glass"] { --bg: #0d0f16; --sd: #ffffff12; --cd: #ffffff10; --ln: #ffffff22; --ac: #0a84ff; --rd: 14px; --ft: -apple-system, "SF Pro Display", system-ui, sans-serif;
-  background: radial-gradient(60% 70% at 10% 0%, #3b5bdb88, transparent), radial-gradient(50% 60% at 100% 100%, #d6338488, transparent), radial-gradient(40% 50% at 60% 40%, #0ca67855, transparent), #0d0f16; }
-.lk[data-l="glass"] :is(.lk-side, .lk-tile, .lk-msg) { backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6); box-shadow: inset 0 1px 0 #ffffff26; }
-.lk[data-l="glasswhite"] { --bg: #f2f3f8; --sd: #ffffffa8; --cd: #ffffffb0; --ln: #0000001a; --t1: #1d1d1f; --t2: #6e6e73; --ac: #0a84ff; --rd: 14px; --ft: -apple-system, "SF Pro Display", system-ui, sans-serif;
-  background: radial-gradient(60% 70% at 10% 0%, #a5c8ff, transparent), radial-gradient(50% 60% at 100% 100%, #ffc2e2, transparent), radial-gradient(40% 50% at 60% 40%, #b8f0e4, transparent), #f2f3f8; }
-.lk[data-l="glasswhite"] :is(.lk-side, .lk-tile, .lk-msg) { backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6); box-shadow: inset 0 1px 0 #fff, 0 8px 24px -12px #0002; }
-/* Vintage */
-.lk[data-l="vintage"] { --bg: #f1e8d4; --sd: #e8dcc2; --cd: #f7f0df; --ln: #2b211855; --t1: #2b2118; --t2: #6e5d49; --ac: #a0522d; --rd: 3px; --ft: "American Typewriter", "Courier New", Georgia, serif; }
-.lk[data-l="vintage"] :is(.lk-tile, .lk-msg) { box-shadow: 3px 3px 0 #2b211833; }
-/* Windows 11 */
-.lk[data-l="win11"] { --bg: #202020; --sd: #1c1c1c; --cd: #2b2b2b; --ln: #ffffff12; --t1: #fff; --t2: #c5c5c5; --ac: #4cc2ff; --on: #000; --rd: 6px; --ft: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
-.lk[data-l="win11"] .lk-side span.on { background: #ffffff0f; box-shadow: inset 3px 0 0 var(--ac); }
-/* Windows 95 */
-.lk[data-l="win95"] { --bg: #008080; --sd: #c0c0c0; --cd: #c0c0c0; --ln: #808080; --t1: #000; --t2: #202020; --ac: #000080; --rd: 0; --ft: "MS Sans Serif", Tahoma, Geneva, sans-serif; }
-.lk[data-l="win95"] .lk-bar { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; border: 0; } .lk[data-l="win95"] .lk-bar b { color: #fff; } .lk[data-l="win95"] .lk-bar i { border-color: #ffffff66; }
-.lk[data-l="win95"] :is(.lk-tile, .lk-msg, .lk-btn) { box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #000, inset 2px 2px 0 #dfdfdf, inset -2px -2px 0 #808080; border: 0; }
-.lk[data-l="win95"] .lk-btn { background: #c0c0c0; color: #000; }
-.lk[data-l="win95"] .lk-side span.on { background: #000080; color: #fff; }
-/* Nokia */
-.lk[data-l="nokia"] { --bg: #c3d4a0; --sd: #b7c995; --cd: #c3d4a0; --ln: #1b2410; --t1: #1b2410; --t2: #3c4a2e; --ac: #1b2410; --on: #c3d4a0; --rd: 0; --ft: "Silkscreen", "Press Start 2P", ui-monospace, Menlo, monospace;
-  background: repeating-linear-gradient(0deg, #1b241008 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, #1b241008 0 1px, transparent 1px 3px), #c3d4a0; text-transform: uppercase; letter-spacing: .02em; }
-.lk[data-l="nokia"] :is(.lk-tile, .lk-msg) { border-width: 2px; }
-.lk[data-l="nokia"] .lk-side span.on { background: #1b2410; color: #c3d4a0; }
-.lk-note { color: var(--dim); font-size: 14px; }
-.lk span.lk-btn { color: var(--on, #fff); border-radius: var(--rd); }
-.lk[data-l="win95"] span.lk-btn { color: #000; }
-.lk .lk-side span { color: var(--t2); } .lk .lk-side span.on { color: var(--t1); }
-.lk[data-l="win95"] .lk-side span.on, .lk[data-l="nokia"] .lk-side span.on { color: var(--on, #fff); }
-.lk[data-l="nokia"] .lk-side span.on { color: #c3d4a0; }
-#looks .lede { max-width: 680px; margin: 18px auto 0; }
-@media (max-width: 640px) { .lk { grid-template-columns: 1fr; aspect-ratio: auto; } .lk-side { display: none; } .lk-tiles { grid-template-columns: repeat(2, 1fr); } .lk-row { grid-template-columns: 1fr; } }
-
-/* ---------- The site is Corral: wallpaper, glass sidebar, panes, status bar, ⌘K ---------- */
-body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: var(--wall); }
-body { background: var(--bg); font-family: var(--ft); font-size: 16px; }
-h1, h2, h3 { font-family: var(--fh, inherit); letter-spacing: var(--tr, -.032em); text-wrap: balance; }
-h1 { font-size: clamp(38px, 5vw, 70px); line-height: 1.04; }
-h2 { font-size: clamp(26px, 3.1vw, 40px); line-height: 1.1; }
-h3 { font-size: 16px; letter-spacing: -.01em; }
-.lede { font-size: clamp(17px, 1.5vw, 19px); line-height: 1.5; }
-section { padding: 14px 0; scroll-margin-top: 14px; }
-section[id] { scroll-margin-top: 14px; }
-section.center { padding: 72px 0 14px; }
-:is(a, button, summary):focus-visible { outline: 2px solid var(--a); outline-offset: 3px; border-radius: 8px; }
-
-/* sidebar */
-.dock { display: none; }
-.nav { background: var(--glass); backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5); }
-.nav .wrap { gap: 10px; }
-.kbtn { margin-left: auto; font: inherit; font-size: 14px; color: var(--ink); background: var(--fill); border: 1px solid var(--line); border-radius: var(--rs); padding: 7px 14px; cursor: pointer; }
-.nav .btn { margin-left: 0 !important; }
-.btn { background: var(--a); color: var(--a-ink); border-radius: var(--rs); font-weight: 600; box-shadow: var(--bsh, inset 0 1px 0 #ffffff40); }
-.btn:hover { background: color-mix(in srgb, var(--a) 88%, #fff); }
-.btn.lg { font-size: 16px; padding: 13px 22px; }
-.ghost { color: var(--ink); font-size: 16px; background: var(--fill); border: 1px solid var(--line); border-radius: var(--rs); padding: 12px 20px; }
-.ghost:hover { text-decoration: none; background: var(--fill2); }
-@media (min-width: 1120px) {
-  .nav { display: none; }
-  body { padding-left: 268px; padding-bottom: 34px; }
-  .dock { display: flex; flex-direction: column; position: fixed; z-index: 21; left: 12px; top: 12px; bottom: 46px; width: 244px; background: var(--glass); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); backdrop-filter: blur(24px) saturate(1.6); -webkit-backdrop-filter: blur(24px) saturate(1.6); overflow: hidden; }
-}
-.dk-brand { display: flex; align-items: center; gap: 10px; padding: 8px 16px 10px; font-weight: 600; font-size: 15px; } .dk-brand img { width: 24px; height: 24px; }
-.dk-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; scrollbar-width: none; } .dk-list::-webkit-scrollbar { display: none; }
-.dk-row { display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: var(--rs); font-size: 14px; color: var(--mute); }
-.dk-row:hover { background: var(--fill); color: var(--ink); }
-.dk-row.on { background: var(--sel); color: var(--on, var(--ink)); }
-.dk-foot { border-top: 1px solid var(--line); padding: 8px; display: grid; gap: 2px; }
-.dk-foot button, .dk-foot a:not(.btn) { all: unset; box-sizing: border-box; cursor: pointer; display: flex; justify-content: space-between; align-items: center; height: 30px; padding: 0 10px; border-radius: var(--rs); font-size: 13.5px; color: var(--mute); }
-.dk-foot button:hover, .dk-foot a:not(.btn):hover { background: var(--fill); color: var(--ink); }
-.dk-foot button:focus-visible, .dk-foot a:focus-visible { outline: 2px solid var(--a); }
-.dk-foot kbd { font: 500 11.5px var(--fm); color: var(--dim); }
-
-/* hero: the pen */
-.hero { display: grid; grid-template-columns: 1.12fr .88fr; gap: 24px; align-items: center; text-align: left; padding: 44px 0 0; min-height: min(720px, calc(100svh - 40px)); }
-.hero::before { display: none; }
-.hero .lede { margin: 20px 0 0; max-width: 520px; } .hero .cta { justify-content: flex-start; gap: 10px; margin-top: 28px; }
-.hero .meta { margin-top: 18px; }
-.meta a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
-.grad { background: none; -webkit-background-clip: initial; background-clip: initial; color: inherit; }
-.pen { position: relative; }
-.pen canvas { display: block; width: 100%; aspect-ratio: 1; cursor: pointer; touch-action: manipulation; }
-.penbar { display: flex; align-items: center; gap: 10px; min-height: 46px; margin: 4px auto 0; max-width: 360px; padding: 7px 8px 7px 14px; font-size: 13.5px; color: var(--mute); background: var(--pop); border: 1px solid var(--line); border-radius: var(--r2); }
-.penbar i { width: 8px; height: 8px; border-radius: 50%; background: var(--g); flex: none; } .penbar.need i { background: var(--o); }
-.penbar span { flex: 1; min-width: 0; } .penbar b { color: var(--ink); font-weight: 600; }
-.penbar button { font: 600 13px var(--ft); color: var(--a-ink); background: var(--a); border: 0; border-radius: var(--rs); padding: 7px 14px; cursor: pointer; visibility: hidden; } .penbar.need button { visibility: visible; }
-.penbar button:active, .btn:active, .ghost:active { transform: scale(.97); }
-
-/* panes */
-.stage { margin: 20px auto 14px; }
-.win { width: 100%; background: var(--pop); border-radius: var(--rl); box-shadow: 0 0 0 1px var(--line), var(--sh); }
-.js .win { transform: translateY(24px); }
-.bar { background: var(--fill); border-bottom-color: var(--line); } .side { background: transparent; border-right-color: var(--line); }
-.feat { background: var(--pane); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); grid-template-columns: 1fr 1.08fr; gap: 0; align-items: stretch; overflow: hidden; }
-.pane-h { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 18px; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--fill); border-bottom: 1px solid var(--line); }
-.pane-h .dot { margin: 0; } .pane-h span { font-weight: 400; color: var(--mute); margin-left: auto; }
-.copy { padding: 40px 36px 44px; align-self: center; }
-.copy p { font-size: 16.5px; line-height: 1.55; letter-spacing: 0; margin-top: 14px; } .copy ul { font-size: 15px; margin-top: 18px; }
-.vis { background: var(--well); border: 0; border-left: 1px solid var(--line); border-radius: 0; min-height: 400px; } .vis::before { display: none; }
-.brainvis { min-height: 440px; } .brainvis canvas { height: 100%; min-height: 440px; position: absolute; inset: 0; }
-.menu, .runs .run, .lane, .asks .ask, .diff, .ask { background: var(--pop); border-color: var(--line); box-shadow: var(--sh2); border-radius: var(--r2); }
-.lane.win { box-shadow: 0 0 0 1px var(--g); border-color: var(--g); transform: none; opacity: 1; width: auto; margin: 0; }
-.lane .bar { padding: 0; border: 0; }
-.runs .run .r span, .ask .row i, .keys kbd, .models span, .req span, .looks > span, .copy .looks span { border-radius: var(--rs); }
-.ask .row i.ok, .runs .run .r span.p { background: var(--a); color: var(--a-ink); border-color: transparent; }
-
-/* one list instead of a wall of cards */
-.bento, .priv, .steps { gap: 0; background: var(--pane); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); overflow: hidden; margin-top: 32px; }
-.tile, .priv div, .steps li { background: none; border: 0; border-radius: 0; box-shadow: 0 1px 0 var(--line), 1px 0 0 var(--line); padding: 20px 22px 22px; }
-.tile { display: grid; grid-template-columns: 22px 1fr; column-gap: 12px; align-content: start; } .tile p { grid-column: 2; font-size: 14.5px; margin-top: 4px; }
-.tile .ic { width: 22px; height: 22px; background: none; margin: -1px 0 0; } .tile .ic svg { width: 19px; height: 19px; }
-.tile.wide { grid-column: auto; } .tile:hover { background: var(--fill); }
-.priv b { font-size: 16px; letter-spacing: -.01em; } .steps pre { background: var(--well); }
-.steps li::before { background: var(--fill2); color: var(--ink); border-radius: var(--rs); }
-.faq { background: var(--pane); border: 1px solid var(--line); border-radius: var(--rl); box-shadow: var(--sh); margin-top: 28px; max-width: none; padding: 0 24px; } .faq details:last-child { border: 0; } .faq summary { font-size: 16.5px; padding: 18px 0; }
-#faq { padding-top: 72px; }
-.lk-pick button { border-radius: var(--rs); background: var(--fill); }
-.close { padding: 110px 0 90px; } .close .cta { justify-content: center; } footer { border-color: var(--line); }
-
-/* ⌘K */
-.pal { border: 1px solid var(--line); border-radius: var(--rl); background: var(--solid); color: var(--ink); box-shadow: 0 40px 100px -20px #000a; width: min(560px, calc(100vw - 32px)); padding: 0; margin: 12vh auto auto; overflow: hidden; }
-.pal::backdrop { background: #0007; }
-.pal[open] { animation: palin .18s var(--ease); } @keyframes palin { from { opacity: 0; transform: translateY(6px) scale(.985); } }
-.pal input { width: 100%; font: 400 17px var(--ft); color: var(--ink); background: none; border: 0; border-bottom: 1px solid var(--line); padding: 17px 20px; outline: 0; } .pal input::placeholder { color: var(--dim); }
-.pal ul { list-style: none; max-height: min(400px, 56vh); overflow-y: auto; padding: 8px; }
-.pal li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--rs); font-size: 15px; cursor: pointer; } .pal li span { color: var(--mute); font-size: 13px; }
-.pal li[aria-selected="true"] { background: var(--sel); color: var(--on, var(--ink)); } .pal li[aria-selected="true"] span { color: inherit; opacity: .75; } .pal p { padding: 18px 20px; color: var(--mute); }
-
-@media (max-width: 1119px) { section[id], .stage { scroll-margin-top: 70px; } .nav .links { display: none; } }
-@media (max-width: 900px) {
-  .hero { grid-template-columns: 1fr; padding-top: 40px; min-height: 0; } .pen { max-width: 420px; width: 100%; margin: 0 auto; }
-  .feat { grid-template-columns: 1fr; gap: 0; } .vis { border-left: 0; border-top: 1px solid var(--line); min-height: 320px; } .copy { padding: 28px 22px 30px; }
-}
-@media (max-width: 620px) { h1 { font-size: clamp(36px, 10.6vw, 48px); } .hero .cta > * { flex: 1 1 100%; justify-content: center; text-align: center; } .faq { padding: 0 18px; } .pane-h span { display: none; } }
-@media (min-width: 600px) and (max-width: 900px) and (min-aspect-ratio: 3/4) {
-  .hero { grid-template-columns: 1.1fr .9fr; } .hero h1 { font-size: clamp(34px, 5.6vw, 48px); }
-  .feat { grid-template-columns: 1fr 1fr; gap: 0; } .vis { border-top: 0; border-left: 1px solid var(--line); }
-}
-@media (horizontal-viewport-segments: 2) { .hero { grid-template-columns: env(viewport-segment-width 0 0, 1fr) env(viewport-segment-width 1 0, 1fr); } }
-@media (vertical-viewport-segments: 2) { .hero { min-height: 0; } }
-
-/* the seven looks, for the whole page */
-:root {
-  --ft: -apple-system, BlinkMacSystemFont, "SF Pro Text", Geist, system-ui, sans-serif; --fm: ui-monospace, "SF Mono", "Geist Mono", Menlo, monospace;
-  --bg: #0a0b11; --ink: #f2f3f7; --mute: #adb0bd; --dim: #8b8e9c; --line: #ffffff17; --a: #7c9cff; --a-ink: #070b1e;
-  --fill: #ffffff0b; --fill2: #ffffff16; --sel: #7c9cff2b; --glass: #14161fc2; --pane: #12141cb8; --pop: #171a23f0; --well: #07080d80; --solid: #171a23;
-  --code: #ffd28a; --add: #9df0c0; --del: #ffb4a0; --rl: 18px; --r2: 13px; --rs: 9px;
-  --sh: 0 24px 60px -34px #000, inset 0 1px 0 #ffffff12; --sh2: 0 16px 36px -18px #000c;
-  --wall: radial-gradient(52% 58% at 6% 0%, #2b3f8a80, transparent), radial-gradient(44% 52% at 100% 4%, #7a2a6c70, transparent), radial-gradient(60% 50% at 76% 106%, #0d6b6a70, transparent);
-}
-:root[data-l="minimal"] { --wall: none; --sh: none; }
-:root[data-l="glass"] { --bg: #05060a; --a: #3b9bff; --a-ink: #00132b; --sel: #3b9bff38; --glass: #ffffff14; --pane: #ffffff0f; --pop: #20232ee8; --line: #ffffff26; --rl: 26px; --r2: 18px; --rs: 99px;
-  --sh: 0 30px 70px -34px #000, inset 0 1px 0 #ffffff33;
-  --wall: radial-gradient(50% 60% at 8% 0%, #3b5bdba8, transparent), radial-gradient(46% 58% at 100% 20%, #d63384a0, transparent), radial-gradient(56% 56% at 55% 108%, #0ca678a0, transparent); }
-:root:is([data-l="glasswhite"], [data-l="vintage"], [data-l="win95"], [data-l="nokia"]) { color-scheme: light; --code: #7a4b00; --add: #0b6b3a; --del: #a32a12; --o: #b4600a; --g: #14804a; --b: #3355cc; --r: #b93a1c; }
-:root[data-l="glasswhite"] { --bg: #f2f3f8; --ink: #16171c; --mute: #4b4e5a; --dim: #62656f; --line: #0000001c; --a: #0066d6; --a-ink: #fff; --fill: #0000000a; --fill2: #00000014; --sel: #0066d622; --glass: #ffffffa6; --pane: #ffffffa0; --pop: #fffffff0; --well: #ffffff66; --solid: #fff; --rl: 26px; --r2: 18px; --rs: 99px;
-  --sh: 0 24px 60px -36px #2a3a6680, inset 0 1px 0 #fff; --sh2: 0 14px 30px -18px #2a3a6660;
-  --wall: radial-gradient(50% 60% at 8% 0%, #a5c8ff, transparent), radial-gradient(46% 58% at 100% 20%, #ffc2e2, transparent), radial-gradient(56% 56% at 55% 108%, #b8f0e4, transparent); }
-:root[data-l="vintage"] { --ft: "American Typewriter", "Courier New", Georgia, serif; --tr: -.02em; --bg: #f1e8d4; --ink: #2b2118; --mute: #5a4a38; --dim: #6b5a46; --line: #2b211845; --a: #96481f; --a-ink: #fff8ea; --fill: #2b21180d; --fill2: #2b21181c; --sel: #96481f26; --glass: #ebdfc6; --pane: #f7f0df; --pop: #fbf6ea; --well: #ebdfc6; --solid: #fbf6ea; --rl: 4px; --r2: 3px; --rs: 3px; --sh: 4px 4px 0 #2b211826; --sh2: 3px 3px 0 #2b211826; --bsh: 2px 2px 0 #2b211855; --wall: none; }
-:root[data-l="win11"] { --ft: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; --bg: #1b1b1d; --ink: #fff; --mute: #c8c8c8; --dim: #a0a0a0; --line: #ffffff14; --a: #4cc2ff; --a-ink: #00202f; --fill: #ffffff0a; --fill2: #ffffff17; --sel: #ffffff14; --glass: #202022e0; --pane: #262628; --pop: #2e2e31; --well: #1d1d1f; --solid: #2b2b2d; --rl: 8px; --r2: 7px; --rs: 5px; --sh: 0 8px 24px -14px #000; --sh2: 0 6px 16px -10px #000;
-  --wall: radial-gradient(60% 70% at 80% 110%, #0a4d8c90, transparent), radial-gradient(40% 40% at 10% 0%, #12395f80, transparent); }
-:root[data-l="win11"] .dk-row.on { box-shadow: inset 3px 0 0 var(--a); }
-:root[data-l="win95"] { --ft: "MS Sans Serif", Tahoma, Geneva, sans-serif; --tr: -.02em; --bg: #006e6e; --ink: #000; --mute: #222; --dim: #3c3c3c; --line: #808080; --a: #000080; --a-ink: #fff; --fill: #00000010; --fill2: #0000001c; --sel: #000080; --on: #fff; --glass: #c0c0c0; --pane: #c0c0c0; --pop: #d4d0c8; --well: #fff; --solid: #c0c0c0; --rl: 0px; --r2: 0px; --rs: 0px; --wall: none;
-  --bev: inset 1px 1px 0 #fff, inset -1px -1px 0 #000, inset 2px 2px 0 #dfdfdf, inset -2px -2px 0 #808080; --sh: var(--bev); --sh2: var(--bev); --bsh: var(--bev); }
-:root[data-l="win95"] .pane-h { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; margin: 3px 3px 0; height: 32px; padding: 0 10px; } :root[data-l="win95"] .pane-h span { color: #fff; }
-:root[data-l="win95"] .btn, :root[data-l="win95"] .ghost { background: #c0c0c0; color: #000; box-shadow: var(--bev); border: 0; }
-:root[data-l="win95"] :is(.hero, .center, .close, #faq) > :is(div:first-child, h2, .lede, .meta), :root[data-l="win95"] footer, :root[data-l="win95"] .hero :is(h1, .lede, .lede b, .meta), :root[data-l="win95"] .lk-note { color: #fff; }
-:root[data-l="nokia"] { --ft: Silkscreen, ui-monospace, Menlo, monospace; --fm: Silkscreen, ui-monospace, monospace; --tr: -.04em; --bg: #c3d4a0; --ink: #1b2410; --mute: #2c3a1c; --dim: #36452a; --line: #1b2410; --a: #1b2410; --a-ink: #c3d4a0; --fill: #1b241012; --fill2: #1b241024; --sel: #1b2410; --on: #c3d4a0; --glass: #b7c995; --pane: #c3d4a0; --pop: #cbdba9; --well: #b7c995; --solid: #c3d4a0; --rl: 0px; --r2: 0px; --rs: 0px; --sh: none; --sh2: none; --bsh: none; --code: #1b2410; --add: #1b2410; --del: #1b2410; --o: #1b2410; --g: #1b2410; --b: #1b2410; --r: #1b2410;
-  --wall: repeating-linear-gradient(0deg, #1b24100a 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, #1b24100a 0 1px, transparent 1px 3px); }
-:root[data-l="nokia"] :is(.lede, .copy p, .copy ul, .tile p, .priv span, .faq p, .steps li) { font-size: 14px; letter-spacing: -.02em; } :root[data-l="nokia"] h1 { font-size: clamp(30px, 4vw, 54px); }
-:root[data-l="win95"] .dk-row.on :is(i, em), :root[data-l="nokia"] .dk-row.on :is(i, em) { color: inherit; }
-/* the graph and the phone keep their own dark screens in every look */
-.brainvis, .phone { --ink: #f2f3f7; --mute: #adb0bd; --dim: #8b8e9c; --line: #ffffff17; --a: #7c9cff; --a-ink: #070b1e; --o: #f2a65a; --g: #3ddc84; --code: #ffd28a; color: var(--ink); }
-.brainvis { background: radial-gradient(70% 80% at 50% 45%, #121a2e, #05070c); }
-.hero .rv, .js .hero .rv { opacity: 1; transform: none; } .js .win { opacity: 1; transform: none; }
-.copy .looks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
-.lk .lk-bars span { border: 0; padding: 0; border-radius: 0; }
-.steps pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-@media (max-width: 400px) { .runs .run { flex-wrap: wrap; } .runs .run .r { margin-left: 20px; } }
-:root[data-l="win95"] h1 { font-size: clamp(32px, 4.2vw, 58px); } :root[data-l="win95"] .pen { --ink: #fff; --mute: #fff; --a: #b9c6ff; --b: #8fd3ff; --o: #ffc27a; --g: #8df0b4; } :root[data-l="win95"] .penbar { --ink: #000; --mute: #222; --a: #000080; --o: #b4600a; --g: #14804a; }
-:root[data-l="nokia"] .meter { grid-template-columns: 74px 1fr 42px; } .meter span { white-space: nowrap; }
-
-/* ---------- calmer: one column of words and pictures, no boxes around boxes ---------- */
-:root { --wall: radial-gradient(60% 55% at 78% 0%, #2b3f8a3d, transparent); }
-@media (min-width: 1120px) {
-  body { padding-left: 220px; padding-bottom: 0; }
-  .dock { left: 0; top: 0; bottom: 0; width: 220px; padding: 22px 12px 14px; background: none; border: 0; border-radius: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
-}
-.dk-brand { padding: 0 10px 22px; } .dk-list { padding: 0; } .dk-foot { border: 0; padding: 0; }
-.dk-row.on { background: none; color: var(--ink); font-weight: 600; }
-.nav { background: color-mix(in srgb, var(--bg) 82%, transparent); }
-.hero { padding-top: 0; min-height: min(700px, 92svh); } .hero .lede { max-width: 440px; }
-.penbar { background: none; border-color: transparent; justify-content: center; } .penbar.need { background: var(--pop); border-color: var(--line); } .penbar:not(.need) button { display: none; } .penbar:not(.need) span { flex: none; }
-.stage { margin: 0 auto; } .win { box-shadow: 0 0 0 1px var(--line); }
-section, section.center { padding: 84px 0 0; } section.wrap { padding-top: 84px; } .stage + section { padding-top: 110px; }
-.feat { background: none; border: 0; border-radius: 0; box-shadow: none; overflow: visible; grid-template-columns: 1fr 1.1fr; gap: 56px; align-items: center; }
-.copy { padding: 0; } .copy p { color: var(--mute); max-width: 420px; }
-.vis { background: none; border: 0; min-height: 0; padding: 24px 0; overflow: visible; }
-.brainvis { background: radial-gradient(70% 80% at 50% 45%, #121a2e, #05070c); border-radius: var(--rl); overflow: hidden; min-height: 420px; }
-.menu, .runs .run, .lane { box-shadow: none; }
-.lede { color: var(--mute); }
-.rest { display: grid; grid-template-columns: repeat(3, 1fr); gap: 34px 40px; margin-top: 40px; text-align: left; }
-.rest dt { font-weight: 600; } .rest dd { margin: 4px 0 0; color: var(--mute); font-size: 15px; line-height: 1.5; }
-.steps { background: none; border: 0; box-shadow: none; border-radius: 0; overflow: visible; gap: 40px; grid-template-columns: repeat(3, 1fr); text-align: left; }
-.steps li { box-shadow: none; padding: 0; } .steps li::before { background: none; color: var(--dim); width: auto; height: auto; justify-content: flex-start; }
-.faq { background: none; border: 0; box-shadow: none; border-radius: 0; padding: 0; max-width: 720px; margin-inline: auto; } .faq details { border-color: var(--line); }
-#faq { padding-top: 84px; } .close { padding: 130px 0 110px; }
-@media (max-width: 1119px) { .hero { padding-top: 24px; } }
-@media (max-width: 900px) { .feat { grid-template-columns: 1fr; gap: 20px; } .copy { padding: 0; } .vis { border: 0; min-height: 0; } .brainvis { min-height: 340px; } .rest { grid-template-columns: 1fr 1fr; gap: 26px; } .steps { grid-template-columns: 1fr; gap: 26px; } section.wrap { padding-top: 64px; } }
-@media (max-width: 520px) { .rest { grid-template-columns: 1fr; gap: 20px; } }
-@media (min-width: 600px) and (max-width: 900px) and (min-aspect-ratio: 3/4) { .feat { grid-template-columns: 1fr 1fr; gap: 32px; } .vis { border: 0; } }
-/* Windows 95 without windows would be wrong */
-:root[data-l="win95"] .penbar:not(.need) { --mute: #fff; --g: #8df0b4; }
-:root[data-l="win95"] :is(.feat, .rest, .steps, .faq) { background: var(--pane); box-shadow: var(--bev); padding: 28px; }
-@media (min-width: 1120px) { :root[data-l="win95"] .dock { background: var(--glass); box-shadow: var(--bev); } }
-</style>
-<script>document.documentElement.classList.add('js');</script>
-<script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};</script>
-<script defer src="/_vercel/insights/script.js"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@70..100,700..800&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<aside class="dock" aria-label="Sections">
-  <a class="dk-brand" href="#top"><img src="icon.png" alt="">Corral</a>
-  <nav class="dk-list">
-    <a class="dk-row" href="#stage">The app</a><a class="dk-row" href="#limits">Limits</a><a class="dk-row" href="#agents">Agents</a><a class="dk-row" href="#compare">Compare</a><a class="dk-row" href="#approvals">Approvals</a><a class="dk-row" href="#brain">Brain</a><a class="dk-row" href="#looks">Customize</a><a class="dk-row" href="#more">Everything else</a><a class="dk-row" href="#install">Install</a><a class="dk-row" href="#faq">Questions</a>
-  </nav>
-  <div class="dk-foot"><button type="button" data-pal>Jump to<kbd>⌘K</kbd></button><a href="https://github.com/ishanmalu/corral">GitHub</a></div>
-</aside>
-<nav class="nav"><div class="wrap">
-  <a class="brand" href="#top"><img src="icon.png" alt="">Corral</a>
-  <button class="kbtn" type="button" data-pal>Menu</button>
+<a class="skip" href="#main">Skip to content</a>
+<nav class="nav" aria-label="Main">
+  <a class="brand" href="#top"><img src="icon.png" alt="" width="28" height="28">Corral</a>
+  <div class="clock" aria-hidden="true">
+    <svg viewBox="0 0 64 24"><path d="M4 21 A28 22 0 0 1 60 21"/><circle r="4.5" cx="4" cy="21"/></svg><span>07:00</span>
+  </div>
+  <div class="links"><a href="#app">The app</a><a href="#limits">Limits</a><a href="#phone">iPhone</a><a href="#night">Night shift</a><a href="https://github.com/ishanmalu/corral">GitHub</a></div>
   <a class="btn" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download>Download</a>
-</div></nav>
+</nav>
 
-<main id="top">
-  <header class="hero wrap">
-    <div>
-    <h1 class="rv" style="--d:.06s">All your agents.<br><span class="grad">Finally in one pen.</span></h1>
-    <p class="lede rv" style="--d:.12s">Claude Code, Codex, Gemini and any other model, across every account you have, in one Mac app.</p>
-    <div class="cta rv" style="--d:.18s">
-      <a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>Download for Mac</a>
-      <a class="ghost" href="#stage">See what it does</a>
-    </div>
-    <p class="meta rv" style="--d:.22s">Free and <a href="https://github.com/ishanmalu/corral">open source</a> · macOS 14 or later · <a href="https://github.com/ishanmalu/corral/releases/latest">new in 0.4.2</a></p>
-    </div>
-    <div class="pen rv" style="--d:.1s">
-      <canvas id="pen" role="img" aria-label="Coding agents walking into one open pen"></canvas>
-      <div class="penbar"><i></i><span>Rounding them up</span><button type="button">Allow</button></div>
-    </div>
-  </header>
-
-  <div class="stage wrap" id="stage">
-    <div class="win" id="win">
-      <div class="bar"><i></i><i></i><i></i><span class="t">Corral</span><span class="sp"></span>
-        <span class="ring"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/><circle class="fg" cx="18" cy="18" r="15"/></svg><span>Work 62%</span></span>
-        <span class="ring" style="--c:var(--g)"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15"/><circle class="fg" cx="18" cy="18" r="15"/></svg><span>Personal 23%</span></span>
-      </div>
-      <div class="app">
-        <aside class="side">
-          <small>Chats</small>
-          <div class="chat on"><i class="dot run"></i><b>api · fix auth tests</b><em>Claude · Work</em></div>
-          <div class="chat"><i class="dot run"></i><b>app · refactor store</b><em>Codex</em></div>
-          <div class="chat"><i class="dot need"></i><b>site · new pricing</b><em>Claude · Personal · needs you</em></div>
-          <div class="chat"><i class="dot q"></i><b>docs · release notes</b><em>Queued · continues 03:00</em></div>
-          <div class="chat"><i class="dot"></i><b>ci · flaky e2e</b><em>Done · 3 commits</em></div>
-        </aside>
-        <div class="pane">
-          <div class="ph"><b>api · fix auth tests</b><span>Claude</span><span class="tag">Work</span></div>
-          <div class="term" data-term="$ claude
-› Fix the failing auth tests and commit.
-● Read tests/auth.test.ts
-● Bash  bun test      3 failing
-● Edit  src/session.ts  +12 −4
-● Bash  bun test      48 passed
-● Commit  fix token refresh race
-✓ Done · 41k tokens · 2m 14s"></div>
-          <div class="ask" data-ask><b>site · new pricing wants to run</b><code>npm run build</code><div class="row"><i>Deny</i><i class="ok">Allow</i></div></div>
-        </div>
-        <div class="pane two">
-          <div class="ph"><b>app · refactor store</b><span>Codex</span><span class="tag">Personal</span></div>
-          <div class="term" data-term="$ codex
-› Split the store into slices, keep the API.
-• Reading src/store/index.ts
-• Writing src/store/chats.ts
-• Writing src/store/accounts.ts
-• Running tsc --noEmit   ok
-• Running vitest        112 passed
-✓ Ready for review · 6 files"></div>
-        </div>
+<main id="main">
+<header class="hero" id="top" data-t="morning" data-clock="07:00">
+  <div class="wrap">
+    <h1>All your agents.<br>Finally in one pen.</h1>
+    <div class="under">
+      <p class="lede">Claude Code, Codex, Gemini and any other model, across every account you have, in one Mac app.</p>
+      <div class="cta">
+        <a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download>Download for Mac</a>
+        <p class="meta">Free and <a href="https://github.com/ishanmalu/corral">open source</a> · Notarized by Apple · macOS 14 or later</p>
       </div>
     </div>
   </div>
+  <div class="scene" data-scene="morning">
+    <canvas role="img" aria-label="Pixel agents walking into a round wooden pen"></canvas>
+    <div class="say" hidden><span></span><button type="button">Allow</button></div>
+    <button class="gate" type="button" aria-pressed="false">Open the gate</button>
+  </div>
+</header>
 
-  <section id="limits" class="wrap">
-    <div class="feat">
-      <div class="copy rv">
-        <h2>Never get surprised by a limit.</h2>
-        <p>Every account's limits in your menu bar, and when each one runs out at your pace. Move a chat to an account with room in one click.</p>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="menu">
-          <div class="mh"><span>Corral</span><span>3 accounts</span></div>
-          <div class="acct"><div class="top"><b>Work · Max</b><span>runs out ~17:40</span></div>
-            <div class="meter"><span>5 hours</span><i style="--v:62%"></i><b>62%</b></div>
-            <div class="meter"><span>Week</span><i style="--v:41%;--d:.35s"></i><b>41%</b></div></div>
-          <div class="acct"><div class="top"><b>Personal · Pro</b><span>resets 18:00</span></div>
-            <div class="meter"><span>5 hours</span><i style="--v:94%;--c:var(--r);--d:.5s"></i><b>94%</b></div>
-            <div class="meter"><span>Week</span><i style="--v:70%;--d:.65s"></i><b>70%</b></div></div>
-          <div class="acct"><div class="top"><b>Codex</b><span>plenty left</span></div>
-            <div class="meter"><span>5 hours</span><i style="--v:18%;--c:var(--g);--d:.8s"></i><b>18%</b></div></div>
-          <div class="move">Move "site · new pricing" to Codex →</div>
-        </div>
-      </div>
+<section id="app" data-t="day" data-clock="09:00">
+  <div class="wrap">
+    <h2>One window. Everyone's in it.</h2>
+    <div class="tabs" role="tablist" aria-label="Parts of the app">
+      <button role="tab" id="t-chats" aria-controls="p-chats" aria-selected="true">Chats</button>
+      <button role="tab" id="t-live" aria-controls="p-live" aria-selected="false" tabindex="-1">Live</button>
+      <button role="tab" id="t-compare" aria-controls="p-compare" aria-selected="false" tabindex="-1">Compare</button>
+      <button role="tab" id="t-design" aria-controls="p-design" aria-selected="false" tabindex="-1">Design studio</button>
+      <button role="tab" id="t-tasks" aria-controls="p-tasks" aria-selected="false" tabindex="-1">Tasks</button>
     </div>
-  </section>
-
-  <section id="agents" class="wrap">
-    <div class="feat">
-      <div class="copy rv">
-        <h2>Agents that work while you sleep.</h2>
-        <p>Run them every night, when an issue opens or when CI fails. If a limit stops the work, Corral picks it up again at the reset.</p>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="runs">
-          <div class="run"><i class="d"></i><div><b>Nightly fixer</b><small>every night at 2 · 3 files, +48 −12</small></div><div class="r"><span class="p">Merge</span><span>Discard</span></div></div>
-          <div class="run"><i class="d"></i><div><b>Code reviewer</b><small>new issue #142 · found 2 bugs</small></div><div class="r"><span class="p">Open</span></div></div>
-          <div class="run"><i class="d w"></i><div><b>CI fixer</b><small>build failed on main · working…</small></div></div>
-          <div class="run"><i class="d"></i><div><b>Dependency checker</b><small>Mondays at 9 · 4 packages, tests pass</small></div><div class="r"><span class="p">Merge</span><span>Discard</span></div></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="compare" class="wrap">
-    <div class="feat">
-      <div class="copy rv">
-        <h2>Ask several. Keep the best.</h2>
-        <p>Give one task to up to four agents and keep the diff that passes your tests. The Design studio does the same for screens, logos and landing pages, with old and new side by side.</p>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="lanes">
-          <div class="lane"><div class="h"><span>Claude · Work</span><span class="ok">✓ 41</span></div><div class="t">+62 −18 · 4 files</div><div class="bar"><i style="--v:70%;--c:var(--o)"></i></div></div>
-          <div class="lane win"><div class="h"><span>Codex</span><span class="ok">✓ 41</span></div><div class="t">+31 −9 · 2 files · kept</div><div class="bar"><i style="--v:38%;--c:var(--g)"></i></div></div>
-          <div class="lane"><div class="h"><span>Gemini</span><span class="no">✗ 2 failed</span></div><div class="t">+80 −4 · 5 files</div><div class="bar"><i style="--v:88%;--c:var(--b)"></i></div></div>
-          <div class="lane"><div class="h"><span>Claude · Personal</span><span class="ok">✓ 41</span></div><div class="t">+54 −20 · 3 files</div><div class="bar"><i style="--v:60%;--c:var(--a)"></i></div></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="approvals" class="wrap">
-    <div class="feat">
-      <div class="copy rv">
-        <h2>Say yes from wherever you are.</h2>
-        <p>See the exact command and allow it from the menu bar, the notification or your iPhone, where every chat reads as plain text. Nothing is approved on its own unless you set it up that way.</p>
-      </div>
-      <div class="vis rv" style="--d:.1s">
-        <div class="phone"><div class="s">
-          <b>Corral</b>
-          <div class="note"><i class="dot run"></i>3 chats running</div>
-          <div class="card"><small>site · new pricing</small><code>npm run build</code><div class="row"><i>Deny</i><i class="ok">Allow</i></div></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="brain" class="wrap">
-    <div class="feat">
-      <div class="copy rv">
-        <h2>See who is on which file.</h2>
-        <p>The Brain shows each project, the chat that works in it and the file it has open, live. The map links your accounts, projects, chats and memory, and moves only while an agent works.</p>
-      </div>
-      <div class="vis brainvis rv" style="--d:.1s">
-        <canvas id="brainc" aria-label="A moving graph of linked notes"></canvas>
-              </div>
-    </div>
-  </section>
-
-  <section id="looks" class="wrap center">
-    <h2 class="rv">Make it yours.</h2>
-    <p class="lede rv">Seven styles, one with Snake built in, and a Minimal look that puts the extras away. Pick one and this page wears it.</p>
-    <div class="looks rv" style="--d:.08s">
-      <div class="lk-pick" role="group" aria-label="Styles">
-        <button aria-pressed="true" data-l="corral">Corral</button>
-        <button aria-pressed="false" data-l="minimal">Minimal</button>
-        <button aria-pressed="false" data-l="glass">Liquid Glass</button>
-        <button aria-pressed="false" data-l="glasswhite">Glass White</button>
-        <button aria-pressed="false" data-l="vintage">Vintage</button>
-        <button aria-pressed="false" data-l="win11">Windows 11</button>
-        <button aria-pressed="false" data-l="win95">Windows 95</button>
-        <button aria-pressed="false" data-l="nokia">Nokia</button>
-      </div>
-      <div class="lk" data-l="corral" aria-hidden="true">
-        <div class="lk-side">
-          <small>Claude</small><span class="on">site · new pricing</span><span>api · fix auth tests</span>
-          <small>Codex</small><span>mobile · push alerts</span>
-          <small>Terminal</small><span>zsh</span>
-        </div>
-        <div class="lk-main">
-          <div class="lk-bar"><b>site · new pricing</b><i>3 working</i><i>5h 42%</i></div>
-          <div class="lk-body">
-            <div class="lk-tiles">
-              <div class="lk-tile"><small>Running</small><strong>3</strong></div>
-              <div class="lk-tile"><small>Needs you</small><strong>1</strong></div>
-              <div class="lk-tile"><small>This week</small><strong>48</strong></div>
+    <p class="tabsay" aria-live="polite">Up to four real terminals side by side. A dot shows who works, who is done and who waits for you.</p>
+    <div class="win">
+      <div class="bar"><i></i><i></i><i></i><b>Corral</b><span class="use">Work <em style="--v:62%"></em>62%</span><span class="use">Personal <em style="--v:23%"></em>23%</span></div>
+      <div class="body">
+        <aside>
+          <small>Claude · Work</small>
+          <div class="chat on"><i class="run"></i>fix auth tests<span>api</span></div>
+          <div class="chat"><i class="q"></i>release notes<span>docs</span></div>
+          <small>Claude · Personal</small>
+          <div class="chat"><i class="need"></i>new pricing<span>site</span></div>
+          <small>Codex</small>
+          <div class="chat"><i class="run"></i>refactor store<span>app</span></div>
+          <div class="chat"><i></i>flaky e2e<span>ci</span></div>
+        </aside>
+        <div class="panels">
+          <div class="panel split" role="tabpanel" id="p-chats" aria-labelledby="t-chats">
+            <div class="term"><div class="th"><svg data-logo="claude"></svg>api · fix auth tests<span>Work</span></div>
+<pre data-type><b>› Fix the failing auth tests and commit.</b>
+● Read tests/auth.test.ts
+● Bash bun test         3 failing
+● Edit src/session.ts   +12 −4
+● Bash bun test         48 passed
+● Commit fix token refresh race
+<u>✓ Done · 2m 14s</u></pre></div>
+            <div class="term"><div class="th"><svg data-logo="openai"></svg>app · refactor store<span>Codex</span></div>
+<pre data-type><b>› Split the store into slices, keep the API.</b>
+• Reading src/store/index.ts
+• Writing src/store/chats.ts
+• Writing src/store/accounts.ts
+• Running tsc           ok
+• Running tests         112 passed
+<u>✓ Ready for review · 6 files</u></pre></div>
+          </div>
+          <div class="panel" role="tabpanel" id="p-live" aria-labelledby="t-live" hidden>
+            <div class="projs">
+              <div class="proj"><h3>api</h3><p><svg data-logo="claude"></svg><b>fix auth tests</b><code>src/session.ts</code><span class="st run">editing</span></p><p><svg data-logo="gemini"></svg><b>load test</b><code>bench/login.ts</code><span class="st run">running</span></p></div>
+              <div class="proj"><h3>site</h3><p><svg data-logo="claude"></svg><b>new pricing</b><code>npm run build</code><span class="st need">waits for you</span></p></div>
+              <div class="proj"><h3>app</h3><p><svg data-logo="openai"></svg><b>refactor store</b><code>src/store/chats.ts</code><span class="st run">writing</span></p><p><svg data-logo="opencode"></svg><b>dark mode</b><code>4 files changed</code><span class="st">done</span></p></div>
             </div>
-            <div class="lk-row">
-              <div class="lk-msg"><em>Claude</em> Pricing page is live on the preview. Three plans, annual toggle, tests pass.</div>
-              <div class="lk-tile lk-bars"><small>Usage</small><span>Claude<i style="--w:42%"></i>42%</span><span>Codex<i style="--w:18%"></i>18%</span><span>Gemini<i style="--w:63%"></i>63%</span></div>
+          </div>
+          <div class="panel" role="tabpanel" id="p-compare" aria-labelledby="t-compare" hidden>
+            <p class="ptitle">Make the CSV import handle quoted commas</p>
+            <div class="lanes">
+              <button class="lane" type="button" aria-pressed="false"><svg data-logo="claude"></svg><b>Claude · Work</b><span>41 tests pass</span><em style="--v:72%">+62 −18</em></button>
+              <button class="lane" type="button" aria-pressed="true"><svg data-logo="openai"></svg><b>Codex</b><span>41 tests pass</span><em style="--v:36%">+31 −9</em></button>
+              <button class="lane bad" type="button" aria-pressed="false"><svg data-logo="gemini"></svg><b>Gemini</b><span>2 tests fail</span><em style="--v:88%">+80 −4</em></button>
+              <button class="lane" type="button" aria-pressed="false"><svg data-logo="claude"></svg><b>Claude · Personal</b><span>41 tests pass</span><em style="--v:64%">+54 −20</em></button>
             </div>
-            <span class="lk-btn">Review changes</span>
+            <p class="kept">Keeping <b>Codex</b>. The other three are thrown away.</p>
+          </div>
+          <div class="panel" role="tabpanel" id="p-design" aria-labelledby="t-design" hidden>
+            <div class="ba" style="--x:50%">
+              <div class="pg old"><small>localhost:3000</small><h4>Welcome to Harbor Cafe</h4><p>We serve coffee and food. Click below to see our menu and prices.</p><span>Click here</span></div>
+              <div class="pg new"><small>localhost:3000</small><h4>Coffee by the water.</h4><p>Open until six. Dogs welcome.</p><span>See the menu</span></div>
+              <input type="range" min="4" max="96" value="50" aria-label="Compare the old and the new design">
+              <i class="tag l">Old</i><i class="tag r">New</i>
+            </div>
+          </div>
+          <div class="panel" role="tabpanel" id="p-tasks" aria-labelledby="t-tasks" hidden>
+            <div class="cols">
+              <div><h3>Left to do</h3><p>Rate-limit the login route<small>from fix auth tests</small></p><p>Write the 0.9 release notes<small>from release notes</small></p></div>
+              <div><h3>Working</h3><p>Split the store<small>Codex · 4 min</small></p><p>Fix the auth tests<small>Claude · Work</small></p></div>
+              <div><h3>Done</h3><p>Dark mode for settings<small>4 files · merged</small></p><p>Flaky e2e test<small>3 commits</small></p></div>
+            </div>
           </div>
         </div>
       </div>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section id="more" class="wrap center">
-    <h2 class="rv">And the rest.</h2>
-    <dl class="rest rv">
-      <div><dt>Lean mode</dt><dd>The same task on 73% less usage in our tests.</dd></div>
-      <div><dt>Review mode</dt><dd>Accept or reject each change with the arrow keys.</dd></div>
-      <div><dt>Task board</dt><dd>What a chat leaves undone lands here by itself.</dd></div>
-      <div><dt>Undo a turn</dt><dd>Every Claude and Codex turn is a checkpoint.</dd></div>
-      <div><dt>Real terminals</dt><dd>The official <code>claude</code> and <code>codex</code>, unchanged.</dd></div>
-      <div><dt>Model news</dt><dd>New models and lab posts, in one feed.</dd></div>
-      <div><dt>Voice</dt><dd>Hold a key to talk. Hear the reply.</dd></div>
-      <div><dt>/ commands</dt><dd>Your own prompts, a keystroke away.</dd></div>
-      <div><dt>Your shortcuts</dt><dd>Change any key, and turn off what you don't use.</dd></div>
-      <div><dt>Artifacts</dt><dd>Pages your chats make open in the Design studio, on the Mac and the phone.</dd></div>
-      <div><dt>Automatic catch-up</dt><dd>What finished, failed or needs you while you were away.</dd></div>
-      <div><dt>Weekly report</dt><dd>Turns, tokens and cost for each project.</dd></div>
-    </dl>
-  </section>
-
-  <section id="privacy" class="wrap center">
-    <h2 class="rv">Your Mac. Your logins. Nothing else.</h2>
-    <p class="lede rv" style="--d:.08s">Corral runs the official tools with your own accounts. No Corral account, no server in the middle, no telemetry. The phone link stays off until you turn it on.</p>
-  </section>
-
-  <section id="install" class="wrap center">
-    <h2 class="rv">Up and running in two minutes.</h2>
-    <ol class="steps rv">
-      <li><b>Download</b>Drag Corral into Applications.</li>
-      <li><b>Allow it once</b>Corral isn't notarized yet, so macOS asks. Run this, then open it:<pre>xattr -cr /Applications/Corral.app</pre></li>
-      <li><b>Follow the guide</b>It finds Claude Code, or installs it, and helps you sign in.</li>
-    </ol>
-  </section>
-
-  <section id="faq" class="wrap">
-    <h2 class="center rv">Questions</h2>
-    <div class="faq rv" style="--d:.08s">
-      <details><summary>Is Corral free?</summary><p>Yes. Corral itself costs nothing. You use your own plans and keys, and Corral helps you get more out of them.</p></details>
-      <details><summary>Which agents and models work?</summary><p>Claude Code, Codex, Gemini CLI, Cursor, Copilot, Grok, Qwen, Kimi, Amp, Goose, Aider, OpenCode and more, each in a real terminal. For chats and the Design studio: OpenRouter, OpenAI, Anthropic, Google, Groq, Ollama or any OpenAI-compatible server.</p></details>
-      <details><summary>Is it safe to let agents run while I'm away?</summary><p>You decide how much each agent may do. Scheduled agents can work in their own git worktree, have a daily cap, skip runs when an account is low, and every step can be undone. Nothing lands in your branch until you press Merge.</p></details>
-      <details><summary>How does it keep several accounts apart?</summary><p>Each account gets its own Claude Code config folder, so logins, settings and history never mix. You choose which folders each account may work in.</p></details>
-      <details><summary>Why does macOS warn me when I first open it?</summary><p>Corral isn't signed with an Apple Developer ID yet. The first time, open it and choose Open Anyway in System Settings › Privacy &amp; Security, or run <code>xattr -cr /Applications/Corral.app</code> if macOS says it's damaged. Signed builds are coming.</p></details>
+<section id="herd" data-t="day" data-clock="10:30">
+  <div class="wrap">
+    <div class="head"><h2>Bring your own herd.</h2><p class="lede">Corral runs the official tools, unchanged, with the plans you already pay for. Models without a tool join as chats.</p></div>
+    <ul class="herd">
+      <li><svg data-logo="claude"></svg>Claude Code</li><li><svg data-logo="openai"></svg>Codex</li><li><svg data-logo="gemini"></svg>Gemini CLI</li><li><svg data-logo="cursor"></svg>Cursor</li><li><svg data-logo="copilot"></svg>Copilot</li><li><svg data-logo="grok"></svg>Grok</li>
+      <li><svg data-logo="opencode"></svg>OpenCode</li><li><svg data-logo="amp"></svg>Amp</li><li><svg data-logo="kimi"></svg>Kimi</li><li><svg data-logo="qwen"></svg>Qwen</li><li><svg data-logo="ollama"></svg>Ollama</li><li><svg data-logo="openrouter"></svg>OpenRouter</li>
+    </ul>
+    <div class="stalls">
+      <p><b>Two Claude accounts? Bring both.</b>Each account has its own login, history and settings. You choose the folders that each one may touch.</p>
+      <div class="stall"><svg data-logo="claude"></svg><b>Work</b><code>~/work</code></div>
+      <div class="stall"><svg data-logo="claude"></svg><b>Personal</b><code>~/code</code></div>
+      <div class="stall"><svg data-logo="claude"></svg><b>Client</b><code>~/clients/harbor</code></div>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section class="close wrap">
-    <img class="rv" src="icon.png" alt="">
-    <h2 class="rv" style="--d:.06s">Round them up.<br><span class="grad">Let them run.</span></h2>
-    <div class="cta rv" style="--d:.12s"><a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download>Download Corral for Mac</a></div>
-  </section>
+<section id="limits" data-t="day" data-clock="13:00">
+  <div class="wrap duo">
+    <div>
+      <h2>See the bottom of the trough coming.</h2>
+      <p class="lede">Corral shows what is left on every plan, and when it runs out at your pace. Then it offers the account with the most room.</p>
+      <label class="pace">How hard do you push today?<input type="range" min="1" max="10" value="6"><span><i>Slow day</i><i>Launch day</i></span></label>
+    </div>
+    <div>
+      <div class="troughs">
+        <div class="trough" data-left="38" data-rate="11" data-reset="5"><p><b>Claude · Work</b><span></span></p><canvas data-id="claude" aria-hidden="true"></canvas></div>
+        <div class="trough" data-left="64" data-rate="9" data-reset="4"><p><b>Claude · Personal</b><span></span></p><canvas data-id="claude" aria-hidden="true"></canvas></div>
+        <div class="trough" data-left="82" data-rate="6" data-reset="5"><p><b>Codex</b><span></span></p><canvas data-id="openai" aria-hidden="true"></canvas></div>
+      </div>
+      <p class="key" aria-hidden="true"><i></i>Still there at the reset<i></i>Gone by then</p>
+      <p class="hint" aria-live="polite"></p>
+    </div>
+  </div>
+</section>
+
+<section id="looks" data-t="day" data-clock="15:00">
+  <div class="wrap">
+    <div class="head"><h2>Same app. Eight outfits.</h2><p class="lede">Change the look, the font, the sidebar, the top bar and every shortcut. Nokia comes with Snake.</p></div>
+    <div class="wardrobe"><div class="big"></div><div class="thumbs" role="group" aria-label="Looks"></div></div>
+  </div>
+</section>
+
+<section id="phone" data-t="dusk" data-clock="18:30">
+  <div class="wrap duo">
+    <div>
+      <h2>Leave the desk. Keep the reins.</h2>
+      <p class="lede">Read each chat as plain text, see the exact command and allow it from your iPhone. Try the tabs, a chat or another look. The phone talks straight to your Mac over your own private network.</p>
+      <p class="note">The iPhone app is built from source for now. It is not in the App Store yet.</p>
+    </div>
+    <div class="phone"><div class="screen" data-look="corral" role="group" aria-label="The Corral iPhone app with example chats"></div></div>
+  </div>
+</section>
+
+<section id="night" data-t="night" data-clock="02:00">
+  <div class="wrap">
+    <h2>You sleep. They don't.</h2>
+    <p class="lede">Give an agent a schedule, a GitHub trigger or a list of tasks. If a limit stops the work, Corral continues it at the reset.</p>
+    <ol class="log">
+      <li><time>02:00</time><b>Nightly fixer</b><span>Fixed 2 lint errors and a broken link. 3 files, waiting for your Merge.</span></li>
+      <li><time>03:00</time><b>Work limit resets</b><span>"release notes" picks up where it stopped.</span></li>
+      <li><time>04:12</time><b>CI fails on main</b><span>CI fixer finds the bad import and prepares the change.</span></li>
+      <li><time>07:00</time><b>Good morning</b><span>One list: what finished, what failed, what needs you.</span></li>
+    </ol>
+  </div>
+  <div class="scene" data-scene="night"><canvas role="img" aria-label="The pen at night, with agents still walking around"></canvas></div>
+</section>
+
+<section id="rest" data-t="dawn" data-clock="06:00">
+  <div class="wrap">
+    <h2>Also in the barn.</h2>
+    <dl class="rest">
+      <div><dt>Lean mode</dt><dd>Leaves out plugins a chat does not need. 73% lower cost in our three-task test.</dd></div>
+      <div><dt>Review mode</dt><dd>Accept or reject each change with the arrow keys.</dd></div>
+      <div><dt>Undo a turn</dt><dd>Every Claude and Codex turn is a checkpoint.</dd></div>
+      <div><dt>Artifacts</dt><dd>Pages your chats make open in the Design studio, on the Mac and the phone.</dd></div>
+      <div><dt>Voice</dt><dd>Hold a key to talk. Hear the reply.</dd></div>
+      <div><dt>Model news</dt><dd>New models and lab posts, in one feed.</dd></div>
+    </dl>
+    <div class="two">
+      <div><h3>Your Mac. Your logins. Nothing else.</h3><p>No Corral account, no server in the middle, no telemetry. The phone link stays off until you turn it on.</p></div>
+      <div><h3>Don't like where the fence is? Move it.</h3><p>Corral is MIT licensed. Read it, change it, ship your own.</p><div class="cmd"><code>git clone https://github.com/ishanmalu/corral</code><button type="button">Copy</button></div></div>
+    </div>
+  </div>
+</section>
+
+<section id="install" data-t="dawn" data-clock="06:30">
+  <div class="wrap duo">
+    <div>
+      <h2>Two minutes to the first chat.</h2>
+      <ol class="steps">
+        <li><b>Download it and drag Corral into Applications.</b></li>
+        <li><b>Open it.</b> Apple has checked and notarized Corral, so it opens like any other app.</li>
+        <li><b>Follow the guide.</b> It finds Claude Code, or installs it, and helps you sign in.</li>
+      </ol>
+    </div>
+    <div class="faq">
+      <details><summary>Is Corral free?</summary><p>Yes. You use your own plans and keys, and Corral costs nothing.</p></details>
+      <details><summary>Is it safe to let agents run while I'm away?</summary><p>You decide how much each agent may do. Scheduled agents can work in their own copy of the project, have a daily cap and skip runs when an account is low. Nothing lands in your branch until you press Merge.</p></details>
+      <details><summary>Which models work?</summary><p>Any command-line agent runs in a real terminal. Chats and the Design studio also take OpenRouter, OpenAI, Anthropic, Google, Groq, Ollama or any OpenAI-compatible server.</p></details>
+      <details><summary>Is the download safe to open?</summary><p>Corral is signed with an Apple Developer ID, and Apple scans every release for malware before it goes out. macOS checks that by itself when you open it. The code is public too.</p></details>
+      <details><summary>Windows or Linux?</summary><p>Not yet. Corral is a Mac app, for Apple silicon and Intel.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="close" data-t="dawn" data-clock="07:00">
+  <div class="wrap"><h2>Round them up.<br>Let them run.</h2><a class="btn lg" href="https://github.com/ishanmalu/corral/releases/latest/download/Corral.dmg" download>Download for Mac</a></div>
+  <div class="scene" data-scene="dawn"><canvas role="img" aria-label="The pen at sunrise"></canvas></div>
+</section>
 </main>
-<dialog class="pal" aria-label="Jump to"><input type="text" placeholder="Jump to a section or pick a look" aria-label="Search" autocomplete="off" spellcheck="false"><ul role="listbox"></ul></dialog>
-
-<footer><div class="wrap"><span>Corral is an independent app, not affiliated with Anthropic, OpenAI, Apple, Microsoft, Nokia or any other company named here. Names and marks belong to their owners.</span><span><a href="https://github.com/ishanmalu/corral">GitHub</a> · MIT · <a href="https://ishanmalu.dev">Made by Ishan Malu</a></span></div></footer>
-
-<script>
-(() => {
-  const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const all = s => document.querySelectorAll(s);
-  // reveal once, opacity and transform only
-  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -40px 0px', threshold: 0 });
-  all('.rv, .win').forEach(el => io.observe(el));
-  const rest = () => { if (innerHeight + scrollY >= document.documentElement.scrollHeight - 80) all('.rv:not(.in), .win:not(.in)').forEach(el => el.classList.add('in')); };
-  addEventListener('scroll', rest, { passive: true }); addEventListener('load', rest);
-  // anything already on screen shows at once (deep links, slow observers, Brave shields)
-  const now = () => all('.rv:not(.in), .win:not(.in)').forEach(el => { const r = el.getBoundingClientRect(); if (r.top < innerHeight && r.bottom > 0) el.classList.add('in'); });
-  requestAnimationFrame(now); addEventListener('hashchange', () => requestAnimationFrame(now)); setTimeout(now, 400);
-  // the title bar rings fill once the window is in view
-  const win = document.getElementById('win');
-  new IntersectionObserver(([e], o) => { if (!e.isIntersecting) return; o.disconnect();
-    const r = win.querySelectorAll('.ring'); r[0].style.setProperty('--v', .62); r[1].style.setProperty('--v', .23); }).observe(win);
-  // terminals: lines are built once and only fade in, so nothing reflows; loops pause off screen
-  all('[data-term]').forEach((el, idx) => {
-    const ask = el.parentElement.querySelector('[data-ask]');
-    const rows = el.dataset.term.split('\n').map(l => { const s = document.createElement('span'); s.textContent = l;
-      if (l.startsWith('✓')) s.className = 'ok'; else if (l.startsWith('›')) s.className = 'me'; el.appendChild(s); return s; });
-    if (RM) { rows.forEach(r => r.classList.add('on')); return; }
-    let n = 0, phase = 0, timer = 0, live = false;
-    const at = ms => { clearTimeout(timer); if (live) timer = setTimeout(step, ms); };
-    function step() {
-      if (n < rows.length) { rows[n++].classList.add('on'); return at(n < 3 ? 650 : 420 + idx * 140); }
-      if (ask && phase === 0) { ask.classList.add('show'); phase = 1; return at(2000); }
-      if (ask && phase === 1) { ask.classList.add('tap'); phase = 2; return at(450); }
-      if (phase < 3) { if (ask) ask.classList.remove('show', 'tap'); phase = 3; return at(idx ? 2600 : 1200); }
-      if (phase === 3) { el.classList.add('fade'); phase = 4; return at(600); }
-      rows.forEach(r => r.classList.remove('on')); el.classList.remove('fade'); n = 0; phase = 0; at(400);
-    }
-    new IntersectionObserver(([e]) => { live = e.isIntersecting; live ? at(500 + idx * 900) : clearTimeout(timer); }).observe(el);
-  });
-  // Brain preview: a labelled, live graph like the app's (no libraries), drawn only while on screen
-  const cv = document.getElementById('brainc');
-  if (cv) {
-    const x = cv.getContext('2d'); let w = 0, h = 0, on = false, raf = 0, mx = -1e3, my = -1e3, hover = null;
-    const ACC = [
-      { n: 'Personal', c: '#7c9cff', a: -2.2 }, { n: 'Work', c: '#f0a868', a: -0.35 }, { n: 'Codex', c: '#5ad19a', a: 1.55 },
-    ];
-    const PRJ = [
-      { n: 'harbor', acc: 1, chats: ['menu editor', 'stripe webhooks', 'i18n'], mem: ['CLAUDE.md', 'pricing.md'] },
-      { n: 'northwind', acc: 1, chats: ['onboarding', 'push alerts'], mem: ['CLAUDE.md'] },
-      { n: 'corral', acc: 0, chats: ['phone relay', 'brain view', 'usage rings'], mem: ['CLAUDE.md', 'memory', 'release skill'] },
-      { n: 'portfolio', acc: 0, chats: ['intro pages'], mem: ['CLAUDE.md'] },
-      { n: 'lumen', acc: 2, chats: ['api tests', 'auth fix'], mem: ['AGENTS.md'] },
-    ];
-    const LIVE = [
-      { p: 2, c: 0, what: 'editing src/relay.rs' }, { p: 0, c: 1, what: 'running tests · 41 passed' },
-      { p: 4, c: 1, what: 'waiting for you · approve npm i' }, { p: 2, c: 2, what: 'reading usage.rs' },
-    ];
-    const N = [], E = [];
-    const add = (o) => (N.push(Object.assign({ x: 0, y: 0, vx: 0, vy: 0 }, o)), N.length - 1);
-    const mac = add({ k: 'mac', label: 'This Mac', r: 11, c: '#f4f6ff', fixed: true });
-    const accI = ACC.map((A) => { const i = add({ k: 'acc', label: A.n, r: 8, c: A.c, x: Math.cos(A.a) * 70, y: Math.sin(A.a) * 55 }); E.push([mac, i]); return i; });
-    const chatI = {};
-    PRJ.forEach((P, pi) => {
-      const A = ACC[P.acc], ang = A.a + (pi % 2 ? .5 : -.5);
-      const pI = add({ k: 'prj', label: P.n, r: 6.5, c: '#dfe5ff', x: Math.cos(ang) * 150, y: Math.sin(ang) * 110 });
-      E.push([accI[P.acc], pI]);
-      P.chats.forEach((ch, ci) => { const i = add({ k: 'chat', label: ch, r: 3.6, c: A.c, x: N[pI].x + (ci - 1) * 20, y: N[pI].y + 22 }); E.push([pI, i]); chatI[pi + ':' + ci] = i; });
-      P.mem.forEach((m) => { const i = add({ k: 'mem', label: m, r: 2.6, c: '#8a93b3', x: N[pI].x - 18, y: N[pI].y - 18 }); E.push([pI, i]); });
-    });
-    // a few cross-links, like shared memory files
-    E.push([chatI['2:0'], chatI['3:0']], [chatI['0:0'], chatI['1:0']]);
-    LIVE.forEach((L) => { const i = chatI[L.p + ':' + L.c]; N[i].live = L.what.startsWith('waiting') ? 'wait' : 'work'; });
-    const nb = N.map(() => new Set()); E.forEach(([a, b]) => { nb[a].add(b); nb[b].add(a); });
-    const len = (a, b) => ({ acc: 70, prj: 75, chat: 30, mem: 24 })[N[b].k] || 40;
-    const step = () => {
-      for (let i = 0; i < N.length; i++) { const A = N[i];
-        for (let j = i + 1; j < N.length; j++) { const B = N[j]; let dx = A.x - B.x, dy = A.y - B.y, d2 = dx * dx + dy * dy + .1; if (d2 > 9000) continue; const f = 30 / d2; A.vx += dx * f; A.vy += dy * f; B.vx -= dx * f; B.vy -= dy * f; } }
-      for (const [i, j] of E) { const A = N[i], B = N[j], dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1, k = (d - len(i, j)) * .03; A.vx += dx / d * k; A.vy += dy / d * k; B.vx -= dx / d * k; B.vy -= dy / d * k; }
-      for (const n of N) { if (n.fixed) { n.x = n.y = 0; continue; } n.vx -= n.x * .0015; n.vy -= n.y * .0025; n.vx *= .8; n.vy *= .8; n.x += n.vx; n.y += n.vy; }
-    };
-    for (let i = 0; i < 400; i++) step();
-    const size = () => { const d = Math.min(1.5, devicePixelRatio || 1); w = cv.clientWidth; h = cv.clientHeight; cv.width = w * d; cv.height = h * d; x.setTransform(d, 0, 0, d, 0, 0); };
-    let k = 1, cx = 0, cy = 0;
-    const P = (n, t) => { const drift = RM ? 0 : Math.sin(t / 2600 + n.x * .05) * 1.6; return [cx + n.x * k, cy + (n.y + drift) * k]; };
-    cv.addEventListener('pointermove', (e) => { const r = cv.getBoundingClientRect(); mx = e.clientX - r.left; my = e.clientY - r.top; });
-    cv.addEventListener('pointerleave', () => { mx = my = -1e3; });
-    const tick = document.createElement('div'); tick.className = 'btick'; cv.parentNode.appendChild(tick);
-    let li = 0; const showTick = () => { const L = LIVE[li++ % LIVE.length], c = ACC[PRJ[L.p].acc].c, wait = L.what.startsWith('waiting');
-      tick.innerHTML = `<i style="background:${wait ? '#ffcf5c' : '#5ef08f'}"></i><b style="color:${c}">${PRJ[L.p].n}</b> · ${PRJ[L.p].chats[L.c]} <span>${L.what}</span>`; tick.classList.remove('in'); void tick.offsetWidth; tick.classList.add('in'); };
-    showTick(); setInterval(() => on && showTick(), 2600);
-    let last = 0;
-    const draw = (t) => {
-      if (t - last < 32) { if (on) raf = requestAnimationFrame(draw); return; } last = t;
-      x.clearRect(0, 0, w, h); k = Math.min(w / 380, h / 300); cx = w / 2; cy = h / 2 + 6;
-      const pos = N.map((n) => P(n, t));
-      hover = null; let best = 18 * 18;
-      N.forEach((n, i) => { const [px, py] = pos[i], d = (px - mx) ** 2 + (py - my) ** 2; if (d < best) { best = d; hover = i; } });
-      cv.style.cursor = hover == null ? 'default' : 'pointer';
-      const lit = hover == null ? null : new Set([hover, ...nb[hover]]);
-      // edges
-      for (const [i, j] of E) { const on2 = lit && lit.has(i) && lit.has(j);
-        x.strokeStyle = on2 ? 'rgba(220,228,255,.55)' : lit ? 'rgba(190,205,255,.05)' : 'rgba(190,205,255,.16)'; x.lineWidth = on2 ? 1.4 : 1;
-        x.beginPath(); x.moveTo(...pos[i]); x.lineTo(...pos[j]); x.stroke(); }
-      // sparks from live chats up to their project, account and the Mac
-      if (!RM) N.forEach((n, i) => { if (!n.live) return; let a = i;
-        for (let hop = 0; hop < 3; hop++) { const b = [...nb[a]].find((q) => ({ chat: 'prj', prj: 'acc', acc: 'mac' })[N[a].k] === N[q].k); if (b == null) break;
-          const f = ((t / 1100) + i * .37 + hop * .33) % 1; x.globalAlpha = Math.sin(f * Math.PI); x.fillStyle = n.live === 'wait' ? '#ffcf5c' : '#9fffc4';
-          x.beginPath(); x.arc(pos[a][0] + (pos[b][0] - pos[a][0]) * f, pos[a][1] + (pos[b][1] - pos[a][1]) * f, 1.9, 0, 7); x.fill(); a = b; } });
-      x.globalAlpha = 1;
-      // nodes
-      N.forEach((n, i) => { const [px, py] = pos[i], dim = lit && !lit.has(i), r = n.r * Math.max(.85, k);
-        x.globalAlpha = dim ? .25 : 1;
-        if (n.k === 'acc') { x.strokeStyle = n.c; x.lineWidth = 2; x.beginPath(); x.arc(px, py, r + 3, 0, 7); x.stroke(); }
-        const halo = n.k === 'mac' ? 2.6 : n.k === 'acc' ? 1.9 : n.live ? 1.7 : 0;
-        if (halo) { const ga = x.globalAlpha; x.globalAlpha = ga * .18; x.fillStyle = n.c; x.beginPath(); x.arc(px, py, r * halo, 0, 7); x.fill(); x.globalAlpha = ga; }
-        x.fillStyle = n.c; x.beginPath(); x.arc(px, py, r, 0, 7); x.fill();
-        if (n.live) { const p = RM ? .5 : (t / 1300 + i * .3) % 1; x.globalAlpha = (dim ? .25 : 1) * (1 - p); x.strokeStyle = n.live === 'wait' ? '#ffcf5c' : '#5ef08f'; x.lineWidth = 1.5; x.beginPath(); x.arc(px, py, r + 3 + p * 13, 0, 7); x.stroke(); }
-        x.globalAlpha = dim ? .25 : 1;
-        const show = n.k === 'mac' || n.k === 'acc' || n.k === 'prj' || i === hover || (lit && lit.has(i)) 
-        if (show) { x.font = (n.k === 'chat' || n.k === 'mem' ? '500 10.5px ' : '600 11.5px ') + '-apple-system, system-ui, sans-serif'; x.textAlign = 'center';
-          const ty = py + r + 13; const tw = x.measureText(n.label).width; x.fillStyle = 'rgba(8,10,18,.72)'; x.fillRect(px - tw / 2 - 4, ty - 10, tw + 8, 14);
-          x.fillStyle = n.k === 'mem' ? '#aab3cf' : '#eef1ff'; x.fillText(n.label, px, ty); }
-        x.globalAlpha = 1; });
-      if (on) raf = requestAnimationFrame(draw);
-    };
-    size(); addEventListener('resize', size);
-    new IntersectionObserver(([e]) => { on = e.isIntersecting; cancelAnimationFrame(raf); if (on) raf = requestAnimationFrame(draw); }).observe(cv);
-  }
-})();
-</script>
-<script>
-(() => {
-  const lk = document.querySelector(".lk"), btns = document.querySelectorAll(".lk-pick button");
-  btns.forEach((b) => b.addEventListener("click", () => {
-    lk.dataset.l = b.dataset.l;
-    window.corralLook(b.dataset.l);
-    btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
-  }));
-})();
-</script>
-<script>
-(() => {
-  const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const RM = matchMedia('(prefers-reduced-motion: reduce)').matches, root = document.documentElement;
-  // looks: the whole page wears the one you pick
-  window.corralLook = (l) => {
-    if (l === 'nokia' && !$('#silk')) { const f = document.createElement('link'); f.id = 'silk'; f.rel = 'stylesheet'; f.href = 'https://fonts.googleapis.com/css2?family=Silkscreen&display=swap'; document.head.append(f); }
-    if (l === 'corral') delete root.dataset.l; else root.dataset.l = l;
-    $('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
-    paint();
-  };
-  const rows = $$('.dk-row'), secs = rows.map((r) => $(r.getAttribute('href')));
-  let cur = -2;
-  const where = () => {
-    let i = -1; const line = innerHeight * .4;
-    secs.forEach((s, k) => { if (s.getBoundingClientRect().top < line) i = k; });
-    if (innerHeight + scrollY >= root.scrollHeight - 60) i = secs.length - 1;
-    if (i === cur) return; cur = i;
-    rows.forEach((r, k) => { r.classList.toggle('on', k === i); k === i ? r.setAttribute('aria-current', 'true') : r.removeAttribute('aria-current'); });
-  };
-  let q = 0; const soon = () => { if (!q) q = requestAnimationFrame(() => { q = 0; where(); }); };
-  addEventListener('scroll', soon, { passive: true }); addEventListener('resize', soon); where();
-  const go = (i) => { const s = i < 0 ? $('#top') : secs[Math.min(i, secs.length - 1)]; s.scrollIntoView({ behavior: RM ? 'auto' : 'smooth' }); };
-  // ⌘K
-  const pal = $('.pal'), inp = $('input', pal), ul = $('ul', pal); let hits = [], at = 0;
-  const cmds = rows.map((r, i) => ({ t: r.textContent, k: 'Section', f: () => go(i) }))
-    .concat($$('.lk-pick button').map((b) => ({ t: b.textContent, k: 'Look', f: () => b.click() })))
-    .concat([{ t: 'Download for Mac', k: 'Free', f: () => { location.href = $('.hero .btn').href; } }, { t: 'GitHub', k: 'Source code', f: () => { location.href = 'https://github.com/ishanmalu/corral'; } }]);
-  const mark = () => $$('li', ul).forEach((l, i) => { l.setAttribute('aria-selected', String(i === at)); if (i === at) l.scrollIntoView({ block: 'nearest' }); });
-  const list = () => { const v = inp.value.trim().toLowerCase(); hits = cmds.filter((c) => (c.t + ' ' + c.k).toLowerCase().includes(v)); at = 0; ul.replaceChildren(...hits.map((c, i) => { const l = document.createElement('li'), s = document.createElement('span'); l.setAttribute('role', 'option'); s.textContent = c.k; l.append(c.t, s); l.onclick = () => run(i); l.onpointermove = () => { if (at !== i) { at = i; mark(); } }; return l; })); if (!hits.length) { const p = document.createElement('p'); p.textContent = 'Nothing by that name. Try "limits" or "vintage".'; ul.append(p); } mark(); };
-  const run = (i) => { const c = hits[i]; if (!c) return; pal.close(); c.f(); };
-  const open = () => { if (pal.open) return pal.close(); inp.value = ''; list(); pal.showModal(); inp.focus(); };
-  inp.addEventListener('input', list); $$('[data-pal]').forEach((b) => b.addEventListener('click', open));
-  pal.addEventListener('click', (e) => { if (e.target === pal) pal.close(); });
-  pal.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % (hits.length || 1); mark(); } else if (e.key === 'Enter') { e.preventDefault(); run(at); } });
-  addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return open(); }
-    if (pal.open || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
-    if (e.key === 'j') go(cur + 1); else if (e.key === 'k') go(cur - 1);
-  });
-  // the pen: Corral's own mark, with agents walking in through the gate
-  const cv = $('#pen'), x = cv.getContext('2d'), bar = $('.penbar'), say = $('span', bar);
-  const GATE = -.62, HALF = .42, IN = .8; // gate direction, half its width, how far out an agent may roam (ring = 1)
-  const WHO = [['Claude', 'Work', '--o', 'run npm test'], ['Codex', 'Personal', '--g', 'edit store.ts'], ['Claude', 'Personal', '--a', 'push to main'], ['Gemini', '', '--b', 'read docs/'], ['OpenCode', '', '--o', 'install zod'], ['Cursor', '', '--a', 'delete old.css'], ['Copilot', '', '--g', 'open a pull request']];
-  let W = 0, R = 0, C = {}, on = false, raf = 0, asker = null, nextAsk = 5200, said = '';
-  const A = WHO.map(([n, a, c, what], i) => { const d = 1.75 + i * .5; return { n, a, c, what, x: Math.cos(GATE) * d, y: Math.sin(GATE) * d + Math.sin(i * 9) * .1, vx: 0, vy: 0, inside: false, tx: 0, ty: 0, until: 0, wait: i * 420 }; });
-  const spot = (o) => { const t = Math.random() * 6.3, r = Math.sqrt(Math.random()) * IN * .82; o.tx = Math.cos(t) * r; o.ty = Math.sin(t) * r; };
-  A.forEach(spot);
-  // some are home already; the rest walk in
-  A.slice(0, 4).forEach((o, i) => { const t = i * 1.7 + 1.2, r = .46; o.x = Math.cos(t) * r; o.y = Math.sin(t) * r; o.inside = true; });
-  A.slice(4).forEach((o, i) => { const d = 1.32 + i * .34; o.x = Math.cos(GATE) * d; o.y = Math.sin(GATE) * d; o.wait = 500 + i * 900; });
-  if (RM) A.forEach((o, i) => { const t = i * .9 + .4, r = i ? .56 : 0; o.x = Math.cos(t) * r; o.y = Math.sin(t) * r; o.inside = true; });
-  const tell = () => { const n = A.filter((o) => o.inside).length; const t = asker ? 'need' + asker.n + asker.a : String(n); if (t === said) return; said = t; bar.classList.toggle('need', !!asker); say.replaceChildren();
-    if (asker) { const b = document.createElement('b'); b.textContent = asker.n; say.append(b, ` wants to ${asker.what}`); } else say.textContent = n < A.length ? `${n} in the pen, ${A.length - n} on the way` : `${n} agents working. All in one pen.`; };
-  const allow = () => { if (!asker) return; asker.glad = 1; asker = null; nextAsk = 0; tell(); };
-  $('button', bar).addEventListener('click', allow);
-  cv.addEventListener('click', (e) => { const b = cv.getBoundingClientRect(), px = (e.clientX - b.left - W / 2) / R, py = (e.clientY - b.top - W / 2) / R;
-    if (asker && Math.hypot(asker.x - px, asker.y - py) < .3) return allow();
-    A.forEach((o) => { const d = Math.hypot(o.x - px, o.y - py) || .01; if (o.inside && d < .6) { o.vx += (o.x - px) / d * .03; o.vy += (o.y - py) / d * .03; } }); if (RM) draw(0); });
-  const move = (t, dt) => {
-    if (!nextAsk) nextAsk = t + 4200;
-    if (!asker && t > nextAsk && A.every((o) => o.inside)) { asker = A[Math.floor(Math.random() * A.length)]; }
-    for (const o of A) {
-      if (t < o.wait) continue;
-      const gx = Math.cos(GATE), gy = Math.sin(GATE); let tx = o.tx, ty = o.ty;
-      if (!o.inside) { const along = o.x * gx + o.y * gy, off = Math.abs(-o.x * gy + o.y * gx); tx = off > .12 && along > 1.05 ? gx * 1.2 : gx * .55; ty = off > .12 && along > 1.05 ? gy * 1.2 : gy * .55; if (Math.hypot(o.x, o.y) < IN) o.inside = true; }
-      else if (t > o.until) { spot(o); o.until = t + 2600 + Math.random() * 3600; }
-      const dx = tx - o.x, dy = ty - o.y, d = Math.hypot(dx, dy) || 1, s = o === asker ? 0 : (o.inside ? .00042 : .0011) * Math.min(1, d * 3);
-      o.vx += dx / d * s * dt / 16; o.vy += dy / d * s * dt / 16;
-      if (o.inside) for (const p of A) { if (p === o || !p.inside) continue; const ex = o.x - p.x, ey = (o.y - p.y) * 1.15, e = Math.hypot(ex, ey) || .01; if (e < .46) { o.vx += ex / e * (.46 - e) * .0045; o.vy += ey / e * (.46 - e) * .0045; } }
-      o.vx *= .94; o.vy *= .94; o.x += o.vx * dt / 16; o.y += o.vy * dt / 16;
-      if (o.inside) { const r = Math.hypot(o.x, o.y); if (r > IN) { o.x *= IN / r; o.y *= IN / r; } }
-      if (o.glad) o.glad = Math.max(0, o.glad - dt / 700);
-    }
-  };
-  const draw = (t) => {
-    const T = (v) => W / 2 + v * R; x.clearRect(0, 0, W, W);
-    x.lineCap = root.dataset.l === 'win95' || root.dataset.l === 'nokia' ? 'butt' : 'round'; x.lineWidth = R * .085; x.strokeStyle = C['--ink']; x.beginPath(); x.arc(W / 2, W / 2, R, GATE + HALF, GATE - HALF + Math.PI * 2); x.stroke();
-    x.textAlign = 'center'; const fs = Math.max(11, R * .072);
-    for (const o of A) { const px = T(o.x), py = T(o.y), r = R * .075, need = o === asker;
-      if (px < -20 || py < -20 || px > W + 20) continue;
-      if (need || o.glad) { const f = need ? (RM ? .4 : (t / 1300) % 1) : 1 - o.glad; x.globalAlpha = 1 - f; x.strokeStyle = need ? C['--o'] : C['--g']; x.lineWidth = 2; x.beginPath(); x.arc(px, py, r + 3 + f * R * .12, 0, 7); x.stroke(); x.globalAlpha = 1; }
-      x.fillStyle = C[o.c]; x.beginPath(); if (root.dataset.l === 'nokia') x.rect(px - r * .8, py - r * .8, r * 1.6, r * 1.6); else x.arc(px, py, r, 0, 7); x.fill();
-      if (o.inside) { x.font = `600 ${fs}px ${C['--ft']}`; x.fillStyle = C['--ink']; x.fillText(o.n, px, py + r + fs * 1.15); if (o.a) { x.font = `400 ${fs * .88}px ${C['--ft']}`; x.fillStyle = C['--mute']; x.fillText(o.a, px, py + r + fs * 2.2); } } }
-  };
-  let last = 0, clock = 0;
-  const loop = (n) => { let gap = Math.min(600, n - last || 16); last = n; while (gap > 0) { const dt = Math.min(20, gap); clock += dt; move(clock, dt); gap -= 20; } tell(); draw(clock); if (on) raf = requestAnimationFrame(loop); };
-  function paint() { const s = getComputedStyle(cv); for (const k of ['--ink', '--mute', '--o', '--g', '--a', '--b', '--ft']) C[k] = s.getPropertyValue(k).trim(); if (W) draw(clock); }
-  const size = () => { const d = Math.min(2, devicePixelRatio || 1); W = cv.clientWidth; R = W * .4; cv.width = cv.height = W * d; x.setTransform(d, 0, 0, d, 0, 0); paint(); };
-  new ResizeObserver(size).observe(cv); size(); tell();
-  if (!RM) new IntersectionObserver(([e]) => { on = e.isIntersecting; cancelAnimationFrame(raf); if (on) { last = performance.now(); raf = requestAnimationFrame(loop); } }).observe(cv);
-})();
-</script>
+<footer><p>Corral is an independent app. It is not affiliated with Anthropic, OpenAI, Apple, Microsoft, Nokia or any other company named here. Names and marks belong to their owners.</p><p><a href="https://github.com/ishanmalu/corral">GitHub</a> · <a href="https://github.com/ishanmalu/corral/releases/latest">Release notes</a> · MIT · <a href="https://ishanmalu.dev">Made by Ishan Malu</a></p></footer>
+<script src="site.js"></script>
+<script defer src="/_vercel/insights/script.js"></script>
 </body>
 </html>

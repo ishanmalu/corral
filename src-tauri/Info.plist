@@ -4,5 +4,6 @@
 <dict>
   <key>NSSpeechRecognitionUsageDescription</key><string>Corral turns what you say into a prompt, on this Mac. Audio is never sent anywhere by Corral.</string>
   <key>NSMicrophoneUsageDescription</key><string>Corral listens while you hold the dictation key, so you can speak a prompt.</string>
+  <key>NSAppleEventsUsageDescription</key><string>A command that you or an agent ran in Corral wants to control another app.</string>
 </dict>
 </plist>
