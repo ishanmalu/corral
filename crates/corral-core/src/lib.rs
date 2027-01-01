@@ -1182,7 +1182,7 @@ impl Core {
         };
         let (program, mut args) = env::command_for(&prof.agent, resume, session.as_deref(), &self.hooks)?;
         let (lean_args, lean_mcp) = self.lean_launch(id, &prof.agent);
-        args.extend(self.mcp_args_for(&prof, lean_mcp.as_deref())?);
+        args.extend(self.mcp_args_for(&prof, &cwd, lean_mcp.as_deref())?);
         args.extend(lean_args);
         if is_claude {
             let prefs = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).claude.clone();
@@ -1608,7 +1608,7 @@ impl Core {
             args.push(if resume { "--resume".into() } else { "--session-id".into() });
             args.push(session.clone());
             let (lean_args, lean_mcp) = self.lean_launch(id, &prof.agent);
-            args.extend(self.mcp_args_for(&prof, lean_mcp.as_deref())?);
+            args.extend(self.mcp_args_for(&prof, &cwd, lean_mcp.as_deref())?);
             args.extend(lean_args);
             let cfg = prof.config_dir.as_ref().map(PathBuf::from);
             let mut envs = env::agent_env(&prof.agent, cfg.as_deref());
@@ -1823,7 +1823,7 @@ impl Core {
 
     /// Launch args that hand this account's MCP servers to its agent, limited to `only`
     /// (server ids) when a lean chat picked its servers.
-    fn mcp_args_for(&self, prof: &Profile, only: Option<&[String]>) -> Result<Vec<String>, String> {
+    fn mcp_args_for(&self, prof: &Profile, cwd: &std::path::Path, only: Option<&[String]>) -> Result<Vec<String>, String> {
         let servers: Vec<McpServer> = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mcp.iter().filter(|s| s.profiles.contains(&prof.id) && only.is_none_or(|o| o.contains(&s.id))).cloned().collect();
         if servers.is_empty() {
             return Ok(vec![]);
@@ -1865,9 +1865,9 @@ impl Core {
                     out.push("-c".into());
                     out.push(format!("mcp_servers.{}.args={}", s.name, serde_json::to_string(&s.args).unwrap()));
                 }
-                // This would replace instructions of your own.
-                let cfg = prof.config_dir.as_ref().map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex"))).map(|d| d.join("config.toml"));
-                let own = cfg.and_then(|c| std::fs::read_to_string(c).ok()).is_some_and(|t| t.contains("developer_instructions"));
+                // This would replace instructions of your own: the account's, or the project's.
+                let home = prof.config_dir.as_ref().map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex")));
+                let own = home.into_iter().chain(cwd.ancestors().map(|d| d.join(".codex"))).any(|d| std::fs::read_to_string(d.join("config.toml")).is_ok_and(|t| t.contains("developer_instructions")));
                 if !own && servers.iter().any(|s| s.name == BLOOD_BROWSER) {
                     out.extend(["-c".into(), format!("developer_instructions={}", serde_json::to_string(BLOOD_BROWSER_FIRST).unwrap())]);
                 }
@@ -2217,20 +2217,20 @@ mod tests {
         let s = core
             .mcp_save(McpServer { name: "files".into(), command: "npx".into(), args: vec!["-y".into(), "srv".into()], ..Default::default() }, HashMap::new())
             .unwrap();
-        assert!(core.mcp_args_for(&claude, None).unwrap().is_empty(), "off by default");
+        assert!(core.mcp_args_for(&claude, &dir, None).unwrap().is_empty(), "off by default");
         core.mcp_toggle(&s.id, &claude.id, true).unwrap();
-        let args = core.mcp_args_for(&claude, None).unwrap();
+        let args = core.mcp_args_for(&claude, &dir, None).unwrap();
         assert_eq!(args[0], "--mcp-config");
         let cfg = std::fs::read_to_string(&args[1]).unwrap();
         assert!(cfg.contains("\"files\"") && cfg.contains("\"npx\""));
-        assert!(core.mcp_args_for(&other, None).unwrap().is_empty(), "other account untouched");
+        assert!(core.mcp_args_for(&other, &dir, None).unwrap().is_empty(), "other account untouched");
         assert!(!args.contains(&"--append-system-prompt".to_string()));
         // Blood Browser also tells the agent to use it before Chrome, only where it's on.
         let b = core.mcp_save(McpServer { name: BLOOD_BROWSER.into(), command: BLOOD_BROWSER.into(), ..Default::default() }, HashMap::new()).unwrap();
-        assert_eq!(core.mcp_args_for(&claude, None).unwrap(), args);
+        assert_eq!(core.mcp_args_for(&claude, &dir, None).unwrap(), args);
         core.mcp_toggle(&b.id, &claude.id, true).unwrap();
-        assert_eq!(core.mcp_args_for(&claude, None).unwrap()[2..], ["--append-system-prompt", BLOOD_BROWSER_FIRST]);
-        assert_eq!(core.mcp_args_for(&claude, Some(&[s.id.clone()])).unwrap(), args, "a lean chat without it");
+        assert_eq!(core.mcp_args_for(&claude, &dir, None).unwrap()[2..], ["--append-system-prompt", BLOOD_BROWSER_FIRST]);
+        assert_eq!(core.mcp_args_for(&claude, &dir, Some(&[s.id.clone()])).unwrap(), args, "a lean chat without it");
         assert!(BLOOD_BROWSER_FIRST.contains("make or change a web page or a game, test it"));
         // Codex gets the same words, unless its own settings already hold such instructions: these would replace them.
         let home = dir.join("codex");
@@ -2238,9 +2238,15 @@ mod tests {
         let mut codex = other.clone();
         (codex.agent, codex.config_dir) = ("codex".into(), Some(home.to_string_lossy().into_owned()));
         core.mcp_toggle(&b.id, &codex.id, true).unwrap();
-        let says = || core.mcp_args_for(&codex, None).unwrap().iter().any(|a| a.starts_with("developer_instructions=") && a.contains("not Chrome"));
+        let says = || core.mcp_args_for(&codex, &dir.join("app"), None).unwrap().iter().any(|a| a.starts_with("developer_instructions=") && a.contains("not Chrome"));
         assert!(says());
         std::fs::write(home.join("config.toml"), "developer_instructions = \"mine\"\n").unwrap();
+        assert!(!says());
+        // A project's own settings count too.
+        std::fs::remove_file(home.join("config.toml")).unwrap();
+        assert!(says());
+        std::fs::create_dir_all(dir.join(".codex")).unwrap();
+        std::fs::write(dir.join(".codex/config.toml"), "developer_instructions = \"ours\"\n").unwrap();
         assert!(!says());
         let _ = std::fs::remove_dir_all(&dir);
     }

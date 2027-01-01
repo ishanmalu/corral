@@ -15,7 +15,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 /// The done check that tests the task's pages in Blood Browser. The agent writes the script.
 pub const PAGE_CHECK: &str = "sh .corral/page-check.sh";
 /// Sent with the prompt of such a task. One line, like every prompt.
-const PAGE_CHECK_ASK: &str = "When the work is done, write a test of the pages you changed, in two files (update them if they are there): .corral/page-check.sh and .corral/page-check.js. Corral runs the first with sh from this folder when your turn ends. It must start this folder's own dev server on a free port (the usual one may serve another copy of the project), stop that server on exit with trap, wait until it answers, put the port in a copy of the .js file (that file can't read the environment), run it with: blood-browser run THE_COPY --allow-private-networks --window-size 1280x800 --download-dir \"$CORRAL_PICTURES\" and exit with its exit code. The .js file is the body of an async function with a page object: await page.goto(url), page.click(selector), page.fill(selector, value), page.wait({ selector, timeoutMs }), page.evaluate(() => ...) and page.screenshot('name.png'). Throw an Error when something is wrong. Click never waits: if another element covers the target, wait and try again. Wait until animations end before a picture. Take at most 4 pictures. Open only local pages. Some WebGL games fail to start there: test the canvas mode if the game has one, else say in your reply that this test can't cover the game. Run it once yourself with CORRAL_PICTURES set to a new temporary folder, and fix what fails.";
+const PAGE_CHECK_ASK: &str = "When the work is done, write a test of the pages you changed, in two files (update them if they are there): .corral/page-check.sh and .corral/page-check.js. Keep them out of git: put a * in .corral/.gitignore. Corral runs the first with sh from this folder when your turn ends. It must start this folder's own dev server on a free port (the usual one may serve another copy of the project), stop that server on exit with trap, wait until it answers, put the port in a copy of the .js file (that file can't read the environment), run it with: blood-browser run THE_COPY --allow-private-networks --window-size 1280x800 --download-dir \"$CORRAL_PICTURES\" and exit with its exit code. The .js file is the body of an async function with a page object: await page.goto(url), page.click(selector), page.fill(selector, value), page.wait({ selector, timeoutMs }), page.evaluate(() => ...) and page.screenshot('name.png'). Throw an Error when something is wrong. Click never waits: if another element covers the target, wait and try again. Wait until animations end before a picture. Take at most 4 pictures. Open only local pages. Some WebGL games fail to start there: test the canvas mode if the game has one, else say in your reply that this test can't cover the game. Run it once yourself with CORRAL_PICTURES set to a new temporary folder, and fix what fails.";
 /// Largest picture shown on a task's card.
 const MAX_PICTURE: u64 = 8 * 1024 * 1024;
 
@@ -142,6 +142,11 @@ impl Core {
         if cmd == PAGE_CHECK {
             let Ok(p) = self.pictures_dir(id) else { return (false, "Bad task.".into()) };
             let _ = std::fs::remove_dir_all(&p);
+            // Else its files block "Merge & done", or land in the project.
+            let ignore = std::path::Path::new(dir).join(".corral/.gitignore");
+            if !ignore.exists() {
+                let _ = std::fs::write(ignore, "*\n");
+            }
             if !std::fs::read_to_string(std::path::Path::new(dir).join(".corral/page-check.sh")).is_ok_and(|s| s.contains(&page_check_mark(id))) {
                 return (false, "The agent wrote no page check for this task.".into());
             }
@@ -487,6 +492,7 @@ mod tests {
         assert!(core.task_pictures(&t.id).unwrap().is_empty(), "the last run's pictures only");
         assert!(core.task_pictures("../x").is_err());
         assert!(t.ask().ends_with(&page_check_mark(&t.id)));
+        assert_eq!(std::fs::read_to_string(work.join(".corral/.gitignore")).unwrap_or_default(), "*\n", "its files don't block a merge or land in the project");
         std::fs::write(work.join(".corral/page-check.sh"), "exit 0").unwrap();
         assert!(!core.run_task_check(&t.id, PAGE_CHECK, work.to_str().unwrap()).0, "an earlier task's script doesn't count");
         core.task_delete(&t.id).unwrap();
