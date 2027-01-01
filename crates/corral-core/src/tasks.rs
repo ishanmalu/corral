@@ -113,8 +113,16 @@ fn one_line(p: &str) -> String {
 }
 
 impl Core {
+    /// A running task whose chat has a question open says so in its note (not saved).
     pub fn task_board(&self) -> Board {
-        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.clone()
+        let mut b = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.clone();
+        for t in b.tasks.iter_mut().filter(|t| t.status == RUNNING) {
+            if t.chat_id.as_deref().is_some_and(|c| self.waiting_on_you(c)) {
+                let ask = "Waiting for your answer in its chat";
+                t.note = Some(t.note.take().map_or(ask.into(), |n| format!("{n} · {ask}")));
+            }
+        }
+        b
     }
 
     pub(crate) fn edit_task<T>(&self, id: &str, f: impl FnOnce(&mut Task) -> T) -> Result<T, String> {
@@ -412,6 +420,56 @@ mod tests {
         assert!(!b.auto_dispatch);
     }
 
+    /// Against the real Claude Code, not signed in, so nothing is spent and your own Claude
+    /// settings stay as they are. Never answers the trust question.
+    ///   cargo test -p corral-core real_claude_trust -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_claude_trust_in_a_worktree() {
+        use std::sync::Arc;
+        use std::time::Instant;
+        // The tests beside this one put a fake `claude` in its place.
+        let _bin = crate::env::TEST_BIN_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("corral-trust-real-{}", new_id()));
+        let core = Arc::new(Core::open(dir.join("data")).unwrap());
+        let prof = core.add_profile(crate::NewProfile { name: "Real".into(), group: "Test".into(), agent: "claude".into(), color: String::new(), isolated: true, allowed_folders: vec![], provider: None, url: None, host: None, remote_command: None }).unwrap();
+        core.db.lock().unwrap().profiles.retain(|p| p.id == prof.id);
+        core.auto.lock().unwrap().refreshed.insert(prof.id.clone(), now() + 3_600_000);
+        let cfg = std::path::PathBuf::from(prof.config_dir.unwrap());
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join(".claude.json"), r#"{"hasCompletedOnboarding":true,"theme":"dark"}"#).unwrap();
+        core.watch(Arc::new(|_| {}));
+        // `own`: the project brings its own Claude settings.
+        let start = |name: &str, own: bool| {
+            let repo = dir.join(name);
+            std::fs::create_dir_all(repo.join(".claude")).unwrap();
+            std::fs::write(repo.join("README"), "hi").unwrap();
+            if own {
+                std::fs::write(repo.join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(ls:*)"]}}"#).unwrap();
+            }
+            for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]] {
+                assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success(), "git {args:?}");
+            }
+            let t = core.task_save(TaskInput { id: None, title: name.into(), prompt: "Say hello".into(), folder: repo.to_str().unwrap().into(), agent: "claude".into(), check: None }).unwrap();
+            core.task_start(&t.id).unwrap()
+        };
+        let screen = |t: &Task| crate::strip_ansi(&String::from_utf8_lossy(&core.sessions.buffer(t.chat_id.as_ref().unwrap()).0)).split_whitespace().collect::<String>();
+        let waits = |t: &Task| core.task_board().tasks.iter().any(|x| x.id == t.id && x.note.as_deref().is_some_and(|n| n.contains("Waiting for your answer")));
+        let (plain, own) = (start("plain", false), start("own", true));
+        let t = Instant::now();
+        while !(screen(&plain).contains("ClaudeCodev") && waits(&own)) && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let (a, b) = (screen(&plain), screen(&own));
+        let (plain_waits, own_waits) = (waits(&plain), waits(&own));
+        for t in [&plain, &own] {
+            core.sessions.stop(t.chat_id.as_ref().unwrap());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(a.contains("ClaudeCodev") && !a.contains("Itrustthis") && !plain_waits, "a plain project starts: {a}");
+        assert!(b.contains("Itrustthis") && own_waits, "one with its own settings asks, and its card says so: {b}");
+    }
+
     /// Against a fake `claude`: a task starts in a worktree on the roomiest account,
     /// moves to Review when the turn ends (check passed), and auto-dispatch keeps
     /// at most `max_running` going, starting the next one when one finishes.
@@ -436,7 +494,7 @@ for a in "$@"; do [ $seen = 1 ] && first="$a"; [ "$a" = "--" ] && seen=1; done
 handle() {
   printf '%s\n' "$1" >> received.txt
   printf 'working\t\n' >> "$CORRAL_EVENTS"
-  case "$1" in *slow*) sleep 2 ;; esac
+  case "$1" in *slow*) sleep 2 ;; *trust*) printf 'Trust this repository?\n❯ No, exit\n  Yes, I trust this repository\n'; read -r _ ;; esac
   echo "ok: $1"
   printf 'stop\t\n' >> "$CORRAL_EVENTS"
 }
@@ -513,6 +571,10 @@ while IFS= read -r line; do handle "$line"; done
         assert_eq!(status(&b.id), TODO);
         wait("B to start after A", &|| status(&a.id) == REVIEW && status(&b.id) != TODO);
         wait("B in review", &|| status(&b.id) == REVIEW);
+
+        // Claude asks something first: the card says so.
+        let q = core.task_save(input("Q", "trust hello")).unwrap();
+        wait("the card to say it waits", &|| core.task_board().tasks.iter().any(|t| t.id == q.id && t.status == RUNNING && t.note.as_deref() == Some("on Roomy · Waiting for your answer in its chat")));
 
         // Review → back to To do clears the link.
         let back = core.task_move(&a.id, TODO, None).unwrap();

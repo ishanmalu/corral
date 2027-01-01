@@ -118,6 +118,8 @@ fn trust_folder(config_dir: Option<&str>, dir: &std::path::Path) {
         Some(d) => Some(PathBuf::from(d).join(".claude.json")),
         None => dirs::home_dir().map(|h| h.join(".claude.json")),
     }) else { return };
+    // Claude goes by the real path: a flag under a path with a link in it is never found.
+    let dir = &dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     // Claude rewrites this file itself while it runs. Read, edit, and only write if
     // the file is still exactly what we read (else try again), so neither side's
     // change is lost. Written atomically (temp file + rename).
@@ -2318,6 +2320,21 @@ mod tests {
         assert_eq!(v["projects"]["/a"]["allowedTools"][0], "Bash", "existing settings kept");
         assert_eq!(v["oauthAccount"]["x"], 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude looks a folder up by its real path; a worktree's path can go through a link
+    /// (a temporary folder on macOS, a home folder on another disk).
+    #[test]
+    fn trust_is_saved_under_the_real_path() {
+        let top = std::env::temp_dir().join(format!("corral-link-{}", new_id()));
+        std::fs::create_dir_all(top.join("real/tree")).unwrap();
+        std::os::unix::fs::symlink(top.join("real"), top.join("link")).unwrap();
+        std::fs::write(top.join(".claude.json"), "{}").unwrap();
+        trust_folder(top.to_str(), &top.join("link/tree"));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(top.join(".claude.json")).unwrap()).unwrap();
+        let real = top.join("real/tree").canonicalize().unwrap();
+        assert_eq!(v["projects"][real.to_str().unwrap()]["hasTrustDialogAccepted"], true, "{v}");
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]

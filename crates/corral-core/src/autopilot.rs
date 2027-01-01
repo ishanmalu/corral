@@ -141,11 +141,15 @@ pub fn has_limit_line(text: &str) -> bool {
 }
 
 /// The agent's question is still open at the end of this terminal text: "Do you want to …?",
-/// "Would you like to …?" or "Do you trust …?" over a numbered Yes. `pending`: it reported one.
+/// "Would you like to …?" or "Do you trust …?" over a numbered Yes, or Claude's "Yes, I trust this
+/// folder". `pending`: it reported one.
 fn question_open(tail: &str, pending: bool) -> bool {
     // The terminal text loses spaces when stripped, so compare without them.
     let t: String = tail.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
     let asked = ["doyouwant", "wouldyoulike", "doyoutrust", "oneyoutrust"].iter().filter_map(|q| t.rfind(q)).max().filter(|i| t[*i..].contains("1.yes"));
+    // Asked before Claude opens: its title line comes once you've answered.
+    let trust = t.rfind("yes,itrustthis").filter(|i| !t[*i..].contains("claudecodev"));
+    let asked = asked.max(trust);
     match asked {
         // Working again, or you pressed Esc.
         Some(i) => !t[i..].contains("esctointerrupt") && !t[i..].contains("interrupted"),
@@ -829,6 +833,10 @@ mod tests {
         assert!(!question_open(&format!("{ask}\n✻ Cooking… (3s · esc to interrupt)"), true), "answered: working again");
         assert!(!question_open(&format!("{ask}\n⎿ Interrupted · What should Claude do instead?"), true), "Esc");
         assert!(!question_open("Do you want me to fix the other one too?\n> ", false), "only words in a reply");
+        // Claude Code 2.1.358: no numbers, and "No" comes first, so Enter would refuse.
+        let trust = "Trustthisrepository?\n/x/repo\nOpenedfrom/x/tree\n❯No,exit\nYes,Itrustthisrepository\nentertoconfirm·esctocancel";
+        assert!(question_open(trust, false));
+        assert!(!question_open(&format!("{trust}\n▐▛███▛█ClaudeCodev2.1.358\n❯"), false), "answered: Claude opened");
         // Reported, but drawn in a way Corral doesn't know: don't type into it.
         assert!(question_open("Pick one\n❯ 1. Red", true) && !question_open("Pick one\n❯ 1. Red", false));
     }
