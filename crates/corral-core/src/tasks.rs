@@ -118,11 +118,16 @@ fn one_line(p: &str) -> String {
     p.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// In the script of a task's page check. Without it, an earlier task's script could pass this one.
+fn page_check_mark(id: &str) -> String {
+    format!("# corral task {id}")
+}
+
 impl Task {
     /// What the agent is told: the prompt, and how to write the page check when the task has one.
     pub(crate) fn ask(&self) -> String {
         let p = one_line(&self.prompt);
-        if self.check.as_deref() == Some(PAGE_CHECK) { format!("{p} {PAGE_CHECK_ASK}") } else { p }
+        if self.check.as_deref() == Some(PAGE_CHECK) { format!("{p} {PAGE_CHECK_ASK} Put this line in the .sh file, so Corral knows that it tests this task: {}", page_check_mark(&self.id)) } else { p }
     }
 }
 
@@ -137,6 +142,9 @@ impl Core {
         if cmd == PAGE_CHECK {
             let Ok(p) = self.pictures_dir(id) else { return (false, "Bad task.".into()) };
             let _ = std::fs::remove_dir_all(&p);
+            if !std::fs::read_to_string(std::path::Path::new(dir).join(".corral/page-check.sh")).is_ok_and(|s| s.contains(&page_check_mark(id))) {
+                return (false, "The agent wrote no page check for this task.".into());
+            }
             if let Err(e) = std::fs::create_dir_all(&p) {
                 return (false, format!("No folder for the pictures: {e}"));
             }
@@ -470,7 +478,7 @@ mod tests {
         assert!(t.ask().starts_with("fix the page When the work is done, ") && !t.ask().contains('\n'));
 
         let run = |script: &str| {
-            std::fs::write(work.join(".corral/page-check.sh"), script).unwrap();
+            std::fs::write(work.join(".corral/page-check.sh"), format!("{}\n{script}", page_check_mark(&t.id))).unwrap();
             core.run_task_check(&t.id, PAGE_CHECK, work.to_str().unwrap()).0
         };
         assert!(run("for i in 1 2 3 4 5; do printf x > \"$CORRAL_PICTURES/$i.png\"; done; ln -s /etc/hosts \"$CORRAL_PICTURES/0.png\""));
@@ -478,6 +486,9 @@ mod tests {
         assert!(!run("exit 2"), "a failed script fails the check");
         assert!(core.task_pictures(&t.id).unwrap().is_empty(), "the last run's pictures only");
         assert!(core.task_pictures("../x").is_err());
+        assert!(t.ask().ends_with(&page_check_mark(&t.id)));
+        std::fs::write(work.join(".corral/page-check.sh"), "exit 0").unwrap();
+        assert!(!core.run_task_check(&t.id, PAGE_CHECK, work.to_str().unwrap()).0, "an earlier task's script doesn't count");
         core.task_delete(&t.id).unwrap();
         assert!(!dir.join("data/page-checks").join(&t.id).exists());
         let _ = std::fs::remove_dir_all(&dir);
