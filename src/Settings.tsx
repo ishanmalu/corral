@@ -697,8 +697,8 @@ function Extensions({ snap, onChange, onError }: { snap: Snapshot; onChange: () 
         <div className="card">
           <div className="card-h"><span>Blood Browser</span><span className="dim small">a fast browser for agents</span></div>
           <div className="dim small">
-            Agents open, click and test your local pages and games in it, with no window and little memory. New Claude chats try it before
-            Chrome; chats you already started only get its tools. Chrome stays for sign-ins, sound, video and games it can't run. It's new and hasn't had a security audit, so
+            Agents test each website and game they make in it before they say it's done, with no window and little memory. New chats try it
+            before Chrome; chats you already started only get its tools. Chrome stays for sign-ins, sound, video and games it can't run. It's new and hasn't had a security audit, so
             keep it to pages you trust.
           </div>
           <div className="form-acts">

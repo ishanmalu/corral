@@ -618,9 +618,9 @@ fn in_use(db: &Db, id: &str, dir: &str) -> bool {
 
 /// The MCP server name that Settings › Extensions gives Blood Browser, and its command.
 const BLOOD_BROWSER: &str = "blood-browser";
-/// Without this, Claude picks Chrome when both are there. Claude Code keeps the system prompt of a
+/// Without this, Claude picks Chrome when both are there, and tests a page only when you ask. Claude Code keeps the system prompt of a
 /// chat's first request, so a resumed chat can hold this after the server is gone: hence "when".
-const BLOOD_BROWSER_FIRST: &str = "When the blood-browser MCP tools are available: to open, click through or test local and test web pages and games, use them first, not Chrome. It has had no security audit: open only local pages and the user's own test sites in it, never other websites. Use Chrome when the page needs a sign-in, sound or video, or when it fails or looks wrong in blood-browser (some WebGL games do), and say that you switched. Its click tool takes no coordinates: to click in a canvas game, dispatch pointer and mouse events at the point with evaluate.";
+const BLOOD_BROWSER_FIRST: &str = "When the blood-browser MCP tools are available: after you make or change a web page or a game, test it in them before you say it is done. Open it, use what you changed as a person would (for a game, play it), and fix what fails. To open, click through or test local and test web pages and games, use them first, not Chrome. It has had no security audit: open only local pages and the user's own test sites in it, never other websites. Use Chrome when the page needs a sign-in, sound or video, or when it fails or looks wrong in blood-browser (some WebGL games do), and say that you switched. Its click tool takes no coordinates: to click in a canvas game, dispatch pointer and mouse events at the point with evaluate.";
 
 /// Encrypted, or on this Mac. The host is compared whole: "localhost.example.com" isn't localhost.
 fn safe_mcp_url(u: &str) -> bool {
@@ -1865,6 +1865,12 @@ impl Core {
                     out.push("-c".into());
                     out.push(format!("mcp_servers.{}.args={}", s.name, serde_json::to_string(&s.args).unwrap()));
                 }
+                // This would replace instructions of your own.
+                let cfg = prof.config_dir.as_ref().map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex"))).map(|d| d.join("config.toml"));
+                let own = cfg.and_then(|c| std::fs::read_to_string(c).ok()).is_some_and(|t| t.contains("developer_instructions"));
+                if !own && servers.iter().any(|s| s.name == BLOOD_BROWSER) {
+                    out.extend(["-c".into(), format!("developer_instructions={}", serde_json::to_string(BLOOD_BROWSER_FIRST).unwrap())]);
+                }
                 Ok(out)
             }
             _ => Ok(vec![]),
@@ -2225,6 +2231,17 @@ mod tests {
         core.mcp_toggle(&b.id, &claude.id, true).unwrap();
         assert_eq!(core.mcp_args_for(&claude, None).unwrap()[2..], ["--append-system-prompt", BLOOD_BROWSER_FIRST]);
         assert_eq!(core.mcp_args_for(&claude, Some(&[s.id.clone()])).unwrap(), args, "a lean chat without it");
+        assert!(BLOOD_BROWSER_FIRST.contains("make or change a web page or a game, test it"));
+        // Codex gets the same words, unless its own settings already hold such instructions: these would replace them.
+        let home = dir.join("codex");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut codex = other.clone();
+        (codex.agent, codex.config_dir) = ("codex".into(), Some(home.to_string_lossy().into_owned()));
+        core.mcp_toggle(&b.id, &codex.id, true).unwrap();
+        let says = || core.mcp_args_for(&codex, None).unwrap().iter().any(|a| a.starts_with("developer_instructions=") && a.contains("not Chrome"));
+        assert!(says());
+        std::fs::write(home.join("config.toml"), "developer_instructions = \"mine\"\n").unwrap();
+        assert!(!says());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
