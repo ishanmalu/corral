@@ -8,8 +8,8 @@ import { drag } from "./drag";
 import { useArm } from "./useArm";
 import { useKept } from "./useKept";
 import { useBeside, usePage } from "./usePage";
-import type { Chat } from "./api";
-import { board as api, todoOrder, type Board, type Task, type TaskStatus } from "./boardApi";
+import { api as app, type Chat } from "./api";
+import { PAGE_CHECK, board as api, todoOrder, type Board, type Task, type TaskStatus } from "./boardApi";
 
 const COLS: { id: TaskStatus; label: string }[] = [
   { id: "todo", label: "To do" },
@@ -42,6 +42,8 @@ export default function TaskBoard(props: TaskBoardProps) {
   const park = () => { setParked(draft); setDraft(null); };
   const [focus, setFocus] = useState<string | null>(null);
   const [armed, arm] = useArm();
+  const [blood, setBlood] = useState(false);
+  useEffect(() => { app.bloodBrowserInstalled().then(setBlood).catch(() => {}); }, []);
   const root = useRef<HTMLDivElement>(null);
   const beside = useBeside();
   usePage(root, !beside);
@@ -240,9 +242,10 @@ export default function TaskBoard(props: TaskBoardProps) {
                     </div>
                     {t.checkResult && (
                       <div className={"tkb-check " + (t.checkResult.ok ? "ok" : "bad")} title={t.checkResult.output}>
-                        {t.checkResult.ok ? "✓ check passed" : "✕ check failed"} · <code>{t.check}</code>
+                        {t.checkResult.ok ? "✓ check passed" : "✕ check failed"} · <code>{t.check === PAGE_CHECK ? "pages in Blood Browser" : t.check}</code>
                       </div>
                     )}
+                    {t.checkResult && t.check === PAGE_CHECK && <Pictures key={t.checkResult.at} id={t.id} />}
                     {armed === t.id && t.status !== "todo" && t.status !== "done" && <div className="tkb-note bad">Press ⌫ again to delete it</div>}
                     {t.note && <div className={"tkb-note" + (t.status === "todo" ? " bad" : "")}>{t.note}</div>}
                     <ChainLine task={t} tasks={b?.tasks ?? []} say={say} />
@@ -317,6 +320,12 @@ export default function TaskBoard(props: TaskBoardProps) {
               </label>
               <label className="grow">Done check (optional)<input value={draft.check} placeholder="e.g. cargo test" onChange={(e) => setDraft({ ...draft, check: e.target.value })} /></label>
             </div>
+            {(blood || draft.check === PAGE_CHECK) && (
+              <label className="tkb-pages">
+                <input type="checkbox" checked={draft.check === PAGE_CHECK} onChange={(e) => setDraft({ ...draft, check: e.target.checked ? PAGE_CHECK : "" })} />
+                <span>Check the pages in Blood Browser <span className="tkb-dim">The agent writes a script that tests the pages it changed. Corral runs it when the turn ends and puts its pictures on the card.</span></span>
+              </label>
+            )}
             <p className="tkb-dim">Runs in its own git worktree on the {draft.agent === "codex" ? "Codex" : "Claude"} account with the most room.</p>
             <div className="tkb-acts end">
               <button type="button" className="tkb-btn" onClick={() => { setDraft(null); setParked(null); }}>Cancel</button>
@@ -326,6 +335,20 @@ export default function TaskBoard(props: TaskBoardProps) {
         </div>
       )}
     </div>
+  );
+}
+
+/** What the last page check saw. A click makes them large. */
+function Pictures({ id }: { id: string }) {
+  const [pics, setPics] = useState<string[]>([]);
+  const [large, setLarge] = useState(false);
+  useEffect(() => { api.pictures(id).then(setPics).catch(() => {}); }, [id]);
+  if (!pics.length) return null;
+  return (
+    <button type="button" className={"tkb-pics" + (large ? " large" : "")} aria-expanded={large} aria-label={large ? "Make the pictures small" : "Make the pictures large"}
+      onClick={() => setLarge(!large)} onDoubleClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === "Enter" && e.stopPropagation()}>
+      {pics.map((p, i) => <img key={i} src={p} alt={`Picture ${i + 1} of the page check`} />)}
+    </button>
   );
 }
 
@@ -372,6 +395,12 @@ const CSS = `
 .tkb-tag { font-size: var(--fs-xs); padding: 0 5px; border-radius: 999px; background: var(--hover, #151518); color: var(--t2, #a0a0a8); }
 .tkb-check { margin-top: 4px; font-size: var(--fs-s); }
 .tkb-check.ok { color: var(--green, #6fcf97); } .tkb-check.bad { color: var(--red, #e0707a); }
+.tkb-pics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: 100%; margin-top: 6px; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.tkb-pics.large { grid-template-columns: minmax(0, 1fr); cursor: zoom-out; }
+.tkb-pics img { width: 100%; display: block; border: 1px solid var(--line, #1c1c20); border-radius: 5px; }
+.tkb-form label.tkb-pages { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; }
+.tkb-form .tkb-pages input { width: auto; margin: 3px 0 0; accent-color: var(--t1, #e7e7ea); }
+.tkb-pages .tkb-dim { display: block; }
 .tkb-check code { font: inherit; color: var(--t3, #85858f); }
 .tkb-note { margin-top: 4px; font-size: var(--fs-s); color: var(--t3, #85858f); }
 .tkb-note.bad { color: var(--red, #e0707a); }

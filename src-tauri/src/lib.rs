@@ -784,6 +784,11 @@ fn task_delete(c: C<'_>, id: String) -> Result<(), String> {
     c.task_delete(&id)
 }
 #[tauri::command]
+async fn task_pictures(c: C<'_>, id: String) -> Result<Vec<String>, String> {
+    let core = c.inner().clone();
+    blocking(move || core.task_pictures(&id)).await
+}
+#[tauri::command]
 async fn task_start(c: C<'_>, id: String) -> Result<corral_core::tasks::Task, String> {
     let core = c.inner().clone();
     blocking(move || core.task_start(&id)).await
@@ -1762,7 +1767,7 @@ pub fn run() {
             chat_history, chat_send, chat_cancel, refresh_usage, rescan_agents, archived_chats, restore_chat, install_cli, token_stats, reorder, clear_restorable, set_claude_prefs, folder_info, set_view, make_structured, structured_history, structured_send, structured_answer, structured_stop, structured_mode, panel_open, quit_all, mcp_save, mcp_delete, blood_browser_installed, mcp_toggle, purge_archived, clear_stats, data_info, chat_changes, chat_commit, chat_merge, report_save, open_notices, update_tray, web_show, web_hide, web_nav, web_close,
             usage_history, queue_prompt, set_queue, set_resume, start_run, stop_run, send_prompt, move_chat, chat_tokens, set_daily, continue_all, approvals, answer_approval, chat_review, chat_apply_review, chat_review_count, chat_context,
             route_accounts, routed_profile, limit_forecasts, smart_routing, set_smart_routing, handoff_chat,
-            tasks_board, task_save, task_delete, task_start, task_move, task_done, task_set_auto, task_set_collect, left_continue, templates_list, template_save, template_delete, template_from_chat, template_use, chat_projects,
+            tasks_board, task_save, task_delete, task_pictures, task_start, task_move, task_done, task_set_auto, task_set_collect, left_continue, templates_list, template_save, template_delete, template_from_chat, template_use, chat_projects,
             start_run_until, add_schedule, set_schedules, set_review_gate, review_notes, plan_status,
             pr_status, pr_send, weekly_report, chat_replay,
             lean_get, lean_set, chat_lean_set, lean_budget, compact_chat, claude_md_check, commands_list, command_save, command_delete, command_expand, command_sync,

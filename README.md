@@ -40,6 +40,7 @@ You can also [build it from source](#build-and-run).
   OpenAI-compatible server, with monthly request caps per key.
 - **Task board.** Queue tasks for the account with the most room. What a chat says it
   left undone lands there by itself: continue it in the same chat with one click.
+  With Blood Browser installed, a task can also test the pages it changed and show you pictures.
 - **iPhone app.** Approve requests, chat, run tasks and saved agents, make designs,
   read the news and see what your Mac is working on, over Tailscale.
 - **As simple or as full as you like.** The top bar starts with just the chat's name; everything

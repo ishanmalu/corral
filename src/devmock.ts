@@ -200,6 +200,7 @@ export function installDevMock() {
         tasks.push(t);
         return t;
       }
+      case "task_pictures": return ["#dde3ea", "#c9d6c3"].map((c) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800"><rect width="1280" height="800" fill="${c}"/></svg>`));
       case "task_delete": { const i = tasks.findIndex((x) => x.id === a.id); if (i >= 0) tasks.splice(i, 1); return null; }
       case "task_start": return taskMove(a.id, "running");
       case "task_move": return taskMove(a.id, a.status);

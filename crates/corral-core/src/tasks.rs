@@ -12,6 +12,12 @@ pub const REVIEW: &str = "review";
 pub const DONE: &str = "done";
 const STATUSES: [&str; 4] = [TODO, RUNNING, REVIEW, DONE];
 const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
+/// The done check that tests the task's pages in Blood Browser. The agent writes the script.
+pub const PAGE_CHECK: &str = "sh .corral/page-check.sh";
+/// Sent with the prompt of such a task. One line, like every prompt.
+const PAGE_CHECK_ASK: &str = "When the work is done, write a test of the pages you changed, in two files (update them if they are there): .corral/page-check.sh and .corral/page-check.js. Corral runs the first with sh from this folder when your turn ends. It must start this folder's own dev server on a free port (the usual one may serve another copy of the project), stop that server on exit with trap, wait until it answers, put the port in a copy of the .js file (that file can't read the environment), run it with: blood-browser run THE_COPY --allow-private-networks --window-size 1280x800 --download-dir \"$CORRAL_PICTURES\" and exit with its exit code. The .js file is the body of an async function with a page object: await page.goto(url), page.click(selector), page.fill(selector, value), page.wait({ selector, timeoutMs }), page.evaluate(() => ...) and page.screenshot('name.png'). Throw an Error when something is wrong. Click never waits: if another element covers the target, wait and try again. Wait until animations end before a picture. Take at most 4 pictures. Open only local pages. Run it once yourself with CORRAL_PICTURES set to a new temporary folder, and fix what fails.";
+/// Largest picture shown on a task's card.
+const MAX_PICTURE: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,7 +118,43 @@ fn one_line(p: &str) -> String {
     p.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+impl Task {
+    /// What the agent is told: the prompt, and how to write the page check when the task has one.
+    pub(crate) fn ask(&self) -> String {
+        let p = one_line(&self.prompt);
+        if self.check.as_deref() == Some(PAGE_CHECK) { format!("{p} {PAGE_CHECK_ASK}") } else { p }
+    }
+}
+
 impl Core {
+    fn pictures_dir(&self, id: &str) -> Result<std::path::PathBuf, String> {
+        Ok(self.data_dir.join("page-checks").join(safe_id(id)?))
+    }
+
+    /// Runs a task's done check in `dir`. A page check gets an empty folder for its pictures.
+    fn run_task_check(&self, id: &str, cmd: &str, dir: &str) -> (bool, String) {
+        let mut cmd = cmd.to_string();
+        if cmd == PAGE_CHECK {
+            let Ok(p) = self.pictures_dir(id) else { return (false, "Bad task.".into()) };
+            let _ = std::fs::remove_dir_all(&p);
+            if let Err(e) = std::fs::create_dir_all(&p) {
+                return (false, format!("No folder for the pictures: {e}"));
+            }
+            cmd = format!("CORRAL_PICTURES='{}' {cmd}", p.to_string_lossy().replace('\'', "'\\''"));
+        }
+        crate::automation::run_check(&cmd, std::path::Path::new(dir), CHECK_TIMEOUT)
+    }
+
+    /// The pictures of a task's last page check, as data addresses. At most 4.
+    pub fn task_pictures(&self, id: &str) -> Result<Vec<String>, String> {
+        use base64::Engine;
+        let Ok(files) = std::fs::read_dir(self.pictures_dir(id)?) else { return Ok(vec![]) };
+        // `metadata` of an entry doesn't follow links: only pictures that are really there.
+        let mut files: Vec<_> = files.flatten().filter(|f| f.path().extension().is_some_and(|x| x == "png") && f.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_PICTURE)).map(|f| f.path()).collect();
+        files.sort();
+        Ok(files.iter().take(4).filter_map(|f| std::fs::read(f).ok()).map(|b| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b))).collect())
+    }
+
     /// A running task whose chat has a question open says so in its note (not saved).
     pub fn task_board(&self) -> Board {
         let mut b = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.clone();
@@ -186,6 +228,9 @@ impl Core {
 
     pub fn task_delete(&self, id: &str) -> Result<(), String> {
         let mut db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(p) = self.pictures_dir(id) {
+            let _ = std::fs::remove_dir_all(p);
+        }
         crate::leftovers::hide(&mut db.tasks, id);
         db.tasks.tasks.retain(|t| t.id != id);
         self.store.save(&db)
@@ -287,7 +332,7 @@ impl Core {
                 x.note = Some(format!("on {name}"));
                 x.check_result = None;
             })?;
-            self.send_prompt(&chat.id, &one_line(&t.prompt)).map_err(|e| format!("Chat opened but the prompt didn't go out: {e}"))
+            self.send_prompt(&chat.id, &t.ask()).map_err(|e| format!("Chat opened but the prompt didn't go out: {e}"))
         })();
         if let Err(e) = result {
             let _ = self.edit_task(id, |x| {
@@ -349,7 +394,7 @@ impl Core {
         for t in found {
             let result = t.check.as_ref().map(|cmd| {
                 let dir = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).chats.iter().find(|c| c.id == chat_id).map(|c| c.cwd.clone()).unwrap_or(t.folder.clone());
-                let (ok, out) = crate::automation::run_check(cmd, std::path::Path::new(&dir), CHECK_TIMEOUT);
+                let (ok, out) = self.run_task_check(&t.id, cmd, &dir);
                 CheckResult { ok, output: crate::automation::tail_lines(&out, 30), at: now() }
             });
             let _ = self.edit_task(&t.id, |x| {
@@ -412,6 +457,31 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_checks_ask_for_a_script_and_keep_its_pictures() {
+        let dir = std::env::temp_dir().join(format!("corral page's check {}", crate::new_id()));
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join(".corral")).unwrap();
+        let core = Core::open(dir.join("data")).unwrap();
+        let save = |check: &str| core.task_save(TaskInput { id: None, title: "".into(), prompt: "fix\nthe page".into(), folder: work.to_str().unwrap().into(), agent: "claude".into(), check: Some(check.into()) }).unwrap();
+        assert_eq!(save("cargo test").ask(), "fix the page");
+        let t = save(PAGE_CHECK);
+        assert!(t.ask().starts_with("fix the page When the work is done, ") && !t.ask().contains('\n'));
+
+        let run = |script: &str| {
+            std::fs::write(work.join(".corral/page-check.sh"), script).unwrap();
+            core.run_task_check(&t.id, PAGE_CHECK, work.to_str().unwrap()).0
+        };
+        assert!(run("for i in 1 2 3 4 5; do printf x > \"$CORRAL_PICTURES/$i.png\"; done; ln -s /etc/hosts \"$CORRAL_PICTURES/0.png\""));
+        assert_eq!(core.task_pictures(&t.id).unwrap(), vec!["data:image/png;base64,eA=="; 4]);
+        assert!(!run("exit 2"), "a failed script fails the check");
+        assert!(core.task_pictures(&t.id).unwrap().is_empty(), "the last run's pictures only");
+        assert!(core.task_pictures("../x").is_err());
+        core.task_delete(&t.id).unwrap();
+        assert!(!dir.join("data/page-checks").join(&t.id).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn old_db_without_tasks_loads() {

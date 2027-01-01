@@ -69,10 +69,15 @@ export const runs = {
   discard: (id: string) => invoke<void>("agent_run_discard", { id }),
 };
 
+/** The done check that tests a task's pages in Blood Browser (core: PAGE_CHECK in tasks.rs). */
+export const PAGE_CHECK = "sh .corral/page-check.sh";
+
 export const board = {
   get: () => invoke<Board>("tasks_board"),
   save: (input: TaskInput) => invoke<Task>("task_save", { input }),
   remove: (id: string) => invoke<void>("task_delete", { id }),
+  /** Pictures of its last page check, as data addresses. */
+  pictures: (id: string) => invoke<string[]>("task_pictures", { id }),
   start: (id: string) => invoke<Task>("task_start", { id }),
   move: (id: string, status: TaskStatus, before: string | null = null) => invoke<Task>("task_move", { id, status, before }),
   done: (id: string, merge: boolean) => invoke<string>("task_done", { id, merge }),

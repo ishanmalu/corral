@@ -228,7 +228,7 @@ impl Core {
                 if free {
                     (t.status, t.chat_id, t.note, t.check_result) = (RUNNING.into(), Some(chat.to_string()), None, None);
                 }
-                free.then(|| t.prompt.clone())
+                free.then(|| t.ask())
             });
             if let Ok(Some(t)) = took {
                 texts.push((id, t));
