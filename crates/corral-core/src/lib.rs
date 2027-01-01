@@ -618,8 +618,9 @@ fn in_use(db: &Db, id: &str, dir: &str) -> bool {
 
 /// The MCP server name that Settings › Extensions gives Blood Browser, and its command.
 const BLOOD_BROWSER: &str = "blood-browser";
-/// Without this, Claude picks Chrome when both are there.
-const BLOOD_BROWSER_FIRST: &str = "To open, click through or test local and test web pages and games, use the blood-browser MCP tools first, not Chrome. Use Chrome when the page needs a sign-in, sound or video, or when it fails or looks wrong in blood-browser (some WebGL games do), and say that you switched. Its click tool takes no coordinates: to click in a canvas game, dispatch pointer and mouse events at the point with evaluate.";
+/// Without this, Claude picks Chrome when both are there. Claude Code keeps the system prompt of a
+/// chat's first request, so a resumed chat can hold this after the server is gone: hence "when".
+const BLOOD_BROWSER_FIRST: &str = "When the blood-browser MCP tools are available: to open, click through or test local and test web pages and games, use them first, not Chrome. It has had no security audit: open only local pages and the user's own test sites in it, never other websites. Use Chrome when the page needs a sign-in, sound or video, or when it fails or looks wrong in blood-browser (some WebGL games do), and say that you switched. Its click tool takes no coordinates: to click in a canvas game, dispatch pointer and mouse events at the point with evaluate.";
 
 /// Encrypted, or on this Mac. The host is compared whole: "localhost.example.com" isn't localhost.
 fn safe_mcp_url(u: &str) -> bool {
