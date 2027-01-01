@@ -49,8 +49,9 @@ You can also [build it from source](#build-and-run).
   accounts, projects and memory in the same place.
 - **Extras.** Model news (new models, lab
   posts and posts on X; no key needed, your own X API key makes it live), a terminal
-  (⌘T), full-text search, worktrees with commit / merge / PR, MCP per account, a
-  `corral` CLI and local API.
+  (⌘T), full-text search, worktrees with commit / merge / PR, MCP per account
+  (with [Blood Browser](https://bloodbrowser.context.dev) in one click, so agents test pages
+  without Chrome), a `corral` CLI and local API.
 
 ## How it's built
 

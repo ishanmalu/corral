@@ -36,7 +36,7 @@ const KEYWORDS: Record<string, string> = {
   Agents: "agents claude codex cursor grok opencode gemini install permissions trust folders actions ask each time never ask autopilot automation continue limits second opinion checks",
   Lean: "lean mode tokens cheaper model compact cache budget claude.md skills mcp rtk router plug-ins plugins hooks budgets short prompts",
   Commands: "commands slash / custom prompts sync claude code",
-  Extensions: "extensions mcp servers tools per account skills plugins",
+  Extensions: "extensions mcp servers tools per account skills plugins blood browser chrome test",
   System: "system command line cli terminal corral install sign-in windows open source licences licenses notices credits",
   Appearance: "appearance customize theme dark light backdrop intensity speed interface animations text size change review offer after polish font size density accent colour color motion animation terminal cursor voice talk speak speech read replies aloud kokoro dictation microphone",
   Phone: "phone iphone mobile app remote pair qr tailscale approvals slack discord alerts webhooks companion devices",
@@ -648,6 +648,13 @@ function Extensions({ snap, onChange, onError }: { snap: Snapshot; onChange: () 
   const [draft, setDraft] = useKept<{ name: string; kind: "local" | "remote"; command: string; args: string; url: string; env: string } | null>("settings:mcp", null);
   const [armed, setArmed] = useState<string | null>(null);
 
+  const hasBlood = snap.mcp.some((s) => s.name === "blood-browser");
+  const [blood, setBlood] = useState<boolean | null>(null);
+  useEffect(() => { if (!hasBlood) api.bloodBrowserInstalled().then(setBlood).catch(() => setBlood(false)); }, [hasBlood]);
+  // Private networks: without it, the browser refuses localhost.
+  const addBlood = () => api.mcpSave({ id: "", name: "blood-browser", command: "blood-browser", args: ["mcp", "--allow-private-networks", "--window-size", "1280x800"], url: null, envKeys: [], profiles: [] }, {})
+    .then(onChange).catch((e) => onError(String(e)));
+
   const save = async () => {
     if (!draft) return;
     // "KEY=value" lines: names stored, values go to the Keychain.
@@ -686,6 +693,21 @@ function Extensions({ snap, onChange, onError }: { snap: Snapshot; onChange: () 
         values (tokens) are kept in the Keychain.
       </p>
       {snap.mcp.length === 0 && !draft && <div className="card dim small">No servers yet.</div>}
+      {!hasBlood && blood !== null && (
+        <div className="card">
+          <div className="card-h"><span>Blood Browser</span><span className="dim small">a fast browser for agents</span></div>
+          <div className="dim small">
+            Agents open, click and test your local pages and games in it, with no window and little memory. Claude tries it before
+            Chrome. Chrome stays for sign-ins, sound, video and games it can't run. It's new and hasn't had a security audit, so
+            keep it to pages you trust.
+          </div>
+          <div className="form-acts">
+            {blood
+              ? <button className="btn" onClick={addBlood}>Add Blood Browser</button>
+              : <button className="btn" onClick={() => api.openExternal("https://bloodbrowser.context.dev/docs/install").catch((e) => onError(String(e)))}>How to install it</button>}
+          </div>
+        </div>
+      )}
       {snap.mcp.map((s) => (
         <div key={s.id} className="card">
           <div className="card-h">

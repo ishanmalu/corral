@@ -283,6 +283,7 @@ export const api = {
   commit: (id: string, message: string) => invoke<string>("chat_commit", { id, message }),
   merge: (id: string) => invoke<string>("chat_merge", { id }),
   mcpSave: (server: McpServer, secrets: Record<string, string>) => invoke<McpServer>("mcp_save", { server, secrets }),
+  bloodBrowserInstalled: () => invoke<boolean>("blood_browser_installed"),
   mcpDelete: (id: string) => invoke<void>("mcp_delete", { id }),
   mcpToggle: (id: string, profileId: string, on: boolean) => invoke<void>("mcp_toggle", { id, profileId, on }),
   purgeArchived: () => invoke<number>("purge_archived"),

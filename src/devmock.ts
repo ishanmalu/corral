@@ -75,6 +75,7 @@ function taskMove(tid: string, status: string) {
   t.updatedAt = Date.now();
   return t;
 }
+const mcp: any[] = [];
 const lean: Record<string, any> = { p1: { enabled: true, routineModels: true, onlyChosenMcp: true, noSkills: false, autoCompact: true, compactAt: 60, cacheAware: true, shortPrompts: true, budgets: true, claudeMdCheck: true, claudeMdWarn: 200, plugins: [] } };
 const userCommands: any = { sync: false, list: [
   { id: "starter-tests", name: "tests", description: "Run the tests and fix what fails", prompt: "Run the tests and fix failures. $ARGUMENTS", action: null },
@@ -89,7 +90,7 @@ function snapshot() {
   return {
     profiles, chats: chats.filter((c) => !c.archived), running: [...running], home: "/Users/me",
     agentsFound: Object.fromEntries(agents.map((a) => [a.id, a.installed])), usage, agents,
-    sites: [{ id: "claude", label: "Claude", url: "https://claude.ai/new" }], streaming: [], turns: [], mcp: [],
+    sites: [{ id: "claude", label: "Claude", url: "https://claude.ai/new" }], streaming: [], turns: [], mcp: [...mcp],
     claude: prefs, restorable: [],
     identities: { p1: { email: "me@example.com", organization: null, plan: "max", account: "a1" } }, today: 0,
   };
@@ -120,6 +121,9 @@ export function installDevMock() {
       case "x_key_set": return false;
       case "news_get": { const t = now / 1000; const p = (src: string, title: string, h: number, kind = "x", summary = "") => ({ title, url: `https://x.com/${src}/status/${h}`, source: src, at: t - h * 3600, kind, summary }); return { at: t, failed: [], live: false, items: [p("@OpenAI", "A new small model", 1, "x", "Half the price, same context."), p("anthropic", "Claude: Sonnet", 3, "model", "1000k context · $3.00/M in"), p("@GoogleDeepMind", "Robotics update", 5), p("Simon Willison", "Notes on tool use", 30, "post", "A long read.")] }; }
       case "design_skills": return ["taste", "ui-ux", "frontend-design", "find-skills"].map((n, i) => ({ name: n, description: "A skill", design: i < 3, path: `/x/${n}/SKILL.md` }));
+      case "blood_browser_installed": return true;
+      case "mcp_save": mcp.push({ ...a.server, id: "m" + (mcp.length + 1) }); return mcp[mcp.length - 1];
+      case "mcp_toggle": { const s = mcp.find((x) => x.id === a.id); if (s) s.profiles = [...s.profiles.filter((p: string) => p !== a.profileId), ...(a.on ? [a.profileId] : [])]; return null; }
       case "page_where": return { path: "/Users/you/shop/" + a.path, title: a.path };
       case "canvas_servers": return ["http://localhost:3000", "http://localhost:5173"];
       case "canvas_open": return a.target;

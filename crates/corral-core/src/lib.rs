@@ -616,6 +616,11 @@ fn in_use(db: &Db, id: &str, dir: &str) -> bool {
     db.chats.iter().any(|c| c.id != id && !c.archived && real(&c.cwd).starts_with(&dir))
 }
 
+/// The MCP server name that Settings › Extensions gives Blood Browser, and its command.
+const BLOOD_BROWSER: &str = "blood-browser";
+/// Without this, Claude picks Chrome when both are there.
+const BLOOD_BROWSER_FIRST: &str = "To open, click through or test local and test web pages and games, use the blood-browser MCP tools first, not Chrome. Use Chrome when the page needs a sign-in, sound or video, or when it fails or looks wrong in blood-browser (some WebGL games do), and say that you switched. Its click tool takes no coordinates: to click in a canvas game, dispatch pointer and mouse events at the point with evaluate.";
+
 /// Encrypted, or on this Mac. The host is compared whole: "localhost.example.com" isn't localhost.
 fn safe_mcp_url(u: &str) -> bool {
     url::Url::parse(u).is_ok_and(|u| u.scheme() == "https" || (u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
@@ -1748,6 +1753,11 @@ impl Core {
 
     // ---- MCP extensions -------------------------------------------------------
 
+    /// Blood Browser is on this Mac, so Settings › Extensions can add it with one click.
+    pub fn blood_browser_installed() -> bool {
+        env::which(BLOOD_BROWSER).is_some()
+    }
+
     /// Adds or updates a server. `secrets` are env values, stored in the Keychain.
     pub fn mcp_save(&self, mut s: McpServer, secrets: HashMap<String, String>) -> Result<McpServer, String> {
         s.name = s.name.trim().to_string();
@@ -1838,7 +1848,11 @@ impl Core {
                 store::private(&dir);
                 let path = dir.join(format!("{}.json", safe_id(&prof.id)?));
                 store::write_private(&path, &serde_json::json!({ "mcpServers": map }).to_string())?;
-                Ok(vec!["--mcp-config".into(), path.to_string_lossy().into_owned()])
+                let mut out = vec!["--mcp-config".into(), path.to_string_lossy().into_owned()];
+                if servers.iter().any(|s| s.name == BLOOD_BROWSER) {
+                    out.extend(["--append-system-prompt".into(), BLOOD_BROWSER_FIRST.into()]);
+                }
+                Ok(out)
             }
             "codex" => {
                 // Codex takes TOML overrides. Env secrets would land in argv, so
@@ -2203,6 +2217,13 @@ mod tests {
         let cfg = std::fs::read_to_string(&args[1]).unwrap();
         assert!(cfg.contains("\"files\"") && cfg.contains("\"npx\""));
         assert!(core.mcp_args_for(&other, None).unwrap().is_empty(), "other account untouched");
+        assert!(!args.contains(&"--append-system-prompt".to_string()));
+        // Blood Browser also tells the agent to use it before Chrome, only where it's on.
+        let b = core.mcp_save(McpServer { name: BLOOD_BROWSER.into(), command: BLOOD_BROWSER.into(), ..Default::default() }, HashMap::new()).unwrap();
+        assert_eq!(core.mcp_args_for(&claude, None).unwrap(), args);
+        core.mcp_toggle(&b.id, &claude.id, true).unwrap();
+        assert_eq!(core.mcp_args_for(&claude, None).unwrap()[2..], ["--append-system-prompt", BLOOD_BROWSER_FIRST]);
+        assert_eq!(core.mcp_args_for(&claude, Some(&[s.id.clone()])).unwrap(), args, "a lean chat without it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

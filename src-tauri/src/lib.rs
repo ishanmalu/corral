@@ -902,6 +902,10 @@ async fn mcp_delete(c: C<'_>, id: String) -> Result<(), String> {
     let core = c.inner().clone();
     blocking(move || core.mcp_delete(&id)).await
 }
+#[tauri::command(async)]
+fn blood_browser_installed() -> bool {
+    Core::blood_browser_installed()
+}
 #[tauri::command]
 fn mcp_toggle(c: C<'_>, id: String, profile_id: String, on: bool) -> Result<(), String> {
     c.mcp_toggle(&id, &profile_id, on)
@@ -1755,7 +1759,7 @@ pub fn run() {
             get_state, add_profile, update_profile, delete_profile, create_chat, start_chat,
             write_chat, resize_chat, stop_chat, archive_chat, delete_chat, rename_chat, chat_buffer, live_states,
             tray_get, tray_show, menu_keys, notify, list_models, provider_status, set_key, delete_key,
-            chat_history, chat_send, chat_cancel, refresh_usage, rescan_agents, archived_chats, restore_chat, install_cli, token_stats, reorder, clear_restorable, set_claude_prefs, folder_info, set_view, make_structured, structured_history, structured_send, structured_answer, structured_stop, structured_mode, panel_open, quit_all, mcp_save, mcp_delete, mcp_toggle, purge_archived, clear_stats, data_info, chat_changes, chat_commit, chat_merge, report_save, open_notices, update_tray, web_show, web_hide, web_nav, web_close,
+            chat_history, chat_send, chat_cancel, refresh_usage, rescan_agents, archived_chats, restore_chat, install_cli, token_stats, reorder, clear_restorable, set_claude_prefs, folder_info, set_view, make_structured, structured_history, structured_send, structured_answer, structured_stop, structured_mode, panel_open, quit_all, mcp_save, mcp_delete, blood_browser_installed, mcp_toggle, purge_archived, clear_stats, data_info, chat_changes, chat_commit, chat_merge, report_save, open_notices, update_tray, web_show, web_hide, web_nav, web_close,
             usage_history, queue_prompt, set_queue, set_resume, start_run, stop_run, send_prompt, move_chat, chat_tokens, set_daily, continue_all, approvals, answer_approval, chat_review, chat_apply_review, chat_review_count, chat_context,
             route_accounts, routed_profile, limit_forecasts, smart_routing, set_smart_routing, handoff_chat,
             tasks_board, task_save, task_delete, task_start, task_move, task_done, task_set_auto, task_set_collect, left_continue, templates_list, template_save, template_delete, template_from_chat, template_use, chat_projects,
