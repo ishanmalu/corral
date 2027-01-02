@@ -64,6 +64,10 @@ const theme = {
   brightBlue: "#9bb4ff", brightMagenta: "#d6b6ff", brightCyan: "#8fd8e6", brightWhite: "#fafafa",
 };
 
+let hidesFocus: ((id: string) => boolean) | null = null;
+/** Which chats' programs aren't told that you left the window or came back. */
+export const onHidesFocus = (cb: (id: string) => boolean) => (hidesFocus = cb);
+
 export function ensure(id: string, stage: HTMLElement): Entry {
   let e = entries.get(id);
   if (e) {
@@ -98,7 +102,7 @@ export function ensure(id: string, stage: HTMLElement): Entry {
   const paint: Painted = { term, el };
   track(paint);
   term.onData((d) => {
-    if (isFocusReport(d)) return;
+    if (isFocusReport(d) && hidesFocus?.(id)) return;
     lastIn.set(id, Date.now());
     if (!isReport(d)) typed.set(id, Date.now());
     drafts.set(id, draftAfter(hasDraft(id), d));

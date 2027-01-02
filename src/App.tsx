@@ -874,6 +874,11 @@ export default function App() {
     const valid = grid.filter((g) => g !== active && snap?.chats.some((c) => c.id === g));
     if (valid.length !== grid.length) setGrid(valid);
   }, [grid, active, snap]);
+  // Claude shows a clipboard hint when you come back with a screenshot; shells and other agents still need to know.
+  T.onHidesFocus((id) => {
+    const s = snapRef.current, c = s?.chats.find((x) => x.id === id);
+    return s?.profiles.find((p) => p.id === c?.profileId)?.agent === "claude";
+  });
   // ⌘-click a path in any chat to open it in your editor (a page or SVG opens here); click a web link to open it.
   T.onOpenLink((id, f) => {
     if (f.url) {
