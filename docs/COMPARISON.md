@@ -20,8 +20,8 @@ December 2026. Based on each project's public docs and write-ups; none of the ot
 |---|---|---|---|---|
 | Real terminal per agent | ✓ | ✓ | ✓ | ? |
 | Chat-style view with tool cards | ✓ (Claude) | ✓ | — | ✓ |
-| Several accounts of the same agent, kept apart | ✓ | — | — | — |
-| Plan usage, limits and pace per account | ✓ | — | — | — |
+| Several accounts of the same agent, kept apart | ✓ (with folder allow-lists) | ✓ | — | — |
+| Plan usage, limits and pace per account | ✓ | ✓ | — | — |
 | Working / waiting / done status per agent | ✓ | ✓ | ✓ | ? |
 | Git worktree per chat | ✓ | ✓ | — | ? |
 | Diff review, commit, merge, PR | ✓ | ✓ | — | ? |
@@ -34,8 +34,8 @@ December 2026. Based on each project's public docs and write-ups; none of the ot
 | Phone / web client | ◐ (phone remote) | ✓ | — | — |
 | Survives closing the app; attach over SSH | ◐ (SSH chats) | ◐ (host must stay awake) | ✓ | — |
 | Agents can drive the app (socket/API) | ✓ (`corral` CLI, local API) | ✓ | ✓ | ? |
-| Voice in | ✓ (on-device) | — | — | — |
-| **Voice out (replies read aloud)** | ✓ **new** (Mac voices or Kokoro-82M, local) | — | — | — |
+| Voice in | ✓ (on-device) | ✓ | — | — |
+| **Voice out (replies read aloud)** | ✓ (Mac voices or Kokoro-82M, local) | ✓ | — | — |
 | **Model news feed** | ✓ **new** | — | — | — |
 | Company context (owners, docs, ADRs) | — | — | — | ✓ |
 | Runs on Linux / Windows | — | ✓ | ✓ | ? |
@@ -43,9 +43,8 @@ December 2026. Based on each project's public docs and write-ups; none of the ot
 
 ## Where Corral is already ahead
 
-- **Several accounts of one agent** with their own config, sandbox and folder allow-list. Nobody else does this.
-- **Usage and limits** for every account, in the window and the menu bar.
-- **Voice both ways**, all on-device and free.
+- **Several accounts of one agent** with their own config, sandbox and an enforced folder allow-list. T3 Code also has several accounts, but its docs show no folder allow-list.
+- **Usage and limits** in the menu bar, and routing of new work to the account with room.
 - **Brain, task board, race mode, review mode, model news** in one place.
 
 ## What's missing, most valuable first
@@ -84,4 +83,33 @@ Still missing, most valuable first:
 | Windows build | Codex app, Cursor, Vibe Kanban | Medium |
 | More agents (OpenCode, Amp, Cursor CLI) | Vibe Kanban, Happier | Low–medium |
 
-Nobody else found has several accounts with usage-based routing, autopilot after a limit reset, Claude-vs-Codex race, the Brain graph, weekly cost per project, or on-device voice both ways.
+Nobody else found has usage-based routing between accounts, autopilot after a limit reset, Claude-vs-Codex race, the Brain graph, weekly cost per project, or on-device voice both ways.
+
+## January 2027 update: T3 Code 0.1.18
+
+Read from the terminal with `gh`: T3 Code's user guide on its main branch on 2 January 2027, checked against Corral's code. T3 Code itself was not installed or run.
+
+In T3 Code, missing in Corral, most valuable first:
+
+| Gap | What T3 Code does | Value |
+|---|---|---|
+| Git start and publish | New project starts a repository; clone from a URL; publish a local project to a host | High |
+| Files beside the chat | Browse and edit workspace files in a side panel | High |
+| Full web client and Android app | The same threads on web, iOS and Android, with an optional relay (no Tailscale needed) | High |
+| Background service | Agents keep running with the app closed, also on a Linux server | High |
+| Side chats | Ask a quick question next to a thread, then add the answer to it | Medium |
+| Issues | Link GitHub, Linear or Jira issues to a thread | Medium |
+| Projects with several repositories | One thread edits and reviews all of them | Medium |
+| PR watching | CI, reviews and conflicts wake the thread that owns the PR. Corral starts a saved agent on a failed CI run | Medium |
+| Move a thread to another machine | The conversation and the Git work go along | Medium |
+| Live simulators and emulators | iOS and Android devices stream beside the chat; agents can use them | Medium |
+| Steer a running turn | Send now to change the current turn, or queue for the next | Medium |
+| Snooze, settle and groups | Hide threads until a time, a reply or a merged PR | Low–medium |
+| Workflows in TypeScript | Steps that survive a restart, with questions to you | Low–medium |
+| Secrets from 1Password | An agent asks; the value stays out of the chat | Low–medium |
+| Windows and Linux | Desktop builds for both | Low–medium |
+| Guest links, home screen widgets, managed policy, other languages | For teams and phones | Low |
+
+Corral has, and T3 Code's guide does not show: usage-based routing between accounts, folder allow-lists per account, the task board with page checks, the Design studio, the Brain map, model news and web chats.
+
+- Source: [T3 Code user guide](https://github.com/pingdotgg/t3code/tree/main/docs/user)
