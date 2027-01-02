@@ -37,6 +37,8 @@ pub use settings_io::ImportPreview;
 mod session;
 pub mod pages;
 pub mod published;
+mod storage;
+pub use storage::{Cleared, StorageItem};
 mod store;
 mod structured;
 pub mod tasks;

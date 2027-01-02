@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ApplyResult, Review, ReviewDecision } from "./ReviewMode";
 import { listen } from "@tauri-apps/api/event";
+import type { Cleared, StorageItem } from "./storage";
 
 /** Agent id from the registry, or "shell" / "chat". */
 export type Agent = string;
@@ -289,6 +290,8 @@ export const api = {
   purgeArchived: () => invoke<number>("purge_archived"),
   clearStats: () => invoke<void>("clear_stats"),
   dataInfo: () => invoke<[string, number]>("data_info"),
+  storageScan: () => invoke<StorageItem[]>("storage_scan"),
+  storageClear: (paths: string[]) => invoke<Cleared>("storage_clear", { paths }),
   tokenStats: () => invoke<TokenStats>("token_stats"),
   refreshUsage: () => invoke<void>("refresh_usage"),
   installCli: () => invoke<string>("install_cli"),

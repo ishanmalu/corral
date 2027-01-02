@@ -3,6 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { SigninBrowserSetting, SmartRoutingSetting } from "./usageSmarts";
 import { PhoneSettings, ShareSettings } from "./PhoneSettings";
 import { PolishSettings } from "./prUi";
+import { StorageSettings } from "./StorageSettings";
 import { SkillsPlugins } from "./skillsUi";
 import { api, shortPath, type Agent, type ModelInfo, type Profile, type Snapshot } from "./api";
 import { ago, until, type Usage } from "./usage";
@@ -26,7 +27,7 @@ import { ShortcutSettings } from "./Shortcuts";
 import { keyLabel, withKey } from "./keys";
 
 // Accounts first: it's where you start.
-const SECTIONS = ["Accounts", "Menu bar", "Shortcuts", "Models", "Agents", "Lean", "Unattended", "Commands", "Extensions", "Appearance", "Phone", "Data", "System"];
+const SECTIONS = ["Accounts", "Menu bar", "Shortcuts", "Models", "Agents", "Lean", "Unattended", "Commands", "Extensions", "Appearance", "Phone", "Data", "Storage", "System"];
 const KEYWORDS: Record<string, string> = {
   Unattended: "keep awake sleep caffeinate safe commands allow ask rules permissions approvals",
   "Menu bar": "menu bar tray top bar usage panel status percent limits compact style text icon forecast runs out hidden accounts",
@@ -41,6 +42,7 @@ const KEYWORDS: Record<string, string> = {
   Appearance: "appearance customize theme dark light backdrop intensity speed interface animations text size change review offer after polish font size density accent colour color motion animation terminal cursor voice talk speak speech read replies aloud kokoro dictation microphone",
   Phone: "phone iphone mobile app remote pair qr tailscale approvals slack discord alerts webhooks companion devices",
   Data: "data storage location archived chats restore delete stats privacy export import share team file conventions",
+  Storage: "storage disk space free up clean delete build folders files node_modules target worktrees size gb",
 };
 const COLORS = ["#7c9cff", "#5fd4a0", "#f2b56b", "#e07a9a", "#b28cff", "#6cc7d9", "#d9d36c", "#8a8a92"];
 const PROVIDERS = [
@@ -123,6 +125,8 @@ export const Settings = memo(function Settings(props: Props) {
           <Appearance />
         ) : section === "Phone" ? (
           <PhoneSettings onError={props.onError} />
+        ) : section === "Storage" ? (
+          <StorageSettings home={props.snap.home} onError={props.onError} />
         ) : (
           <Data onChange={props.onChange} onError={props.onError} />
         )}

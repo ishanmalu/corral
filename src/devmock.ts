@@ -6,6 +6,7 @@ import { togetherMock } from "./raceUi";
 import { awayMock } from "./awayMock";
 import { speedMock } from "./speedApi";
 import { brainMock } from "./brainMock";
+import { toClear, total, type StorageItem } from "./storage";
 const reviewDemo = demoReviewApi();
 
 const now = Date.now();
@@ -86,6 +87,19 @@ const userCommands: any = { sync: false, list: [
 ] };
 let prefs: any = { trustFolders: true, permissionMode: "default", autoSwitch: false, ntfyTopic: null, ntfyServer: "https://ntfy.sh", notifyApprovals: true, notifyFinished: true, notifyAutopilot: true, quietFrom: null, quietTo: null, automation: { plans: { p1: 70, p2: 90 } }, lean };
 
+const stored = (project: string, kind: StorageItem["kind"], path: string, name: string, gb: number, days: number, more: Partial<StorageItem> = {}): StorageItem =>
+  ({ project: `/Users/me/${project}`, kind, path: `/Users/me/${path}`, name, bytes: gb * 1e9, lastUsed: Math.floor(now / 1000 - days * 86400), locked: null, inside: null, ...more });
+let storage: StorageItem[] = [
+  stored("code/ferry", "build", "code/ferry/src-tauri/target", "src-tauri/target", 9.4, 0.1, { locked: "a chat is running in this project" }),
+  stored("code/ferry", "build", "code/ferry/node_modules", "node_modules", 0.42, 2),
+  stored("code/ferry", "worktree", "code/ferry-worktrees/toast", "chat/toast", 6.3, 12),
+  stored("code/ferry", "build", "code/ferry-worktrees/toast/src-tauri/target", "src-tauri/target", 5.7, 12, { inside: "/Users/me/code/ferry-worktrees/toast" }),
+  stored("code/ferry", "worktree", "code/ferry-worktrees/login", "chat/login", 1.1, 4, { locked: "it has changes that are not committed" }),
+  stored("work/api", "build", "work/api/node_modules", "node_modules", 1.3, 31),
+  stored("work/api", "build", "work/api/apps/web/.next", "apps/web/.next", 0.86, 31),
+  stored("code/maps", "build", "code/maps/.build", ".build", 2.2, 95),
+];
+
 function snapshot() {
   return {
     profiles, chats: chats.filter((c) => !c.archived), running: [...running], home: "/Users/me",
@@ -154,6 +168,14 @@ export function installDevMock() {
       case "structured_history": return [];
       case "chat_changes": return { isRepo: true, branch: "chat/api", base: "main", files: [{ path: "src/a.rs", status: "M", added: 12, deleted: 3 }], diff: "--- a/src/a.rs\n+++ b/src/a.rs\n@@\n-old\n+new\n", truncated: false, dirty: true, ahead: 1 };
       case "token_stats": return { total: tok, messages: 812, byDay: [["2026-11-14", 40000], ["2026-11-15", 90000], ["2026-11-16", 60000]], byModel: [["claude-opus-5-5", tok]], byProject: [["ferry", tok]], byAccount: [["p1", tok]], firstDay: "2026-10-01", files: 120 };
+      case "storage_scan": return new Promise((res) => setTimeout(() => res([...storage]), 600));
+      // .next is always refused, to show how a refusal looks.
+      case "storage_clear": return new Promise((res) => setTimeout(() => {
+        const gone = toClear(storage, new Set(a.paths)).filter((i) => !i.path.endsWith(".next"));
+        const paths = gone.map((i) => i.path);
+        storage = storage.filter((i) => !paths.includes(i.path) && !paths.includes(i.inside ?? ""));
+        res({ freed: total(gone), failed: a.paths.filter((p: string) => !paths.includes(p)).map((path: string) => ({ path, reason: "a program has a file open in it" })) });
+      }, 400));
       case "data_info": return ["/Users/me/Library/Application Support/dev.ishanmalu.corral", chats.filter((c) => c.archived).length];
       case "archived_chats": return chats.filter((c) => c.archived);
       case "restore_chat": { const c = chats.find((x) => x.id === a.id); if (c) c.archived = false; return null; }

@@ -188,20 +188,89 @@ fn ignored_work(status: &str) -> Option<&str> {
     status.lines().filter_map(|l| l.strip_prefix("!! ")).map(|p| p.trim_matches('"')).find(|p| !p.split('/').any(|c| REMADE.contains(&c)) && ![".log", ".pyc", ".tsbuildinfo"].iter().any(|e| p.ends_with(e)))
 }
 
+/// A merge, rebase or the like that waits halfway. A rebase can hold uncommitted changes that only it knows.
+const HALFWAY: [&str; 6] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
+
+/// Says what would be lost if this worktree's folder went: uncommitted changes, or a file git doesn't keep.
+pub(crate) fn nothing_lost(path: &Path) -> Result<(), String> {
+    // Asked for by name: `status.showUntrackedFiles=no` would hide new files.
+    let status = git(path, &["status", "--porcelain", "--ignored", "--untracked-files=normal"])?;
+    if status.lines().any(|l| !l.starts_with("!! ")) {
+        return Err("it has uncommitted changes".into());
+    }
+    let own = PathBuf::from(git(path, &["rev-parse", "--absolute-git-dir"])?);
+    if HALFWAY.iter().any(|f| own.join(f).exists()) {
+        return Err("a merge or rebase in it isn't finished".into());
+    }
+    // Marked skip-worktree (S) or assume-unchanged (small letters), a file's changes stay out of the status.
+    // A sparse checkout marks files that aren't there.
+    let marked = git(path, &["ls-files", "-v", "-z"])?;
+    if let Some(f) = marked.split('\0').filter(|l| l.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase())).filter_map(|l| l.get(2..)).find(|f| path.join(f).symlink_metadata().is_ok()) {
+        return Err(format!("git was told not to look for changes in {f}"));
+    }
+    match ignored_work(&status) {
+        Some(f) => Err(format!("it has a file git doesn't keep: {f}")),
+        None => Ok(()),
+    }
+}
+
 /// Removes the worktree only when nothing in it would be lost; the branch stays.
 pub fn remove(root: &Path, path: &Path) -> Result<(), String> {
     if !path.exists() {
         let _ = git(root, &["worktree", "prune"]);
         return Ok(());
     }
-    let status = git(path, &["status", "--porcelain", "--ignored"])?;
-    if status.lines().any(|l| !l.starts_with("!! ")) {
-        return Err("it has uncommitted changes".into());
-    }
-    if let Some(f) = ignored_work(&status) {
-        return Err(format!("it has a file git doesn't keep: {f}"));
-    }
+    nothing_lost(path)?;
     git(root, &["worktree", "remove", &path.to_string_lossy()]).map(|_| ())
+}
+
+// ---- what Settings › Storage asks git ---------------------------
+
+/// One checkout in `git worktree list`.
+#[derive(Default)]
+pub(crate) struct Listed {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    /// The commit of a checkout that is on no branch.
+    pub detached: Option<String>,
+    /// `git worktree lock`, with its reason (may be empty).
+    pub locked: Option<String>,
+    /// Git says the folder is missing.
+    pub gone: bool,
+}
+
+/// Every checkout of the repo `dir` is in. The first is the main one.
+pub(crate) fn list(dir: &Path) -> Result<Vec<Listed>, String> {
+    let out = git(dir, &["worktree", "list", "--porcelain"])?;
+    let mut all: Vec<Listed> = Vec::new();
+    let mut head = "";
+    for line in out.lines() {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key == "worktree" {
+            all.push(Listed { path: value.into(), ..Default::default() });
+            continue;
+        }
+        let Some(w) = all.last_mut() else { continue };
+        match key {
+            "HEAD" => head = value,
+            "branch" => w.branch = Some(value.trim_start_matches("refs/heads/").into()),
+            "detached" => w.detached = Some(head.into()),
+            "locked" => w.locked = Some(value.into()),
+            "prunable" => w.gone = true,
+            _ => {}
+        }
+    }
+    Ok(all)
+}
+
+/// A branch or a remote branch has this commit, so it stays when its checkout goes.
+pub(crate) fn on_a_branch(dir: &Path, commit: &str) -> bool {
+    git(dir, &["for-each-ref", "--count=1", "--contains", commit, "refs/heads", "refs/remotes"]).is_ok_and(|o| !o.is_empty())
+}
+
+/// Git ignores the folder `name` in `dir`, and keeps no file in it.
+pub(crate) fn ignored(dir: &Path, name: &str) -> bool {
+    git(dir, &["check-ignore", "-q", "--", name]).is_ok() && git(dir, &["ls-files", "--", name]).is_ok_and(|o| o.is_empty())
 }
 
 #[cfg(test)]
@@ -271,6 +340,8 @@ mod tests {
         std::fs::write(wt.path.join("b.txt"), "b").unwrap();
         // (merge above already proved the clean path; now prove the dirty guard)
         assert!(remove(&wt.root, &wt.path).is_err(), "dirty worktree must be kept");
+        git(&repo, &["config", "status.showUntrackedFiles", "no"]).unwrap();
+        assert!(remove(&wt.root, &wt.path).is_err(), "also when git is set to hide new files");
         std::fs::remove_file(wt.path.join("b.txt")).unwrap();
         remove(&wt.root, &wt.path).unwrap();
         assert!(!wt.path.exists());
