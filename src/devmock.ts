@@ -99,6 +99,8 @@ let storage: StorageItem[] = [
   stored("work/api", "build", "work/api/apps/web/.next", "apps/web/.next", 0.86, 31),
   stored("code/maps", "build", "code/maps/.build", ".build", 2.2, 95),
 ];
+let storageFolders: string[] = [];
+const ADDED = "/Users/me/code/atlas";
 
 function snapshot() {
   return {
@@ -170,7 +172,12 @@ export function installDevMock() {
       case "structured_history": return [];
       case "chat_changes": return { isRepo: true, branch: "chat/api", base: "main", files: [{ path: "src/a.rs", status: "M", added: 12, deleted: 3 }], diff: "--- a/src/a.rs\n+++ b/src/a.rs\n@@\n-old\n+new\n", truncated: false, dirty: true, ahead: 1 };
       case "token_stats": return { total: tok, messages: 812, byDay: [["2026-11-14", 40000], ["2026-11-15", 90000], ["2026-11-16", 60000]], byModel: [["claude-opus-5-5", tok]], byProject: [["ferry", tok]], byAccount: [["p1", tok]], firstDay: "2026-10-01", files: 120 };
-      case "storage_scan": return new Promise((res) => setTimeout(() => res([...storage]), 600));
+      case "storage_scan": return new Promise((res) => setTimeout(() => res([...storage, ...(storageFolders.length ? [stored("code/atlas", "build", "code/atlas/target", "target", 3.1, 40)] : [])]), 600));
+      case "storage_folders": return [...storageFolders];
+      case "storage_add_folder": storageFolders = [a.path]; return null;
+      case "storage_remove_folder": storageFolders = []; return null;
+      // The first pick works, the second is a folder that Corral refuses.
+      case "plugin:dialog|open": if (a.options?.title !== "Add a folder to Storage") return null; if (storageFolders.length) throw "There is no git project in this folder."; return ADDED;
       // .next is always refused, to show how a refusal looks.
       case "storage_clear": return new Promise((res) => setTimeout(() => {
         const gone = toClear(storage, new Set(a.paths)).filter((i) => !i.path.endsWith(".next"));

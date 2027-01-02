@@ -548,6 +548,7 @@ html.is-panel, html.is-panel body { background: transparent !important; }
 .sto-row.off { cursor: default; }
 .sto-row input { accent-color: var(--accent); margin: 3px 0 0; }
 .sto-row input:disabled { opacity: .35; }
+.sto-folder { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .sto-name { display: grid; gap: 2px; color: var(--t1); overflow-wrap: anywhere; }
 .sto-row.off .sto-name, .sto-size { color: var(--t2); }
 .sto-size { white-space: nowrap; font-variant-numeric: tabular-nums; }

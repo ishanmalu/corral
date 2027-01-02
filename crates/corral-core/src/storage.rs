@@ -82,7 +82,9 @@ fn is_home(dir: &Path) -> bool {
 /// The folder a chat works in. When that only holds projects side by side, the repos right in it:
 /// not those of your home folder, which is no project.
 fn repos_at(dir: &Path) -> Vec<PathBuf> {
-    if worktree::list(dir).is_ok() {
+    // With your dotfiles in git, every folder seems to be in a repo: the home folder's.
+    let only_home = !is_home(dir) && real(dir).is_some_and(|d| d.ancestors().find(|a| is_checkout(a)).is_some_and(is_home));
+    if !only_home && worktree::list(dir).is_ok() {
         return vec![dir.to_path_buf()];
     }
     if is_home(dir) {
@@ -324,11 +326,40 @@ impl Core {
         Ok(done)
     }
 
-    /// The build folders and worktrees of every repo that a chat (archived too) works in.
+    pub fn storage_folders(&self) -> Vec<String> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner).storage_folders.clone()
+    }
+
+    /// Looks in this folder too from now on: a git project, or a folder with git projects right in it.
+    pub fn storage_add_folder(&self, path: &str) -> Result<(), String> {
+        let dir = real(Path::new(path)).filter(|d| d.is_dir()).ok_or("Corral can't open this folder.")?;
+        if is_home(&dir) {
+            return Err("Your home folder is too big to add. Pick a project, or a folder with projects in it.".into());
+        }
+        if repos_at(&dir).is_empty() {
+            return Err("There is no git project in this folder.".into());
+        }
+        let dir = dir.to_string_lossy().into_owned();
+        let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        if !db.storage_folders.contains(&dir) {
+            db.storage_folders.push(dir);
+            self.store.save(&db)?;
+        }
+        Ok(())
+    }
+
+    /// Stops looking in an added folder. Nothing in it changes.
+    pub fn storage_remove_folder(&self, path: &str) -> Result<(), String> {
+        let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        db.storage_folders.retain(|f| f != path);
+        self.store.save(&db)
+    }
+
+    /// The build folders and worktrees of every repo that a chat (archived too) works in, and of the folders you added.
     fn storage_find(&self) -> Vec<Found> {
         let dirs: HashSet<PathBuf> = {
             let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-            db.chats.iter().flat_map(|c| c.origin.iter().chain([&c.cwd])).map(PathBuf::from).collect()
+            db.chats.iter().flat_map(|c| c.origin.iter().chain([&c.cwd])).chain(&db.storage_folders).map(PathBuf::from).collect()
         };
         let mut projects = HashSet::new();
         // (main checkout, this checkout)
@@ -407,8 +438,8 @@ impl Core {
         dirs.iter().any(|d| {
             let d = d.canonicalize().unwrap_or_else(|_| d.clone());
             match d.ancestors().find(|a| is_checkout(a)) {
-                Some(c) => c == checkout,
-                None => !is_home(&d) && checkout.starts_with(&d),
+                Some(c) if !is_home(c) => c == checkout,
+                _ => !is_home(&d) && checkout.starts_with(&d),
             }
         })
     }
@@ -551,6 +582,49 @@ mod tests {
         assert_eq!(side_lock, lock);
         assert!(done.failed.len() == 2 && side.exists() && web.join("node_modules").exists());
         assert!(!dirs::home_dir().is_some_and(|h| !repos_at(&h).is_empty() && worktree::list(&h).is_err()), "not those of the home folder");
+    }
+
+    #[test]
+    fn storage_looks_in_the_folders_you_add() {
+        let lab = Lab::new("added");
+        let (solo, web) = (lab.repo("solo"), lab.repo("all/web"));
+        fs::create_dir_all(lab.dir.join("plain")).unwrap();
+        symlink(&solo, lab.dir.join("link")).unwrap();
+        let add = |p: &Path| lab.core.storage_add_folder(p.to_str().unwrap());
+        let paths = || lab.scan().into_iter().map(|i| PathBuf::from(i.path)).collect::<BTreeSet<_>>();
+        let nm = [&solo, &web].map(|r| r.join("node_modules"));
+        assert!(paths().is_empty());
+        assert!(lab.clear(&[&nm[0]]).failed.len() == 1 && nm[0].exists(), "not before you add it");
+
+        assert_eq!(add(&lab.dir.join("plain")).unwrap_err(), "There is no git project in this folder.");
+        assert_eq!(add(&lab.dir.join("missing")).unwrap_err(), "Corral can't open this folder.");
+        assert!(add(&dirs::home_dir().unwrap()).unwrap_err().starts_with("Your home folder"));
+        for p in [&solo, &lab.dir.join("link"), &lab.dir.join("all")] {
+            add(p).unwrap();
+        }
+        let added = [&solo, &lab.dir.join("all")].map(|p| p.to_str().unwrap().to_string());
+        assert_eq!(lab.core.storage_folders(), added, "the real folder, once");
+        assert_eq!(paths(), BTreeSet::from(nm.clone()));
+        assert_eq!(Core::open(lab.dir.join("data")).unwrap().storage_folders(), added, "after a restart too");
+
+        lab.core.storage_remove_folder(&added[1]).unwrap();
+        assert!(nm[1].exists() && lab.clear(&[&nm[1]]).failed.len() == 1);
+        assert!(lab.clear(&[&nm[0]]).failed.is_empty() && !nm[0].exists() && solo.join("package.json").exists());
+    }
+
+    #[test]
+    fn storage_finds_projects_when_the_home_folder_is_in_git() {
+        let lab = Lab::new("dotfiles");
+        git(&lab.dir, &["init", "-q"]);
+        // The home folder is the whole process's, so those tests run again in one of their own.
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["storage_finds_the_repos_right_in_a_chats_folder", "storage_looks_in_the_folders_you_add"])
+            .env("HOME", &lab.dir)
+            .env("TMPDIR", &lab.dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("2 passed"), "{text}");
     }
 
     #[test]

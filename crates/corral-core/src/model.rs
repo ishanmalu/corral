@@ -173,6 +173,9 @@ pub struct Db {
     /// Every time a saved agent ran (newest last; trimmed to 200).
     #[serde(default)]
     pub agent_runs: Vec<crate::templates::AgentRun>,
+    /// Folders added to Settings › Storage, beside those of your chats.
+    #[serde(default)]
+    pub storage_folders: Vec<String>,
 }
 
 /// One choice for every Claude account and project.
