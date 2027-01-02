@@ -29,6 +29,9 @@ export const included = (i: StorageItem, picked: Set<string>) => !!i.inside && p
 export const toClear = (items: StorageItem[], picked: Set<string>) =>
   items.filter((i) => picked.has(i.path) && !i.locked && !included(i, picked));
 
+/** Nothing in it changed for 30 days. Not when its age is unknown. */
+export const isOld = (i: StorageItem, now = Date.now()) => i.lastUsed > 0 && now / 1000 - i.lastUsed >= 30 * 86400;
+
 /** By project, largest first, both the projects and what is in them. */
 export function byProject(items: StorageItem[]): { project: string; bytes: number; items: StorageItem[] }[] {
   const groups = new Map<string, StorageItem[]>();

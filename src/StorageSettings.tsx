@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, shortPath } from "./api";
-import { byProject, included, sizeText, toClear, total, type StorageItem } from "./storage";
+import { byProject, included, isOld, sizeText, toClear, total, type StorageItem } from "./storage";
 import { ago } from "./usage";
 import { useArm } from "./useArm";
 
@@ -45,6 +45,8 @@ export function StorageSettings({ home, onError }: { home: string; onError: (m: 
   const amount = sizeText(total(going));
   const builds = (items ?? []).filter((i) => i.kind === "build" && !i.locked);
   const allBuilds = builds.length > 0 && builds.every((i) => picked.has(i.path) || included(i, picked));
+  const old = builds.filter((i) => isOld(i));
+  const onlyOld = builds.every((i) => picked.has(i.path) === old.includes(i));
   const armed = armedKey === String(round) && going.length > 0;
 
   const toggle = (path: string) => {
@@ -55,6 +57,12 @@ export function StorageSettings({ home, onError }: { home: string; onError: (m: 
   const toggleBuilds = () => {
     const next = new Set(picked);
     for (const i of builds) allBuilds ? next.delete(i.path) : next.add(i.path);
+    pick(next);
+  };
+  /** Worktrees you picked stay picked. */
+  const toggleOld = () => {
+    const next = new Set(picked);
+    for (const i of builds) !onlyOld && old.includes(i) ? next.add(i.path) : next.delete(i.path);
     pick(next);
   };
   const clear = async (clicks: number) => {
@@ -129,6 +137,9 @@ export function StorageSettings({ home, onError }: { home: string; onError: (m: 
         <div className="sto-acts">
           {builds.length > 0 && (
             <button className="btn" disabled={!!busy} onClick={toggleBuilds}>{allBuilds ? "Unselect build folders" : "Select all build folders"}</button>
+          )}
+          {old.length > 0 && old.length < builds.length && (
+            <button className="btn" disabled={!!busy} onClick={toggleOld}>{onlyOld ? "Unselect old build folders" : "Select only those older than 30 days"}</button>
           )}
           {!!items?.length && (
             <button className={"btn" + (armed ? " danger-b" : "")} disabled={!!busy || !going.length} onBlur={disarm} onClick={(e) => clear(e.detail)}

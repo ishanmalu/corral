@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { byProject, included, sizeText, toClear, total, type StorageItem } from "./storage";
+import { byProject, included, isOld, sizeText, toClear, total, type StorageItem } from "./storage";
 
 const item = (path: string, bytes: number, more: Partial<StorageItem> = {}): StorageItem =>
   ({ path, bytes, kind: "build", project: "/a", name: path, lastUsed: 0, locked: null, inside: null, ...more });
@@ -28,6 +28,12 @@ test("projects and their items come largest first", () => {
     ["/b", 20e9, ["/b/target"]],
     ["/a", 13e9, ["/w", "/w/target", "/a/target"]],
   ]);
+});
+
+test("old means 30 days without a change, and a known age", () => {
+  const now = 1_800_000_000_000;
+  const old = (days: number) => isOld(item("/x", 1, { lastUsed: now / 1000 - days * 86400 }), now);
+  expect([old(30), old(29.9), old(-1), isOld(item("/x", 1), now)]).toEqual([true, false, false, false]);
 });
 
 test("sizes read like Finder", () => {
