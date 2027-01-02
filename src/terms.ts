@@ -3,7 +3,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { api, b64 } from "./api";
-import { draftAfter, isReport, optionSign, promptAt, promptText } from "./termDraft";
+import { draftAfter, isFocusReport, isReport, optionSign, promptAt, promptText } from "./termDraft";
 import { Feed } from "./termFeed";
 import { track, untrack, visible, type Painted } from "./termPaint";
 
@@ -98,6 +98,7 @@ export function ensure(id: string, stage: HTMLElement): Entry {
   const paint: Painted = { term, el };
   track(paint);
   term.onData((d) => {
+    if (isFocusReport(d)) return;
     lastIn.set(id, Date.now());
     if (!isReport(d)) typed.set(id, Date.now());
     drafts.set(id, draftAfter(hasDraft(id), d));

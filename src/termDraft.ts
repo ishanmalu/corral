@@ -1,6 +1,9 @@
 /** What the terminal sends by itself (focus, mouse, answers to the program's questions), not something you typed. */
 export const isReport = (keys: string) => /^(\x1b\[([IO]|<[\d;]+[Mm]|M[\s\S]{3}|[?>=]?[\d;]*\$?[cnRy])|\x1b\][\s\S]*|\x1bP[\s\S]*)$/.test(keys);
 
+/** Only "you came to this window" or "you left it". Agents read the clipboard on that and put up a banner, so it isn't passed on. */
+export const isFocusReport = (keys: string) => keys === "\x1b[I" || keys === "\x1b[O";
+
 /** Whether a terminal may hold unsent words after these keys: Enter, ⌃C and ⌃U empty it, history and typing fill it. */
 export function draftAfter(before: boolean, keys: string): boolean {
   if (keys === "\x03" || keys === "\x15") return false;

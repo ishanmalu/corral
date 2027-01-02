@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from "bun:test";
-import { draftAfter, isReport, optionSign, promptAt, promptText } from "./termDraft";
+import { draftAfter, isFocusReport, isReport, optionSign, promptAt, promptText } from "./termDraft";
 
 test("knows when a terminal has unsent words", () => {
   const after = (...k: string[]) => k.reduce(draftAfter, false);
@@ -45,4 +45,11 @@ test("⌥ types signs, and stays a command key for the rest", () => {
   for (const k of ["b", "2", "™", "Dead", "Enter", "ArrowLeft", "\u00a0", " "]) expect(alt(k)).toBe(false);
   expect(alt("@", { ctrlKey: true })).toBe(false);
   expect(alt("@", { altKey: false })).toBe(false);
+});
+
+describe("isFocusReport", () => {
+  it("holds back only the window's focus, never keys or other answers", () => {
+    for (const r of ["\x1b[I", "\x1b[O"]) expect(isFocusReport(r)).toBe(true);
+    for (const k of ["I", "O", "\x1b", "\x1b[A", "\x1b[24;80R", "\x1b[200~\x1b[I\x1b[201~"]) expect(isFocusReport(k)).toBe(false);
+  });
 });
