@@ -9,7 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { NewsView, useNewsCount } from "./News";
 import { SpeakingPill, speakReply } from "./voiceReply";
 import { askText, blank } from "./approval";
-import { api, providerName, onAgent, onDelta, onExit, onMenu, onOpenChat, onOutput, onUsage, type Artifact, type Chat, type ModelInfo, type Profile, type Snapshot } from "./api";
+import { api, shortPath, providerName, onAgent, onDelta, onExit, onMenu, onOpenChat, onOutput, onUsage, type Artifact, type Chat, type ModelInfo, type Profile, type Snapshot } from "./api";
 import { ChatView } from "./ChatView";
 import { ChangesPanel } from "./ChangesPanel";
 import { StructuredView } from "./StructuredView";
@@ -83,6 +83,8 @@ function sortProfiles(ps: Profile[]) {
 }
 
 const isApproval = (m: string) => /permission|approv|allow|confirm|^wants to use/i.test(m);
+/** A chat waiting for its name. For a new project, `folder` is where its own folder will go. */
+type Naming = { p: Profile; folder: string; worktree: boolean; structured: boolean };
 /** A structured chat's permission request; Claude can have several open at once. */
 type Ask = { requestId: string; input: unknown; message: string; detail: string };
 const latin1 = new TextDecoder("latin1");
@@ -97,7 +99,8 @@ export default function App() {
   const [hooked, setHooked] = useState<Record<string, Hooked>>({});
   const [usage, setUsage] = useState<Record<string, Usage>>({});
   const [, setTick] = useState(0);
-  const [palette, setPalette] = useState<null | "jump" | "new" | "artifacts" | AutoMode | WsMode>(null);
+  const [palette, setPalette] = useState<null | "jump" | "new" | "artifacts" | "name" | "newfolder" | AutoMode | WsMode>(null);
+  const [naming, setNaming] = useState<Naming | null>(null);
   const [artifacts, setArtifacts] = useState<Artifact[] | null>(null);
   useEffect(() => { if (palette === "artifacts") api.artifacts().then((a) => setArtifacts(a ?? [])).catch(() => setArtifacts([])); }, [palette]);
   const userCmds = useUserCommands(palette === "jump");
@@ -735,12 +738,18 @@ export default function App() {
 
   const startNew = useCallback(
     /** True once the chat is open. `route`: smart routing may pick another account. */
-    async (p0: Profile, folder: string, worktree: boolean, model: string | null = null, structured = false, route = true): Promise<boolean> => {
+    async (p0: Profile, folder: string, worktree: boolean, model: string | null = null, structured = false, route = true, name: string | null = null): Promise<boolean> => {
+      // A chat in a folder is named first. Sign-in, plain terminals and model chats aren't projects.
+      if (!name && route && p0.agent !== "shell" && p0.agent !== "chat") {
+        setNaming({ p: p0, folder, worktree, structured });
+        setPalette("name");
+        return false;
+      }
       if (starting.current) return false;
       starting.current = true;
       try {
         const p = route ? await routeNewChat(p0, folder, model, profiles, say) : p0;
-        const chat = await api.createChat(p.id, folder, worktree, model);
+        const chat = await api.createChat(p.id, folder, worktree, model, name);
         if (structured) await api.makeStructured(chat.id);
         setNewFor(null);
         setPalette(null);
@@ -756,6 +765,18 @@ export default function App() {
       }
     },
     [openChat, refresh, say, profiles],
+  );
+
+  const pickNewFolder = useCallback(
+    async (p: Profile, structured: boolean) => {
+      try {
+        setNaming({ p, folder: await api.newFolderPlace(p.id), worktree: false, structured });
+        setPalette((now) => (now === "new" ? "newfolder" : now)); // closed while waiting: leave it closed
+      } catch (e) {
+        say(String(e));
+      }
+    },
+    [say],
   );
 
   const picking = useRef(0);
@@ -1048,6 +1069,42 @@ export default function App() {
           };
         });
     }
+    if (palette === "name" && naming) {
+      const { p, folder, worktree, structured } = naming;
+      return {
+        title: `New chat · ${p.name} · ${shortPath(folder, snap?.home ?? "")}`,
+        placeholder: "Name this project or idea…",
+        items: [],
+        extra: (q) => (q.trim() ? { id: "__name", label: q.trim(), hint: worktree ? "open in a new git worktree" : "open with this name", run: () => startNew(p, folder, worktree, null, structured, true, q.trim()) } : null),
+        footer: "Type a name   ↵ open   esc cancel",
+      };
+    }
+    if (palette === "newfolder" && naming) {
+      const { p, folder: parent, structured } = naming;
+      return {
+        title: `New project · ${p.name} · in ${parent}`,
+        placeholder: "Name this project or idea…",
+        items: [],
+        extra: (q) => (q.trim() ? {
+          id: "__name", label: q.trim(), hint: `new folder in ${parent}`,
+          run: async (alt: boolean) => {
+            try {
+              let at = parent;
+              if (alt) {
+                const { open } = await import("@tauri-apps/plugin-dialog");
+                const picked = await open({ directory: true, multiple: false, title: `Where to put ${q.trim()}` }).catch(() => null);
+                if (typeof picked !== "string") return;
+                at = picked;
+              }
+              await startNew(p, await api.newFolder(p.id, at, q.trim()), false, null, structured, true, q.trim());
+            } catch (e) {
+              say(String(e));
+            }
+          },
+        } : null),
+        footer: "Type a name   ↵ make the folder and open   ⌥↵ put it somewhere else",
+      };
+    }
     if (palette === "new" && !newFor) {
       return {
         title: "New chat · project, template or account",
@@ -1107,6 +1164,7 @@ export default function App() {
               if (typeof picked === "string") startNew(newFor, picked, alt, null, !!shift && newFor.agent === "claude");
             },
           },
+          { id: "__newfolder", label: "New folder…", hint: "start a new project or idea", run: (_alt: boolean, shift?: boolean) => pickNewFolder(newFor, !!shift && newFor.agent === "claude") },
           ...folderRows.map((f) => ({
             id: f.path,
             label: f.name,
@@ -1867,6 +1925,7 @@ export default function App() {
           onClose={() => {
             setPalette(null);
             setNewFor(null);
+            setNaming(null);
             if (activeRef.current) T.focus(activeRef.current);
           }}
         />

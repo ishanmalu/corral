@@ -412,10 +412,18 @@ fn delete_profile(c: C<'_>, id: String) -> Result<(), String> {
     c.delete_profile(&id)
 }
 #[tauri::command]
-async fn create_chat(c: C<'_>, profile_id: String, cwd: String, worktree: bool, model: Option<String>) -> Result<Chat, String> {
+async fn create_chat(c: C<'_>, profile_id: String, cwd: String, worktree: bool, model: Option<String>, name: Option<String>) -> Result<Chat, String> {
     // Worktree setup runs git, so keep it off the main thread.
     let core = c.inner().clone();
-    blocking(move || core.create_chat(&profile_id, &cwd, worktree, model.as_deref())).await
+    blocking(move || core.create_chat_named(&profile_id, &cwd, worktree, model.as_deref(), name.as_deref())).await
+}
+#[tauri::command(async)]
+fn new_folder_place(c: C<'_>, profile_id: String) -> Result<String, String> {
+    c.new_folder_place(&profile_id)
+}
+#[tauri::command(async)]
+fn new_folder(c: C<'_>, profile_id: String, parent: String, name: String) -> Result<String, String> {
+    c.new_folder(&profile_id, &parent, &name)
 }
 #[tauri::command]
 fn start_chat(app: AppHandle, c: C<'_>, id: String, cols: u16, rows: u16, resume: bool) -> Result<(), String> {
@@ -1774,7 +1782,7 @@ pub fn run() {
             together::cross_review_get, together::cross_review_set, together::races_list, together::race_start, together::race_check, together::race_keep, together::race_forget, together::team_export, together::team_import, together::team_conventions, together::team_conventions_set,
             prflow_cmds::pr_draft, prflow_cmds::pr_commit, prflow_cmds::pr_push, prflow_cmds::pr_create, prflow_cmds::pr_checks, prflow_cmds::pr_send_checks,
             prflow_cmds::review_send_comments, prflow_cmds::error_report, prflow_cmds::error_report_save,
-            get_state, add_profile, update_profile, delete_profile, create_chat, start_chat,
+            get_state, add_profile, update_profile, delete_profile, create_chat, new_folder_place, new_folder, start_chat,
             write_chat, resize_chat, stop_chat, archive_chat, delete_chat, rename_chat, chat_buffer, live_states,
             tray_get, tray_show, menu_keys, notify, list_models, provider_status, set_key, delete_key,
             chat_history, chat_send, chat_cancel, refresh_usage, rescan_agents, archived_chats, restore_chat, storage_scan, storage_clear, install_cli, token_stats, reorder, clear_restorable, set_claude_prefs, folder_info, set_view, make_structured, structured_history, structured_send, structured_answer, structured_stop, structured_mode, panel_open, quit_all, mcp_save, mcp_delete, blood_browser_installed, mcp_toggle, purge_archived, clear_stats, data_info, chat_changes, chat_commit, chat_merge, report_save, open_notices, update_tray, web_show, web_hide, web_nav, web_close,

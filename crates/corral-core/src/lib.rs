@@ -1045,6 +1045,12 @@ impl Core {
 
     /// `cwd` is the project folder; for model chats it's ignored and `model` is required.
     pub fn create_chat(&self, profile_id: &str, cwd: &str, worktree: bool, model: Option<&str>) -> Result<Chat, String> {
+        self.create_chat_named(profile_id, cwd, worktree, model, None)
+    }
+
+    /// Like create_chat; `name` is the project or idea you typed. None = the folder's own name.
+    pub fn create_chat_named(&self, profile_id: &str, cwd: &str, worktree: bool, model: Option<&str>, name: Option<&str>) -> Result<Chat, String> {
+        let typed = name.map(clean_name).transpose()?;
         let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let prof = db.profiles.iter().find(|p| p.id == profile_id).cloned().ok_or("Account not found.")?;
         let is_chat = prof.agent == agents::CHAT;
@@ -1067,9 +1073,10 @@ impl Core {
             guard::check(&db, &prof, cwd)?
         };
         let id = new_id();
-        let name = match &model {
-            Some(m) => chat_title(m),
-            None => dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "home".into()),
+        let name = match (typed, &model) {
+            (Some(n), _) => n,
+            (None, Some(m)) => chat_title(m),
+            (None, None) => dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "home".into()),
         };
         let free_title = |db: &Db| {
             let mut title = name.clone();
@@ -2096,6 +2103,43 @@ impl Core {
         self.store.save(&db)
     }
 
+    /// Where a new project folder goes: beside the project this account used last.
+    pub fn new_folder_place(&self, profile_id: &str) -> Result<String, String> {
+        let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prof = db.profiles.iter().find(|p| p.id == profile_id).ok_or("Account not found.")?;
+        let home = dirs::home_dir().ok_or("No home folder")?;
+        let mut used: Vec<&Chat> = db.chats.iter().filter(|c| c.profile_id == prof.id).collect();
+        used.sort_by_key(|c| std::cmp::Reverse(c.last_active));
+        used.iter()
+            .filter_map(|c| guard::expand(c.origin.as_deref().unwrap_or(&c.cwd)).parent().map(PathBuf::from))
+            // A chat in the home folder would put it in /Users.
+            .filter(|p| *p == home || !home.starts_with(p))
+            .chain(prof.allowed_folders.iter().map(|f| guard::expand(f)))
+            .chain(std::iter::once(home.clone()))
+            .find_map(|p| guard::check(&db, prof, &p.to_string_lossy()).ok())
+            .map(|p| guard::tilde(&p))
+            .ok_or_else(|| format!("{} has no folder to put a new project in.", prof.name))
+    }
+
+    /// Makes the folder for a new project in `parent` and returns its path.
+    pub fn new_folder(&self, profile_id: &str, parent: &str, name: &str) -> Result<String, String> {
+        let slug = folder_name(&clean_name(name)?)?;
+        let parent = {
+            let db = self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let prof = db.profiles.iter().find(|p| p.id == profile_id).ok_or("Account not found.")?;
+            guard::check(&db, prof, parent)?
+        };
+        let dir = parent.join(&slug);
+        if let Err(e) = std::fs::create_dir(&dir) {
+            // An empty one is fine: the chat may have failed to start the first time.
+            let empty = std::fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(false);
+            if !empty {
+                return Err(if dir.exists() { format!("{} is already there. Pick another name.", guard::tilde(&dir)) } else { format!("Couldn't make {}: {e}", guard::tilde(&dir)) });
+            }
+        }
+        Ok(dir.to_string_lossy().into_owned())
+    }
+
     /// Project folders this account may open: its own folders' children, or the
     /// usual code roots, plus folders it used before.
     pub fn suggest_folders(&self, profile_id: &str) -> Vec<String> {
@@ -2139,6 +2183,60 @@ impl Core {
             }
         }
         seen.into_iter().map(|s| guard::tilde(std::path::Path::new(&s))).collect()
+    }
+}
+
+/// A name you typed for a chat or project: one line, not empty, not endless.
+fn clean_name(name: &str) -> Result<String, String> {
+    let n = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    match n.chars().count() {
+        0 => Err("Name can't be empty.".into()),
+        1..=80 => Ok(n),
+        _ => Err("Keep the name under 80 characters.".into()),
+    }
+}
+
+/// "My Idea!" -> "my-idea": safe as a folder in any shell, and never a path.
+fn folder_name(name: &str) -> Result<String, String> {
+    let s: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    if s.is_empty() { Err("Use at least one letter or number.".into()) } else { Ok(s) }
+}
+
+#[cfg(test)]
+mod new_project_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_project_gets_its_name_and_folder() {
+        let tmp = std::env::temp_dir().join(format!("corral-new-project-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let work = tmp.join("work");
+        std::fs::create_dir_all(work.join("old")).unwrap();
+        let core = Core::open(tmp.join("data")).unwrap();
+        let mut p = core.snapshot().profiles[0].clone();
+        p.allowed_folders = vec![work.to_string_lossy().into_owned()];
+        core.update_profile(p.clone()).unwrap();
+        let work = work.canonicalize().unwrap();
+        let w = work.to_str().unwrap();
+
+        // Used the top folder itself: its parent is off limits, so stay inside.
+        core.create_chat(&p.id, w, false, None).unwrap();
+        assert_eq!(guard::expand(&core.new_folder_place(&p.id).unwrap()), work);
+
+        let dir = core.new_folder(&p.id, w, " ../My  Idea! ").unwrap();
+        assert_eq!(dir, work.join("my-idea").to_string_lossy());
+        assert_eq!(core.new_folder(&p.id, w, "My idea").unwrap(), dir, "an empty one is reused");
+        let c = core.create_chat_named(&p.id, &dir, false, None, Some(" My Idea! ")).unwrap();
+        assert_eq!((c.title.as_str(), c.cwd.as_str()), ("My Idea!", dir.as_str()));
+        assert_eq!(core.create_chat_named(&p.id, &dir, false, None, Some("My Idea!")).unwrap().title, "My Idea! 2");
+
+        std::fs::write(work.join("old/a.txt"), "x").unwrap();
+        assert!(core.new_folder(&p.id, w, "old").unwrap_err().contains("already there"));
+        assert!(core.new_folder(&p.id, tmp.to_str().unwrap(), "out").is_err(), "outside its folders");
+        assert!(core.new_folder(&p.id, w, "..").is_err());
+        assert!(core.create_chat_named(&p.id, &dir, false, None, Some("  ")).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

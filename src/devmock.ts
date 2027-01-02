@@ -154,7 +154,9 @@ export function installDevMock() {
       case "webhooks_test": return null;
       case "remote_status": return { enabled: true, bind: "100.101.102.103", port: 7428, running: true, error: null, url: "http://100.101.102.103:7428/#pair=demo", qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/><rect x="1" y="1" width="3" height="3"/><rect x="6" y="1" width="3" height="3"/><rect x="1" y="6" width="3" height="3"/></svg>', devices: [{ id: "d1", name: "iPhone Safari", pairedAt: now - 30 * H, lastSeen: now - 0.1 * H }], tailscale: "100.101.102.103" };
       case "import_settings": return { addAccounts: ["Acme"], changeAccounts: [], addMcp: ["files"], changeMcp: [], changePrefs: ["autoSwitch"], applied: !a.preview };
-      case "create_chat": { const c = chat(id(), a.profileId, (a.cwd || "~").split("/").pop() || "home", a.cwd, { hasConversation: false }); chats.push(c); return c; }
+      case "create_chat": { const c = chat(id(), a.profileId, a.name || (a.cwd || "~").split("/").pop() || "home", a.cwd, { hasConversation: false }); chats.push(c); return c; }
+      case "new_folder_place": return "~/personal";
+      case "new_folder": return `${a.parent}/${String(a.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
       case "start_chat": running.add(a.id); return null;
       case "stop_chat": running.delete(a.id); return null;
       case "archive_chat": { const c = chats.find((x) => x.id === a.id); if (c) c.archived = true; running.delete(a.id); return null; }

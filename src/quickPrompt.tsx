@@ -18,6 +18,8 @@ export function QuickPrompt() {
   const [target, setTarget] = useState<Target | null>(null);
   const [profileId, setProfileId] = useState<string>("");
   const [text, setText] = useState("");
+  const [name, setName] = useState("");
+  const nameBox = useRef<HTMLInputElement>(null);
   const unsent = useRef("");
   unsent.current = text.trim();
   const sending = useRef(false);
@@ -74,8 +76,10 @@ export function QuickPrompt() {
       if (target.kind === "chat") id = target.id;
       else {
         if (!profileId) throw "Add an account first.";
-        id = (await api.createChat(profileId, target.folder, false)).id;
+        if (!name.trim()) { nameBox.current?.focus(); throw "Name this project or idea first."; }
+        id = (await api.createChat(profileId, target.folder, false, null, name.trim())).id;
         setTarget({ kind: "chat", id }); // trying again uses this chat, not another new one
+        setName("");
         api.state().then(setSnap).catch(() => {});
       }
       await api.sendPrompt(id, t);
@@ -117,6 +121,10 @@ export function QuickPrompt() {
           ) : "…"}
           <span className="qp-caret">▾</span>
         </button>
+        {target?.kind === "new" && (
+          <input ref={nameBox} className="qp-acct qp-name" value={name} maxLength={80} placeholder="Name this project or idea" aria-label="Project or idea name" spellCheck={false} readOnly={busy}
+            onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); box.current?.focus(); } }} />
+        )}
         {target?.kind === "new" && (
           <select className="qp-acct" value={profileId} onChange={(e) => setProfileId(e.target.value)} aria-label="Account">
             {(snap?.profiles ?? []).filter(startable).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

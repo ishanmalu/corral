@@ -256,8 +256,11 @@ export const api = {
   addProfile: (input: NewProfile) => invoke<Profile>("add_profile", { input }),
   updateProfile: (profile: Profile) => invoke<void>("update_profile", { profile }),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
-  createChat: (profileId: string, cwd: string, worktree: boolean, model: string | null = null) =>
-    invoke<Chat>("create_chat", { profileId, cwd, worktree, model }),
+  createChat: (profileId: string, cwd: string, worktree: boolean, model: string | null = null, name: string | null = null) =>
+    invoke<Chat>("create_chat", { profileId, cwd, worktree, model, name }),
+  /** Where a new project folder goes unless you pick another place. */
+  newFolderPlace: (profileId: string) => invoke<string>("new_folder_place", { profileId }),
+  newFolder: (profileId: string, parent: string, name: string) => invoke<string>("new_folder", { profileId, parent, name }),
   startChat: (id: string, cols: number, rows: number, resume: boolean) =>
     invoke<void>("start_chat", { id, cols, rows, resume }),
   write: (id: string, data: string) => invoke<void>("write_chat", { id, data }),
