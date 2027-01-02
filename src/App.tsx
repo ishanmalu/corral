@@ -1073,10 +1073,10 @@ export default function App() {
       const { p, folder, worktree, structured } = naming;
       return {
         title: `New chat · ${p.name} · ${shortPath(folder, snap?.home ?? "")}`,
-        placeholder: "Name this project or idea…",
+        placeholder: "What are you working on? A short title…",
         items: [],
-        extra: (q) => (q.trim() ? { id: "__name", label: q.trim(), hint: worktree ? "open in a new git worktree" : "open with this name", run: () => startNew(p, folder, worktree, null, structured, true, q.trim()) } : null),
-        footer: "Type a name   ↵ open   esc cancel",
+        extra: (q) => (q.trim() ? { id: "__name", label: q.trim(), hint: worktree ? "open in a new git worktree" : "title of this session", run: () => startNew(p, folder, worktree, null, structured, true, q.trim()) } : null),
+        footer: "↵ open   esc cancel   The folder keeps its name",
       };
     }
     if (palette === "newfolder" && naming) {

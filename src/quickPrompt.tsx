@@ -76,7 +76,7 @@ export function QuickPrompt() {
       if (target.kind === "chat") id = target.id;
       else {
         if (!profileId) throw "Add an account first.";
-        if (!name.trim()) { nameBox.current?.focus(); throw "Name this project or idea first."; }
+        if (!name.trim()) { nameBox.current?.focus(); throw "Give this session a short title first."; }
         id = (await api.createChat(profileId, target.folder, false, null, name.trim())).id;
         setTarget({ kind: "chat", id }); // trying again uses this chat, not another new one
         setName("");
@@ -122,7 +122,7 @@ export function QuickPrompt() {
           <span className="qp-caret">▾</span>
         </button>
         {target?.kind === "new" && (
-          <input ref={nameBox} className="qp-acct qp-name" value={name} maxLength={80} placeholder="Name this project or idea" aria-label="Project or idea name" spellCheck={false} readOnly={busy}
+          <input ref={nameBox} className="qp-acct qp-name" value={name} maxLength={80} placeholder="What are you working on?" aria-label="Session title" spellCheck={false} readOnly={busy}
             onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); box.current?.focus(); } }} />
         )}
         {target?.kind === "new" && (

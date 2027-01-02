@@ -2114,6 +2114,8 @@ impl Core {
             .filter_map(|c| guard::expand(c.origin.as_deref().unwrap_or(&c.cwd)).parent().map(PathBuf::from))
             // A chat in the home folder would put it in /Users.
             .filter(|p| *p == home || !home.starts_with(p))
+            // macOS clears temporary folders, so a project must not land there.
+            .filter(|p| !is_temp(p))
             .chain(prof.allowed_folders.iter().map(|f| guard::expand(f)))
             .chain(std::iter::once(home.clone()))
             .find_map(|p| guard::check(&db, prof, &p.to_string_lossy()).ok())
@@ -2186,6 +2188,10 @@ impl Core {
     }
 }
 
+fn is_temp(p: &std::path::Path) -> bool {
+    ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].iter().any(|t| p.starts_with(t))
+}
+
 /// A name you typed for a chat or project: one line, not empty, not endless.
 fn clean_name(name: &str) -> Result<String, String> {
     let n = name.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2223,6 +2229,14 @@ mod new_project_tests {
         // Used the top folder itself: its parent is off limits, so stay inside.
         core.create_chat(&p.id, w, false, None).unwrap();
         assert_eq!(guard::expand(&core.new_folder_place(&p.id).unwrap()), work);
+
+        // A project in a temporary folder doesn't pull new ones in beside it.
+        core.create_chat(&p.id, work.join("old").to_str().unwrap(), false, None).unwrap();
+        p.allowed_folders = vec![];
+        core.update_profile(p.clone()).unwrap();
+        assert!(!is_temp(&guard::expand(&core.new_folder_place(&p.id).unwrap())));
+        p.allowed_folders = vec![w.into()];
+        core.update_profile(p.clone()).unwrap();
 
         let dir = core.new_folder(&p.id, w, " ../My  Idea! ").unwrap();
         assert_eq!(dir, work.join("my-idea").to_string_lossy());
